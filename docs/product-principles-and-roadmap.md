@@ -65,7 +65,9 @@ These are product inspirations, not claims that TT VPN already implements equiva
 - [x] Backend profile-provider interface placeholder
 - [x] Successful reproducible debug APK build (verified by GitHub Actions)
 - [x] Backend API v1 security and profile-delivery design draft
-- [ ] One real test server and securely issued test profile
+- [x] Netherlands first-gateway deployment checklist
+- [ ] Select VPS provider and provision one real test server
+- [ ] Securely issue a single-device test profile
 - [ ] VPN consent and real connect/disconnect state
 
 ### Phase 2 — trust and safety
