@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -105,12 +107,34 @@ private fun HomeScreen() {
         Text("Защита ещё не включена", color = White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Подготовка VPN-соединения",
+            "Сначала необходимо настроить VPN-сервер",
             color = Muted,
             fontSize = 14.sp
         )
 
-        Spacer(Modifier.height(34.dp))
+        Spacer(Modifier.height(26.dp))
+        Button(
+            onClick = { /* Enabled only after a real server profile is available. */ },
+            enabled = false,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                disabledContainerColor = Accent.copy(alpha = 0.30f),
+                disabledContentColor = White.copy(alpha = 0.75f)
+            )
+        ) {
+            Text("ПОДКЛЮЧИТЬСЯ", fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Подключение станет доступно после выдачи серверного профиля",
+            color = Muted,
+            fontSize = 11.sp
+        )
+
+        Spacer(Modifier.height(28.dp))
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = Panel,
@@ -147,25 +171,10 @@ private fun HomeScreen() {
         }
 
         Spacer(Modifier.weight(1f))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Panel,
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Box(
-                modifier = Modifier.padding(vertical = 17.dp, horizontal = 16.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "ОЖИДАЕТ СЕРВЕРНЫЙ ПРОФИЛЬ",
-                    color = Muted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("WireGuard подключён к приложению, но VPN-сервер ещё не настроен. Трафик не защищён.", color = Muted, fontSize = 10.sp)
+        Text(
+            "WireGuard подключён к приложению. Реальный VPN-трафик пока не защищён.",
+            color = Muted,
+            fontSize = 10.sp
+        )
     }
 }
