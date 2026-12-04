@@ -63,7 +63,8 @@ These are product inspirations, not claims that TT VPN already implements equiva
 - [x] Android app skeleton and branded interface
 - [x] WireGuard tunnel dependency and controller adapter
 - [x] Backend profile-provider interface placeholder
-- [ ] Successful reproducible debug APK build
+- [x] Successful reproducible debug APK build (verified by GitHub Actions)
+- [x] Backend API v1 security and profile-delivery design draft
 - [ ] One real test server and securely issued test profile
 - [ ] VPN consent and real connect/disconnect state
 
