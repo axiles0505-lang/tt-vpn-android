@@ -125,7 +125,8 @@ Return only public server metadata needed by the app: stable server ID, country/
 
 ## Decisions required before implementation
 
-- Hosting provider and region for the first gateway.
+- **First gateway region: Netherlands (selected for the initial test).**
+- Hosting provider and exact data-center region within the Netherlands.
 - API hosting location and domain.
 - Account/authentication model.
 - Gateway operating system and operational owner.
