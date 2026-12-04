@@ -138,7 +138,7 @@ private fun HomeScreen() {
                 Text("TT VPN Premium", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    "Больше локаций и расширенные возможности — позже, после запуска безопасного подключения.",
+                    "Серверные локации и дополнительные возможности появятся после настройки защищённой серверной инфраструктуры.",
                     color = Muted,
                     fontSize = 12.sp,
                     lineHeight = 18.sp
@@ -157,7 +157,7 @@ private fun HomeScreen() {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "VPN-СОЕДИНЕНИЕ ГОТОВИТСЯ",
+                    "ОЖИДАЕТ СЕРВЕРНЫЙ ПРОФИЛЬ",
                     color = Muted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -166,6 +166,6 @@ private fun HomeScreen() {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("Это предварительная версия. Трафик пока не проходит через VPN.", color = Muted, fontSize = 10.sp)
+        Text("WireGuard подключён к приложению, но VPN-сервер ещё не настроен. Трафик не защищён.", color = Muted, fontSize = 10.sp)
     }
 }
