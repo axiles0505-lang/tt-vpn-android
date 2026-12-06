@@ -27,8 +27,14 @@ class MainActivity : FlutterActivity() {
         widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
             "com.ttvpn.platform/widget").also { channel ->
             channel.setMethodCallHandler { call, result ->
-                if (call.method == "takeAction") result.success(WidgetAction.take())
-                else result.notImplemented()
+                when (call.method) {
+                    "takeAction" -> result.success(WidgetAction.take())
+                    "setState" -> {
+                        CompactWidgetState.publish(this, call.arguments as? String)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
             }
         }
     }
@@ -39,6 +45,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        CompactWidgetState.publish(this, null)
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -51,6 +58,7 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -100,6 +108,57 @@ class TTWidget : AppWidgetProvider() {
         }
     }
 }
+
+// Only native lifecycle observations from the Flutter controller reach this state.
+// No profile data or credentials are persisted in the launcher.
+internal object CompactWidgetState {
+    private var state = "unknown"
+    fun publish(context: Context, value: String?) {
+        state = when (value) {
+            "disconnected", "connecting", "connected", "disconnecting", "error" -> value
+            else -> "unknown"
+        }
+        val manager = AppWidgetManager.getInstance(context)
+        val ids = manager.getAppWidgetIds(ComponentName(context, TTCompactWidget::class.java))
+        render(context, manager, ids)
+    }
+
+    fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val background = when (state) {
+            "connected" -> R.drawable.tt_compact_connected
+            "connecting", "disconnecting" -> R.drawable.tt_compact_pending
+            "disconnected", "error" -> R.drawable.tt_compact_off
+            else -> R.drawable.tt_compact_unknown
+        }
+        val description = when (state) {
+            "connected" -> "TT VPN: туннель запущен, трафик не проверен"
+            "connecting" -> "TT VPN: подключение"
+            "disconnecting" -> "TT VPN: отключение"
+            "disconnected" -> "TT VPN: отключён"
+            "error" -> "TT VPN: ошибка"
+            else -> "TT VPN: состояние неизвестно или профиль не выбран"
+        }
+        for (id in ids) {
+            val views = RemoteViews(context.packageName, R.layout.tt_widget_compact)
+            views.setInt(R.id.tt_compact_root, "setBackgroundResource", background)
+            views.setContentDescription(R.id.tt_compact_root, description)
+            val action = Intent(context, WidgetToggleActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            views.setOnClickPendingIntent(R.id.tt_compact_root,
+                PendingIntent.getActivity(context, id, action, flags))
+            manager.updateAppWidget(id, views)
+        }
+    }
+}
+
+class TTCompactWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        CompactWidgetState.render(context, manager, ids)
+    }
+}
+
 """, encoding="utf-8")
     manifest = source / "AndroidManifest.xml"
     xml = manifest.read_text(encoding="utf-8")
@@ -111,13 +170,18 @@ class TTWidget : AppWidgetProvider() {
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/tt_widget_info"/>
         </receiver>
+        <receiver android:name="{package}.TTCompactWidget" android:exported="false"
+            android:label="TT VPN — иконка">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/tt_widget_compact_info"/>
+        </receiver>
         <activity android:name="{package}.WidgetToggleActivity" android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" android:noHistory="true"/>
     </application>""")
     manifest.write_text(xml, encoding="utf-8")
     res = source / "res"
     for folder in ("layout", "xml", "drawable"):
-        (res / folder).mkdir(exist_ok=True)
+        (res / folder).mkdir(parents=True, exist_ok=True)
     (res / "drawable/tt_widget_bg.xml").write_text("""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="#17191E"/>
     <stroke android:width="1dp" android:color="#30323B"/>
@@ -140,5 +204,27 @@ class TTWidget : AppWidgetProvider() {
     android:minWidth="110dp" android:minHeight="48dp"
     android:targetCellWidth="2" android:targetCellHeight="1"
     android:initialLayout="@layout/tt_widget" android:previewImage="@drawable/tt_launcher_art"
+    android:updatePeriodMillis="0" android:resizeMode="none" android:widgetCategory="home_screen"/>
+""", encoding="utf-8")
+
+    for name, color in (("connected", "#35C780"), ("pending", "#FFB74D"),
+                        ("off", "#E53935"), ("unknown", "#757B85")):
+        (res / f"drawable/tt_compact_{name}.xml").write_text(f"""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#101114"/>
+    <stroke android:width="3dp" android:color="{color}"/>
+    <corners android:radius="18dp"/>
+</shape>""", encoding="utf-8")
+    (res / "layout/tt_widget_compact.xml").write_text("""<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tt_compact_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:padding="5dp"
+    android:background="@drawable/tt_compact_unknown">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:src="@drawable/tt_launcher_art" android:scaleType="fitCenter"
+        android:importantForAccessibility="no"/>
+</FrameLayout>""", encoding="utf-8")
+    (res / "xml/tt_widget_compact_info.xml").write_text("""<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="48dp" android:minHeight="48dp"
+    android:targetCellWidth="1" android:targetCellHeight="1"
+    android:initialLayout="@layout/tt_widget_compact" android:previewImage="@drawable/tt_launcher_art"
     android:updatePeriodMillis="0" android:resizeMode="none" android:widgetCategory="home_screen"/>
 """, encoding="utf-8")
