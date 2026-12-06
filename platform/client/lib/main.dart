@@ -14,6 +14,8 @@ import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
 import 'clipboard_profile.dart';
+import 'app_routing.dart';
+import 'app_routing_page.dart';
 
 void main() => runApp(const TTApp());
 
@@ -60,7 +62,58 @@ class _HomeState extends State<Home> {
   int _probeEpoch = 0;
   int? _autoProbeEpoch;
   bool _autoProbe = false;
+  AppRoutingChoice? _routing;
+  bool _routingInvalid = false;
   bool _storeLoaded = false;
+
+  Future<List<InstalledApp>> _installedApps() async {
+    final raw = await _widgetChannel.invokeListMethod<Object?>('listApps');
+    if (raw == null) throw StateError('App list unavailable');
+    return raw.map((entry) {
+      final app = entry as Map;
+      return InstalledApp(app['package'] as String, app['label'] as String);
+    }).toList();
+  }
+
+  Future<String?> _effectiveProfile() async {
+    final raw = _profile;
+    if (raw == null || !_android) return raw;
+    if (_routingInvalid || _storeFailed) throw StateError('Routing storage unavailable');
+    final routing = _routing;
+    if (routing == null) return raw;
+    final installed = routing.mode == AppRoutingMode.all
+      ? <String>{}
+      : (await _installedApps()).map((app) => app.packageId).toSet();
+    return withAppRouting(raw, routing.mode, routing.packages, installed,
+      ownPackage: 'com.ttvpn.platform');
+  }
+
+  Future<void> _editRouting() async {
+    if (!_android || !_ready || _busy || !_idle) return;
+    await _run(() async {
+      final apps = await _installedApps();
+      if (!mounted || !_idle) return;
+      final choice = await Navigator.push<AppRoutingChoice>(context,
+        MaterialPageRoute(builder: (_) => AppRoutingPage(apps: apps, initial: _routing)));
+      if (choice == null || !mounted || !_idle) return;
+      // Disable the previously staged widget profile before switching policy.
+      await _widgetChannel.invokeMethod<bool>('selectProfile', null);
+      if (!mounted || !_idle) return;
+      setState(() {
+        _routing = choice;
+        _routingInvalid = false;
+        _message = 'Маршрутизация сохранена. Подключитесь для применения.';
+      });
+      await _saveProfiles();
+    });
+  }
+
+  String get _routingLabel => switch (_routing?.mode) {
+    AppRoutingMode.all => 'Все приложения',
+    AppRoutingMode.selected => 'Только выбранные: ${_routing!.packages.length}',
+    AppRoutingMode.except => 'Кроме выбранных: ${_routing!.packages.length}',
+    null => 'По правилам профиля',
+  };
   bool _storeFailed = false;
   bool get _android => defaultTargetPlatform == TargetPlatform.android;
   bool get _verified => _ready && _connected && _probe != null;
@@ -76,6 +129,18 @@ class _HomeState extends State<Home> {
         }
         _profiles.restore(data['library']);
         _autoProbe = data['autoProbe'] as bool;
+        final routing = data['appRouting'];
+        if (routing != null) {
+          if (routing is! Map || routing['mode'] is! String ||
+              routing['packages'] is! List ||
+              (routing['packages'] as List).any((p) => p is! String)) {
+            _routingInvalid = true;
+            throw const FormatException('Invalid routing settings');
+          }
+          _routing = AppRoutingChoice(
+            AppRoutingMode.values.byName(routing['mode'] as String),
+            (routing['packages'] as List).cast<String>().toSet());
+        }
       }
     } catch (_) {
       _storeFailed = true;
@@ -90,6 +155,9 @@ class _HomeState extends State<Home> {
     try {
       await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe,
+        if (_routing != null) 'appRouting': {
+          'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
+        },
       }));
       if (mounted && reset) setState(() => _storeFailed = false);
     } catch (_) {
@@ -113,9 +181,11 @@ class _HomeState extends State<Home> {
   Future<void> _syncWidgetProfile() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      await _widgetChannel.invokeMethod<bool>('selectProfile', _ready ? _profile : null);
+      final effective = _ready ? await _effectiveProfile() : null;
+      await _widgetChannel.invokeMethod<bool>('selectProfile', effective);
     } catch (_) {
-      // Optional Android widget bridge is not required by desktop builds.
+      try { await _widgetChannel.invokeMethod<bool>('selectProfile', null); } catch (_) {}
+      // An unavailable or invalid routing policy must never stage an unrestricted VPN.
     }
   }
 
@@ -421,6 +491,8 @@ class _HomeState extends State<Home> {
     if (confirm != true || !mounted || _busy || !_idle) return;
     setState(() {
       while (_profiles.selected != null) { _profiles.removeSelected(); }
+      _routing = null;
+      _routingInvalid = false;
       _probeEpoch++;
       _probe = null;
       _probeMessage = '';
@@ -452,12 +524,14 @@ class _HomeState extends State<Home> {
     if (_profile == null) return;
     await _initialize();
     if (!_idle) return;
-    await _vpn.checkConfig(_profile!);
+    final effective = await _effectiveProfile();
+    if (effective == null) return;
+    await _vpn.checkConfig(effective);
     if (!await _vpn.requestPermission()) {
       if (mounted) setState(() => _message = 'Разрешение VPN не предоставлено.');
       return;
     }
-    await _vpn.start(config: _profile!, name: 'TT VPN');
+    await _vpn.start(config: effective, name: 'TT VPN');
     final status = await _vpn.getStatus();
     _applyStatus(status);
   }
@@ -519,7 +593,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.3 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.0 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -590,6 +664,16 @@ class _HomeState extends State<Home> {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core),
+            if (_android) ...[
+              const SizedBox(height: 16),
+              _panel(ListTile(contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.apps),
+                title: const Text('Маршрутизация приложений'),
+                subtitle: Text(_routingLabel + (_idle ? '' : '\nОтключите VPN для изменения')),
+                trailing: const Icon(Icons.chevron_right),
+                enabled: _ready && !_busy && _idle,
+                onTap: _ready && !_busy && _idle ? _editRouting : null)),
+            ],
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
