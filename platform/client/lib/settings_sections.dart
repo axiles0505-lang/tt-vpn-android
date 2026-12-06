@@ -16,7 +16,7 @@ class SettingsSections extends StatelessWidget {
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
-    required this.coreVersion, this.appVersion = '0.11.3 DEV', this.appRouting});
+    required this.coreVersion, this.appVersion = '0.11.4 DEV', this.appRouting});
 
   Widget _group(String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -60,7 +60,7 @@ class SettingsSections extends StatelessWidget {
         if (showAdvanced) ...[
           _info('LAN', 'Управление локальными подключениями не подключено'),
           _info('Автозапуск', 'Не реализован'),
-          _info('Статистика и логи', 'Счётчики трафика и журнал пока не подключены'),
+          _info('Статистика', 'Счётчики трафика пока не подключены; журнал подключения доступен ниже'),
         ],
         ListTile(leading: const Icon(Icons.delete_outline, color: Color(0xffe57373)),
           title: const Text('Сброс локальных профилей'),
