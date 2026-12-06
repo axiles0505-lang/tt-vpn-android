@@ -22,7 +22,7 @@ void main() {
   testWidgets('language selector changes settings without restarting', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(
       body: ValueListenableBuilder<AppLanguage>(valueListenable: appLanguage,
-        builder: (_, language, _) => SingleChildScrollView(child: SettingsSections(
+        builder: (context, language, child) => SingleChildScrollView(child: SettingsSections(
           compact: false, onCompact: (_) {}, showAdvanced: false, onAdvanced: (_) {},
           canReset: false, onReset: () {}, coreVersion: '1.14.4',
           onLanguage: (value) => appLanguage.value = value,
