@@ -11,6 +11,7 @@ import 'account_panel.dart';
 import 'brand_art.dart';
 import 'connectivity_probe.dart';
 import 'settings_sections.dart';
+import 'subscription_import.dart';
 
 void main() => runApp(const TTApp());
 
@@ -178,6 +179,55 @@ class _HomeState extends State<Home> {
     });
   }
 
+  Future<void> _importSubscription() async {
+    if (!mounted || !_ready || !_idle) return;
+    String entered = '';
+    final input = await showDialog<String>(context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Импорт по ссылке'),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, children: [
+          const Text('Вставьте HTTPS-ссылку на полный профиль sing-box JSON. '
+            'Ссылка может содержать секретный токен. Не передавайте её другим.'),
+          const SizedBox(height: 12),
+          TextField(obscureText: true, autocorrect: false,
+            enableSuggestions: false, maxLength: 4096,
+            decoration: const InputDecoration(labelText: 'Ссылка подписки'),
+            onChanged: (value) => entered = value),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, entered),
+            child: const Text('Далее')),
+        ],
+      ));
+    entered = '';
+    if (input == null || !mounted || !_idle) return;
+    final uri = validateSubscriptionUrl(input);
+    final confirmed = await showDialog<bool>(context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Загрузить профиль?'),
+        content: Text('Источник: ${uri.host}\n\nЗагружайте конфигурации только '
+          'от доверенного поставщика. Профиль может управлять маршрутизацией '
+          'трафика. Автоматического подключения не будет.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Импортировать')),
+        ],
+      ));
+    if (confirmed != true || !mounted || !_idle) return;
+    final value = await fetchSubscriptionProfile(uri);
+    if (!mounted || !_idle) return;
+    await _vpn.checkConfig(value);
+    if (mounted && _idle) setState(() {
+      _profiles.add(uri.host, value);
+      _message = 'Профиль загружен и проверен движком. Подключение выполняется вручную.';
+    });
+  }
+
   Future<void> _chooseProfile() async {
     if (!_ready || _busy || !_idle) return;
     final items = _profiles.items;
@@ -203,6 +253,13 @@ class _HomeState extends State<Home> {
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_import));
+            }),
+          ListTile(leading: const Icon(Icons.link),
+            title: const Text('Импорт по HTTPS-ссылке'),
+            subtitle: const Text('Полный профиль sing-box JSON'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_importSubscription));
             }),
         ]),
       )),
@@ -316,7 +373,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.9 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
