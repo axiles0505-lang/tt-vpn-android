@@ -210,9 +210,29 @@ class _HomeState extends State<Home> {
     ClipboardProfile parsed;
     try {
       parsed = parseClipboardProfile(input);
+    } on FormatException catch (error) {
+      // Only fixed messages may be displayed; JSON parser errors can contain credentials.
+      const messages = <String, String>{
+        'Invalid JSON': 'В буфере не JSON. Скопируйте JSON выбранного сервера в Happ.',
+        'Expected an object': 'Нужен один JSON-профиль сервера, а не список.',
+        'Missing outbounds': 'В JSON отсутствует список исходящих подключений.',
+        'Expected one remote server': 'Нужен профиль с одним VPN-сервером.',
+        'Only Hysteria 2 conversion is supported': 'Этот протокол пока не поддерживается. Выберите Нидерланды #2 (Hysteria 2).',
+        'Unsupported Hysteria or TLS configuration': 'Неподдерживаемые параметры Hysteria 2 или TLS.',
+        'Additional TLS settings not supported': 'Дополнительные параметры TLS не поддерживаются.',
+        'Unsupported QUIC options': 'Дополнительные параметры QUIC не поддерживаются.',
+        'Additional transport settings not supported': 'Дополнительные параметры транспорта не поддерживаются.',
+        'Additional proxy settings not supported': 'Дополнительные параметры прокси не поддерживаются.',
+        'Missing required connection field': 'Отсутствует обязательный параметр подключения.',
+        'Invalid server port': 'Неверный порт сервера.',
+        'Unsupported ALPN': 'Неподдерживаемый ALPN.',
+        'Profile is too large': 'Размер JSON превышает 1 МБ.',
+      };
+      if (mounted) setState(() => _message = messages[error.message] ??
+        'Неподдерживаемая структура JSON. Выберите один профиль Hysteria 2.');
+      return;
     } catch (_) {
-      if (mounted) setState(() => _message =
-        'Формат не поддерживается. Нужен sing-box JSON или один совместимый Xray Hysteria 2 профиль.');
+      if (mounted) setState(() => _message = 'Не удалось прочитать профиль.');
       return;
     }
     final confirmed = await showDialog<bool>(context: context,
@@ -220,7 +240,7 @@ class _HomeState extends State<Home> {
         title: const Text('Импорт JSON'),
         content: Text(parsed.converted
           ? 'Обнаружен Xray Hysteria 2. Создать тестовый профиль? '
-            'Будет новая маршрутизация через один сервер, без исходных исключений, DNS и отпечатка Xray. '
+            'Будет новая маршрутизация через один сервер, без исходных исключений, DNS, отпечатка и индивидуальных настроек QUIC Xray. '
             'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
             'Импортируйте только разрешённый поставщиком профиль.'
           : 'Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
@@ -440,7 +460,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.1 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.2 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
