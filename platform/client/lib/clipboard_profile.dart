@@ -47,8 +47,11 @@ ClipboardProfile parseClipboardProfile(String input) {
     throw const FormatException('Expected one remote server');
   }
   final outbound = _object(remote.single);
+  if (outbound['protocol'] == 'vless') {
+    return _convertVless(root, outbound);
+  }
   if (outbound['protocol'] != 'hysteria') {
-    throw const FormatException('Only Hysteria 2 conversion is supported');
+    throw const FormatException('Unsupported Xray protocol');
   }
   final settings = _object(outbound['settings']);
   final stream = _object(outbound['streamSettings']);
@@ -120,6 +123,15 @@ ClipboardProfile parseClipboardProfile(String input) {
   }
   final sni = tls['serverName'] == null || tls['serverName'] == ''
       ? server : _requiredString(tls['serverName']);
+  return _converted(root, {
+    'type': 'hysteria2', 'tag': 'proxy', 'server': server,
+    'server_port': port, 'password': password, ...quicOptions,
+    'tls': {'enabled': true, 'server_name': sni, 'insecure': false, 'alpn': ['h3']},
+  }, 'Hysteria 2');
+}
+
+ClipboardProfile _converted(Map<String, dynamic> root,
+    Map<String, dynamic> proxy, String protocol) {
   final originalDns = root['dns'];
   final ipv4Only = originalDns is Map && originalDns['queryStrategy'] == 'UseIPv4';
   final config = {
@@ -139,13 +151,8 @@ ClipboardProfile parseClipboardProfile(String input) {
         'auto_route': true, 'strict_route': true}
     ],
     'outbounds': [
-      {'type': 'hysteria2', 'tag': 'proxy', 'server': server,
-        'server_port': port, 'password': password,
-        'domain_resolver': ipv4Only
-          ? {'server': 'bootstrap', 'strategy': 'ipv4_only'} : 'bootstrap',
-        ...quicOptions,
-        'tls': {'enabled': true, 'server_name': sni, 'insecure': false,
-          'alpn': ['h3']}}
+      {...proxy, 'domain_resolver': ipv4Only
+          ? {'server': 'bootstrap', 'strategy': 'ipv4_only'} : 'bootstrap'}
     ],
     'route': {
       'auto_detect_interface': true,
@@ -158,5 +165,82 @@ ClipboardProfile parseClipboardProfile(String input) {
   };
   return ClipboardProfile(validateLocalProfile(jsonEncode(config)), true,
     label: root['remarks'] is String && (root['remarks'] as String).trim().isNotEmpty
-      ? root['remarks'] as String : 'Hysteria 2 · импорт Xray');
+      ? root['remarks'] as String : '$protocol · импорт Xray');
+}
+
+
+/// Only single-user TCP/REALITY, with conventional VLESS authentication.
+/// Reject unsupported wire options rather than silently changing them.
+ClipboardProfile _convertVless(Map<String, dynamic> root, Map<String, dynamic> outbound) {
+  const outKeys = {'protocol', 'tag', 'settings', 'streamSettings', 'mux'};
+  final settings = _object(outbound['settings']);
+  final stream = _object(outbound['streamSettings']);
+  const streamKeys = {'network', 'security', 'realitySettings', 'tcpSettings', 'rawSettings'};
+  if (outbound.keys.any((k) => !outKeys.contains(k)) ||
+      (outbound['mux'] != null && _object(outbound['mux'])['enabled'] != false) ||
+      settings.keys.any((k) => k != 'vnext') ||
+      stream.keys.any((k) => !streamKeys.contains(k)) ||
+      !['tcp', 'raw'].contains(stream['network']) || stream['security'] != 'reality') {
+    throw const FormatException('Unsupported VLESS settings');
+  }
+  for (final key in ['tcpSettings', 'rawSettings']) {
+    if (stream[key] == null) continue;
+    final tcp = _object(stream[key]);
+    if (tcp.keys.any((k) => k != 'header') ||
+        (tcp['header'] != null &&
+          (_object(tcp['header']).length != 1 || _object(tcp['header'])['type'] != 'none'))) {
+      throw const FormatException('Unsupported VLESS settings');
+    }
+  }
+  final servers = settings['vnext'];
+  if (servers is! List || servers.length != 1) {
+    throw const FormatException('Expected one remote server');
+  }
+  final server = _object(servers.single);
+  final users = server['users'];
+  if (server.keys.any((k) => !['address', 'port', 'users'].contains(k)) ||
+      users is! List || users.length != 1) {
+    throw const FormatException('Unsupported VLESS settings');
+  }
+  final user = _object(users.single);
+  if (user.keys.any((k) => !['id', 'encryption', 'flow', 'level', 'email'].contains(k)) ||
+      (user['encryption'] ?? 'none') != 'none' ||
+      !['', 'xtls-rprx-vision'].contains(user['flow'] ?? '')) {
+    throw const FormatException('Unsupported VLESS settings');
+  }
+  final uuid = _requiredString(user['id']);
+  if (!RegExp(r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$').hasMatch(uuid)) {
+    throw const FormatException('Unsupported VLESS settings');
+  }
+  final port = server['port'];
+  if (port is! int || port < 1 || port > 65535) {
+    throw const FormatException('Invalid server port');
+  }
+  final reality = _object(stream['realitySettings']);
+  const keys = {'serverName', 'publicKey', 'password', 'shortId', 'fingerprint', 'show', 'spiderX'};
+  if (reality.keys.any((k) => !keys.contains(k)) ||
+      (reality['show'] != null && reality['show'] != false) ||
+      (reality['publicKey'] != null && reality['password'] != null &&
+        reality['publicKey'] != reality['password'])) {
+    throw const FormatException('Unsupported REALITY settings');
+  }
+  final key = _requiredString(reality['password'] ?? reality['publicKey']);
+  final shortId = reality['shortId'] ?? '';
+  final fingerprint = reality['fingerprint'] ?? 'chrome';
+  if (!RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(key) ||
+      shortId is! String || !RegExp(r'^(?:[0-9a-fA-F]{2}){0,8}$').hasMatch(shortId) ||
+      !['chrome', 'firefox', 'edge', 'safari', 'ios', 'android', '360', 'qq', 'random', 'randomized'].contains(fingerprint)) {
+    throw const FormatException('Unsupported REALITY settings');
+  }
+  return _converted(root, {
+    'type': 'vless', 'tag': 'proxy',
+    'server': _requiredString(server['address']), 'server_port': port,
+    'uuid': uuid, if (user['flow'] == 'xtls-rprx-vision') 'flow': 'xtls-rprx-vision',
+    'tls': {
+      'enabled': true, 'server_name': _requiredString(reality['serverName']),
+      'insecure': false,
+      'utls': {'enabled': true, 'fingerprint': fingerprint},
+      'reality': {'enabled': true, 'public_key': key, 'short_id': shortId},
+    },
+  }, 'VLESS / REALITY');
 }
