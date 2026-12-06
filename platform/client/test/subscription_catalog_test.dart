@@ -1,0 +1,51 @@
+import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/profile_library.dart';
+import 'package:tt_vpn/saved_subscription.dart';
+import 'package:tt_vpn/subscription_catalog.dart';
+
+String config(String host) => jsonEncode({'inbounds': [{'type': 'tun'}],
+  'outbounds': [{'type': 'hysteria2', 'server': host, 'password': 'test-only'}]});
+
+void main() {
+  test('multiple sources, shared server, round-trip encrypted snapshot indices', () {
+    final library = ProfileLibrary();
+    final a = library.add('A', config('a.example'));
+    final b = library.add('B', config('b.example'));
+    final x = SavedSubscription(Uri.parse('https://x.example/sub'));
+    final y = SavedSubscription(Uri.parse('https://y.example/sub'));
+    final catalog = SubscriptionCatalog()..put(x, members: [a, b])..put(y, members: [b]);
+    final restored = ProfileLibrary()..restore(library.snapshot());
+    final copy = SubscriptionCatalog()..restore(catalog.snapshot(library), restored);
+    expect(copy.sources.length, 2);
+    expect(copy.members(copy.sources.first, restored).map((p) => p.label), ['A', 'B']);
+    expect(copy.members(copy.sources.last, restored).single.label, 'B');
+    copy.forget(copy.sources.first);
+    expect(restored.items.length, 2);
+    expect(copy.members(copy.sources.single, restored).single.label, 'B');
+    restored.select(restored.items.last);
+    restored.removeSelected();
+    expect(copy.members(copy.sources.single, restored), isEmpty);
+    final empty = SubscriptionCatalog()..restore(copy.snapshot(restored), restored);
+    expect(empty.members(empty.sources.single, restored), isEmpty);
+  });
+  test('editing URL disassociates old members and rejects duplicate URLs', () {
+    final library = ProfileLibrary();
+    final a = library.add('A', config('a.example'));
+    final x = SavedSubscription(Uri.parse('https://x.example/sub'));
+    final y = SavedSubscription(Uri.parse('https://y.example/sub'));
+    final catalog = SubscriptionCatalog()..put(x, members: [a])..put(y);
+    expect(() => catalog.replace(x, y), throwsStateError);
+    final changed = SavedSubscription(Uri.parse('https://z.example/sub'));
+    catalog.replace(x, changed);
+    expect(catalog.members(changed, library), isEmpty);
+    expect(library.items.single, a);
+  });
+  test('reject corrupt membership without changing existing catalog', () {
+    final lib = ProfileLibrary();
+    final x = SavedSubscription(Uri.parse('https://x.example/sub'));
+    final catalog = SubscriptionCatalog()..put(x);
+    expect(() => catalog.restore([{'source': x.toJson(), 'members': [1]}], lib), throwsFormatException);
+    expect(catalog.sources.single, x);
+  });
+}

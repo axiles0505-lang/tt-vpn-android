@@ -1,7 +1,7 @@
 name: TT Client source checks
 on:
   push:
-    branches: [client-appearance]
+    branches: [client-appearance, happ-feature-parity]
     paths:
       - 'platform/client/**'
       - '.github/workflows/client-source-checks.yml'
