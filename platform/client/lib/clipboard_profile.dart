@@ -1,0 +1,113 @@
+import 'dart:convert';
+import 'profile.dart';
+
+class ClipboardProfile {
+  final String config;
+  final bool converted;
+  const ClipboardProfile(this.config, this.converted);
+}
+
+Map<String, dynamic> _object(Object? value) {
+  if (value is! Map<String, dynamic>) {
+    throw const FormatException('Expected an object');
+  }
+  return value;
+}
+
+String _requiredString(Object? value) {
+  if (value is! String || value.trim().isEmpty) {
+    throw const FormatException('Missing required connection field');
+  }
+  return value;
+}
+
+/// Single-server test import, not an Xray routing translator.
+/// Never log input or include it in error messages.
+ClipboardProfile parseClipboardProfile(String input) {
+  if (utf8.encode(input).length > 1024 * 1024) {
+    throw const FormatException('Profile is too large');
+  }
+  final root = _object(jsonDecode(input));
+  final outbounds = root['outbounds'];
+  if (outbounds is! List) throw const FormatException('Missing outbounds');
+  if (!outbounds.any((e) => e is Map && e.containsKey('protocol'))) {
+    return ClipboardProfile(validateLocalProfile(input), false);
+  }
+  final remote = outbounds.where((e) => e is Map &&
+      !['freedom', 'blackhole', 'dns'].contains(e['protocol'])).toList();
+  if (remote.length != 1) {
+    throw const FormatException('Expected one remote server');
+  }
+  final outbound = _object(remote.single);
+  if (outbound['protocol'] != 'hysteria') {
+    throw const FormatException('Only Hysteria 2 conversion is supported');
+  }
+  final settings = _object(outbound['settings']);
+  final stream = _object(outbound['streamSettings']);
+  final hysteria = _object(stream['hysteriaSettings']);
+  final tls = _object(stream['tlsSettings']);
+  if (settings['version'] != 2 || hysteria['version'] != 2 ||
+      (stream['network'] ?? stream['method']) != 'hysteria' ||
+      stream['security'] != 'tls' || tls['allowInsecure'] == true) {
+    throw const FormatException('Unsupported Hysteria or TLS configuration');
+  }
+  // Reject options that could change authentication, TLS trust or wire format.
+  const allowedTls = {'serverName', 'alpn', 'fingerprint', 'allowInsecure'};
+  if (tls.keys.any((key) => !allowedTls.contains(key))) {
+    throw const FormatException('Additional TLS settings not supported');
+  }
+  const allowedStream = {'network', 'method', 'security', 'tlsSettings',
+    'hysteriaSettings'};
+  if (stream.keys.any((key) => !allowedStream.contains(key))) {
+    throw const FormatException('Additional transport settings not supported');
+  }
+  if (outbound.containsKey('proxySettings') || outbound.containsKey('sendThrough') ||
+      outbound.containsKey('mux') && _object(outbound['mux'])['enabled'] == true ||
+      settings.keys.any((k) => !['version', 'address', 'port'].contains(k)) ||
+      hysteria.keys.any((k) => !['version', 'auth', 'udpIdleTimeout'].contains(k))) {
+    throw const FormatException('Additional proxy settings not supported');
+  }
+  final server = _requiredString(settings['address']);
+  final port = settings['port'];
+  if (port is! int || port < 1 || port > 65535) {
+    throw const FormatException('Invalid server port');
+  }
+  final password = _requiredString(hysteria['auth']);
+  final alpn = tls['alpn'];
+  if (alpn != null && (alpn is! List || alpn.length != 1 || alpn.first != 'h3')) {
+    throw const FormatException('Unsupported ALPN');
+  }
+  final sni = tls['serverName'] == null || tls['serverName'] == ''
+      ? server : _requiredString(tls['serverName']);
+  final config = {
+    'log': {'level': 'warn'},
+    'dns': {
+      'servers': [
+        {'type': 'local', 'tag': 'bootstrap'},
+        {'type': 'https', 'tag': 'remote-dns', 'server': '1.1.1.1',
+          'detour': 'proxy'}
+      ],
+      'final': 'remote-dns',
+    },
+    'inbounds': [
+      {'type': 'tun', 'tag': 'tun-in',
+        'address': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+        'auto_route': true, 'strict_route': true}
+    ],
+    'outbounds': [
+      {'type': 'hysteria2', 'tag': 'proxy', 'server': server,
+        'server_port': port, 'password': password, 'domain_resolver': 'bootstrap',
+        'tls': {'enabled': true, 'server_name': sni, 'insecure': false,
+          'alpn': ['h3']}}
+    ],
+    'route': {
+      'auto_detect_interface': true,
+      'default_domain_resolver': 'bootstrap',
+      'rules': [
+        {'port': 53, 'action': 'hijack-dns'}
+      ],
+      'final': 'proxy',
+    },
+  };
+  return ClipboardProfile(validateLocalProfile(jsonEncode(config)), true);
+}

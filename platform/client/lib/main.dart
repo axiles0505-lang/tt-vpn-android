@@ -13,6 +13,7 @@ import 'brand_art.dart';
 import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
+import 'clipboard_profile.dart';
 
 void main() => runApp(const TTApp());
 
@@ -39,9 +40,8 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> with WidgetsBindingObserver {
+class _HomeState extends State<Home> {
   static const _widgetChannel = MethodChannel('com.ttvpn.platform/widget');
-  bool _takingWidgetAction = false;
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
@@ -62,14 +62,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final Stopwatch _elapsed = Stopwatch();
   bool get _connected => _status.state == VpnConnectionState.connected;
 
-  Future<void> _publishWidgetState({bool unknown = false}) async {
+  Future<void> _syncWidgetProfile() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
-    final state = unknown || !_ready ||
-        (_idle && _profile == null) ? 'unknown' : _status.state.name;
     try {
-      await _widgetChannel.invokeMethod<void>('setState', state);
+      await _widgetChannel.invokeMethod<bool>('selectProfile', _ready ? _profile : null);
     } catch (_) {
-      // The widget bridge is optional on development hosts.
+      // Optional Android widget bridge is not required by desktop builds.
     }
   }
 
@@ -86,7 +84,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       _status = value;
     });
-    unawaited(_publishWidgetState());
   }
 
   String get _duration {
@@ -124,50 +121,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      WidgetsBinding.instance.addObserver(this);
-      _widgetChannel.setMethodCallHandler((call) async {
-        if (call.method == 'actionAvailable') await _consumeWidgetAction();
-      });
-    }
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _connected) setState(() {});
     });
-    unawaited(_run(_initialize).then((_) => _consumeWidgetAction()));
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_consumeWidgetAction());
-  }
-
-  Future<void> _consumeWidgetAction() async {
-    if (!mounted || !_ready || _takingWidgetAction ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-    _takingWidgetAction = true;
-    try {
-      final requested = await _widgetChannel.invokeMethod<bool>('takeAction') ?? false;
-      if (!requested || !mounted || _busy ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      setState(() => _tab = 0);
-      await _run(() async {
-        final status = await _vpn.getStatus();
-        if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-        _applyStatus(status);
-        if (_active) {
-          await _disconnect();
-        } else if (_idle && _profile != null) {
-          await _connect();
-        } else if (_idle) {
-          setState(() => _message = 'Выберите профиль для подключения с виджета.');
-        }
-      });
-    } catch (_) {
-      // The widget is optional; its absence must not break normal operation.
-    } finally {
-      _takingWidgetAction = false;
-    }
+    unawaited(_run(_initialize));
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -182,7 +139,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } finally {
       if (mounted) {
         setState(() => _busy = false);
-        unawaited(_publishWidgetState());
+        unawaited(_syncWidgetProfile());
       }
     }
   }
@@ -213,14 +170,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _elapsed.stop();
         _message = 'Состояние VPN неизвестно. Повторите проверку.';
       });
-      unawaited(_publishWidgetState(unknown: true));
+      unawaited(_syncWidgetProfile());
     });
     final core = await _vpn.getVersion();
     final status = await _vpn.getStatus();
     _applyStatus(status);
     if (mounted) {
       setState(() { _core = core; _ready = true; });
-      unawaited(_publishWidgetState());
+      unawaited(_syncWidgetProfile());
     }
   }
 
@@ -238,6 +195,45 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (mounted) setState(() {
       _profiles.add(file.name, value);
       _message = 'Профиль проверен движком. Доступность сервера ещё не проверена.';
+    });
+  }
+
+  Future<void> _pasteJson() async {
+    if (!mounted || !_ready || !_idle) return;
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || !_idle) return;
+    final input = clipboard?.text;
+    if (input == null || input.trim().isEmpty) {
+      setState(() => _message = 'Буфер обмена пуст.');
+      return;
+    }
+    ClipboardProfile parsed;
+    try {
+      parsed = parseClipboardProfile(input);
+    } catch (_) {
+      if (mounted) setState(() => _message =
+        'Формат не поддерживается. Нужен sing-box JSON или один совместимый Xray Hysteria 2 профиль.');
+      return;
+    }
+    final confirmed = await showDialog<bool>(context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Импорт JSON'),
+        content: Text(parsed.converted
+          ? 'Обнаружен Xray Hysteria 2. Создать тестовый профиль? '
+            'Будет новая маршрутизация через один сервер, без исходных исключений, DNS и отпечатка Xray. '
+            'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
+            'Импортируйте только разрешённый поставщиком профиль.'
+          : 'Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
+            'Подключение выполняется вручную.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Добавить')),
+        ]));
+    if (confirmed != true || !mounted || !_idle) return;
+    await _vpn.checkConfig(parsed.config);
+    if (mounted && _idle) setState(() {
+      _profiles.add(parsed.converted ? 'Hysteria 2 · импорт Xray' : 'Импорт JSON', parsed.config);
+      _message = 'Профиль добавлен. Проверьте подключение вручную.';
     });
   }
 
@@ -310,7 +306,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
                   setState(() => _profiles.select(item));
-                  unawaited(_publishWidgetState());
+                  unawaited(_syncWidgetProfile());
                 }
               }),
           ListTile(leading: const Icon(Icons.add_circle_outline),
@@ -318,6 +314,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_import));
+            }),
+          ListTile(leading: const Icon(Icons.content_paste),
+            title: const Text('Вставить JSON из буфера'),
+            subtitle: const Text('sing-box / Xray Hysteria 2'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_pasteJson));
             }),
           ListTile(leading: const Icon(Icons.link),
             title: const Text('Импорт по HTTPS-ссылке'),
@@ -347,7 +350,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _probe = null;
       _probeMessage = '';
     });
-    unawaited(_publishWidgetState());
+    unawaited(_syncWidgetProfile());
   }
 
   Future<void> _checkInternet() async {
@@ -388,11 +391,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      unawaited(_publishWidgetState(unknown: true));
-      WidgetsBinding.instance.removeObserver(this);
-      _widgetChannel.setMethodCallHandler(null);
-    }
     _timer?.cancel();
     _elapsed.stop();
     unawaited(_events?.cancel());
@@ -415,7 +413,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     const red = Color(0xffe53935);
-    const green = Color(0xff35c780);
     // Green is reserved for verified traffic, not a native tunnel state.
     final color = !_ready || _active ? Colors.orangeAccent : red;
     final title = !_ready ? 'Статус неизвестен' :
@@ -426,8 +423,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final canConnect = !_busy && _ready && _idle && _profile != null;
     final canStop = !_busy && _active;
     final action = canStop ? () => _run(_disconnect) :
-      canConnect ? () => _run(_connect) :
-      !_busy && _ready && _idle ? _chooseProfile : null;
+      canConnect ? () => _run(_connect) : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -444,19 +440,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.1 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: IndexedStack(index: _tab, children: [
           _section([
-            const Center(child: Text('ВАШЕ СОЕДИНЕНИЕ',
-              style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11))),
-            const SizedBox(height: 22),
+            SizedBox(height: _compact ? 8 : 26),
             Center(child: Semantics(button: true, enabled: action != null,
-              label: _active ? 'Отключиться' : _profile == null ? 'Выбрать профиль' : 'Подключиться',
+              label: _active ? 'Отключиться' : 'Подключиться',
               child: InkWell(onTap: action, customBorder: const CircleBorder(),
-                child: Container(width: 184, height: 184,
+                child: Container(width: _compact ? 144 : 184, height: _compact ? 144 : 184,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(shape: BoxShape.circle,
                     border: Border.all(color: color.withValues(alpha: .28), width: 2)),
@@ -477,10 +471,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
-            Text(_connected ? 'Трафик не проверен'
-              : _profile == null ? 'Нажмите, чтобы выбрать профиль'
-              : 'Нажмите, чтобы подключиться',
-              textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+            if (_connected) const Text('Трафик не проверен',
+              textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12)),
             const SizedBox(height: 20),
             InkWell(borderRadius: BorderRadius.circular(20),
               onTap: _ready && !_busy && _idle ? _chooseProfile : null,
@@ -493,22 +485,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 const Text('СЕРВЕР', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
                 Text(_profiles.selected?.label ?? 'Выберите профиль', maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                Text(_protocol, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                if (_profile != null) Text(_protocol, style: const TextStyle(fontSize: 12, color: Colors.white60)),
               ])),
               const Icon(Icons.chevron_right),
             ]))),
-            const SizedBox(height: 12),
-            if (!_compact) _panel(Column(children: [
-              _plannedSwitch(Icons.shield_outlined, 'Защита при обрыве', 'Не реализована в этой версии'),
-              const Divider(height: 20, color: Color(0xff30323b)),
-              _plannedSwitch(Icons.alt_route_rounded, 'Умная маршрутизация', 'Настройка появится после интеграции'),
-            ])),
-            const SizedBox(height: 12),
-            _panel(ListTile(contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.account_circle_outlined, color: green),
-              title: const Text('Моя подписка'), subtitle: const Text('Независимый личный кабинет'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => setState(() => _tab = 1))),
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
               child: const Text('Проверить движок')),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
@@ -524,26 +504,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               onAdvanced: (value) => setState(() => _showAdvanced = value),
               canReset: !_busy && _idle && _profiles.selected != null,
               onReset: () => unawaited(_resetProfiles()),
-              coreVersion: _core,
-              onSubscription: () => setState(() => _tab = 1)),
+              coreVersion: _core),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
-              Text(_protocol),
               Text('Профилей в памяти: ${_profiles.items.length}'),
-              OutlinedButton(onPressed: _ready && !_busy && _idle ? _chooseProfile : null,
-                child: const Text('Выбрать профиль')),
-              if (_core != null) Text('Движок: $_core'),
-              OutlinedButton(onPressed: _ready && !_busy && _idle ? () => _run(_import) : null,
-                child: const Text('Импортировать sing-box JSON')),
+              const Text('Добавление и выбор профилей — в разделе VPN.'),
               if (_profile != null) TextButton(
                 onPressed: !_busy && _idle ? () {
                   setState(_profiles.removeSelected);
-                  unawaited(_publishWidgetState());
+                  unawaited(_syncWidgetProfile());
                 } : null,
                 child: const Text('Удалить выбранный профиль')),
-              OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
+              if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
               const Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
                 style: TextStyle(color: Colors.white60, fontSize: 12)),
@@ -580,16 +554,4 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Widget _plannedSwitch(IconData icon, String title, String subtitle) => Row(
-    children: [
-      Icon(icon, color: Colors.white54), const SizedBox(width: 12),
-      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        Text(subtitle, style: const TextStyle(color: Colors.white54, fontSize: 11)),
-      ])),
-      const Switch(value: false, onChanged: null),
-    ],
-  );
 }
-
-

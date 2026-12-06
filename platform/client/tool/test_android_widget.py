@@ -25,13 +25,13 @@ class WidgetGeneratorTests(unittest.TestCase):
             ns = "{http://schemas.android.com/apk/res/android}"
             application = ET.parse(manifest).getroot().find("application")
             receivers = application.findall("receiver")
-            self.assertEqual(len(receivers), 2)
+            self.assertEqual(len(receivers), 3)
             for receiver in receivers:
                 self.assertEqual(receiver.get(ns + "exported"), "false")
             self.assertTrue(receivers[1].get(ns + "name").endswith(".TTCompactWidget"))
-            private = application.findall("activity")[1]
+            private = receivers[2]
             self.assertEqual(private.get(ns + "exported"), "false")
-            self.assertEqual(private.get(ns + "name"), "com.ttvpn.tt_vpn.WidgetToggleActivity")
+            self.assertEqual(private.get(ns + "name"), "com.ttvpn.tt_vpn.WidgetToggleReceiver")
             info = ET.parse(main / "res/xml/tt_widget_info.xml").getroot()
             self.assertEqual(info.get(ns + "targetCellWidth"), "2")
             self.assertEqual(info.get(ns + "targetCellHeight"), "1")
@@ -51,8 +51,10 @@ class WidgetGeneratorTests(unittest.TestCase):
             self.assertIn('"connected" -> R.drawable.tt_compact_connected', kotlin)
             self.assertIn('else -> R.drawable.tt_compact_unknown', kotlin)
             self.assertIn("FLAG_IMMUTABLE", kotlin)
-            self.assertIn("WidgetAction.mark()", kotlin)
-            self.assertIn("WidgetAction.take()", activity.read_text(encoding="utf-8"))
+            self.assertIn("PendingIntent.getBroadcast", kotlin)
+            self.assertIn("TTWidgetRuntime.toggle(app)", kotlin)
+            self.assertNotIn("startActivity(", kotlin)
+            self.assertIn("TTWidgetRuntime.select", activity.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

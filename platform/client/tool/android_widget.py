@@ -18,20 +18,20 @@ def install_widget(target):
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import dev.idy.sing_box_flutter.TTWidgetRuntime
 
 class MainActivity : FlutterActivity() {
     private var widgetChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        CompactWidgetState.observe(applicationContext)
         widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
             "com.ttvpn.platform/widget").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "takeAction" -> result.success(WidgetAction.take())
-                    "setState" -> {
-                        CompactWidgetState.publish(this, call.arguments as? String)
-                        result.success(null)
+                    "selectProfile" -> TTWidgetRuntime.select(call.arguments as? String) {
+                        result.success(it)
                     }
                     else -> result.notImplemented()
                 }
@@ -39,13 +39,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        widgetChannel?.invokeMethod("actionAvailable", null)
-    }
-
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        CompactWidgetState.publish(this, null)
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -53,101 +47,120 @@ class MainActivity : FlutterActivity() {
 }
 """, encoding="utf-8")
     (activity.parent / "TTWidget.kt").write_text("package " + package + "\n" + """
-import android.app.Activity
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
-import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.widget.RemoteViews
+import android.widget.Toast
+import dev.idy.sing_box_flutter.TTWidgetRuntime
+import java.util.concurrent.atomic.AtomicBoolean
 
-// The exported MainActivity never trusts intent extras for VPN commands.
-// Only the private widget entry activity can set this one-shot request.
-internal object WidgetAction {
-    private var at: Long? = null
-    fun mark() { at = SystemClock.elapsedRealtime() }
-    fun take(): Boolean {
-        val value = at
-        at = null
-        return value != null && SystemClock.elapsedRealtime() - value in 0L..10000L
-    }
-}
-
-class WidgetToggleActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) {
-            WidgetAction.mark()
-            startActivity(Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            })
+// Only the immutable PendingIntent installed on a widget can reach this
+// private receiver from the launcher. No VPN secrets are placed in intents.
+class WidgetToggleReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_TOGGLE) return
+        val app = context.applicationContext
+        val pending = goAsync()
+        val finished = AtomicBoolean(false)
+        val main = Handler(Looper.getMainLooper())
+        fun finish() { if (finished.compareAndSet(false, true)) pending.finish() }
+        main.postDelayed({ finish() }, 8000)
+        CompactWidgetState.observe(app)
+        TTWidgetRuntime.toggle(app) { outcome ->
+            val message = when (outcome) {
+                "profile_required" -> "Выберите профиль в TT VPN"
+                "permission_required" -> "Разрешите VPN в приложении TT VPN"
+                "error" -> "Не удалось переключить VPN"
+                "unknown" -> "Состояние VPN неизвестно"
+                else -> null
+            }
+            if (message != null) Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+            finish()
         }
-        finish()
+    }
+    companion object {
+        const val ACTION_TOGGLE = "com.ttvpn.platform.WIDGET_TOGGLE"
+        fun pendingIntent(context: Context, id: Int): PendingIntent =
+            PendingIntent.getBroadcast(context, id,
+                Intent(context, WidgetToggleReceiver::class.java).setAction(ACTION_TOGGLE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 }
 
 class TTWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        for (id in ids) {
-            val views = RemoteViews(context.packageName, R.layout.tt_widget)
-            val open = Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            val toggle = Intent(context, WidgetToggleActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            views.setOnClickPendingIntent(R.id.tt_widget_logo,
-                PendingIntent.getActivity(context, id, open, flags))
-            views.setOnClickPendingIntent(R.id.tt_widget_toggle,
-                PendingIntent.getActivity(context, id, toggle, flags))
-            manager.updateAppWidget(id, views)
-        }
+        CompactWidgetState.renderWide(context, manager, ids)
+        CompactWidgetState.observe(context.applicationContext)
     }
 }
 
-// Only native lifecycle observations from the Flutter controller reach this state.
-// No profile data or credentials are persisted in the launcher.
 internal object CompactWidgetState {
     private var state = "unknown"
+    private var observing = false
+    fun observe(app: Context) {
+        if (observing) return
+        observing = true
+        TTWidgetRuntime.observe { publish(app.applicationContext, it) }
+    }
     fun publish(context: Context, value: String?) {
         state = when (value) {
             "disconnected", "connecting", "connected", "disconnecting", "error" -> value
             else -> "unknown"
         }
         val manager = AppWidgetManager.getInstance(context)
-        val ids = manager.getAppWidgetIds(ComponentName(context, TTCompactWidget::class.java))
-        render(context, manager, ids)
+        render(context, manager, manager.getAppWidgetIds(ComponentName(context, TTCompactWidget::class.java)))
+        renderWide(context, manager, manager.getAppWidgetIds(ComponentName(context, TTWidget::class.java)))
+    }
+
+    private fun background(): Int = when (state) {
+        "connected" -> R.drawable.tt_compact_connected
+        "connecting", "disconnecting" -> R.drawable.tt_compact_pending
+        "disconnected", "error" -> R.drawable.tt_compact_off
+        else -> R.drawable.tt_compact_unknown
+    }
+    private fun description(): String = when (state) {
+        "connected" -> "TT VPN: туннель запущен, трафик не проверен"
+        "connecting" -> "TT VPN: подключение"
+        "disconnecting" -> "TT VPN: отключение"
+        "disconnected" -> "TT VPN: отключён"
+        "error" -> "TT VPN: ошибка"
+        else -> "TT VPN: состояние неизвестно или профиль не выбран"
+    }
+    private fun color(): Int = when (state) {
+        "connected" -> 0xFF35C780.toInt()
+        "connecting", "disconnecting" -> 0xFFFFB74D.toInt()
+        "disconnected", "error" -> 0xFFE53935.toInt()
+        else -> 0xFF757B85.toInt()
     }
 
     fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        val background = when (state) {
-            "connected" -> R.drawable.tt_compact_connected
-            "connecting", "disconnecting" -> R.drawable.tt_compact_pending
-            "disconnected", "error" -> R.drawable.tt_compact_off
-            else -> R.drawable.tt_compact_unknown
-        }
-        val description = when (state) {
-            "connected" -> "TT VPN: туннель запущен, трафик не проверен"
-            "connecting" -> "TT VPN: подключение"
-            "disconnecting" -> "TT VPN: отключение"
-            "disconnected" -> "TT VPN: отключён"
-            "error" -> "TT VPN: ошибка"
-            else -> "TT VPN: состояние неизвестно или профиль не выбран"
-        }
         for (id in ids) {
             val views = RemoteViews(context.packageName, R.layout.tt_widget_compact)
-            views.setInt(R.id.tt_compact_root, "setBackgroundResource", background)
-            views.setContentDescription(R.id.tt_compact_root, description)
-            val action = Intent(context, WidgetToggleActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            views.setInt(R.id.tt_compact_root, "setBackgroundResource", background())
+            views.setContentDescription(R.id.tt_compact_root, description())
+            views.setOnClickPendingIntent(R.id.tt_compact_root, WidgetToggleReceiver.pendingIntent(context, id))
+            manager.updateAppWidget(id, views)
+        }
+    }
+    fun renderWide(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        for (id in ids) {
+            val views = RemoteViews(context.packageName, R.layout.tt_widget)
+            val open = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            views.setOnClickPendingIntent(R.id.tt_compact_root,
-                PendingIntent.getActivity(context, id, action, flags))
+            views.setOnClickPendingIntent(R.id.tt_widget_logo,
+                PendingIntent.getActivity(context, id, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            views.setOnClickPendingIntent(R.id.tt_widget_toggle, WidgetToggleReceiver.pendingIntent(context, id))
+            views.setTextColor(R.id.tt_widget_toggle, color())
+            views.setContentDescription(R.id.tt_widget_toggle, description())
             manager.updateAppWidget(id, views)
         }
     }
@@ -156,9 +169,9 @@ internal object CompactWidgetState {
 class TTCompactWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         CompactWidgetState.render(context, manager, ids)
+        CompactWidgetState.observe(context.applicationContext)
     }
 }
-
 """, encoding="utf-8")
     manifest = source / "AndroidManifest.xml"
     xml = manifest.read_text(encoding="utf-8")
@@ -175,8 +188,7 @@ class TTCompactWidget : AppWidgetProvider() {
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/tt_widget_compact_info"/>
         </receiver>
-        <activity android:name="{package}.WidgetToggleActivity" android:exported="false"
-            android:theme="@android:style/Theme.NoDisplay" android:noHistory="true"/>
+        <receiver android:name="{package}.WidgetToggleReceiver" android:exported="false"/>
     </application>""")
     manifest.write_text(xml, encoding="utf-8")
     res = source / "res"
@@ -191,13 +203,13 @@ class TTCompactWidget : AppWidgetProvider() {
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp"
     android:background="@drawable/tt_widget_bg">
-    <ImageView android:id="@+id/tt_widget_logo" android:layout_width="48dp"
-        android:layout_height="48dp" android:src="@drawable/tt_launcher_art"
+    <ImageView android:id="@+id/tt_widget_logo" android:layout_width="56dp"
+        android:layout_height="56dp" android:src="@drawable/tt_launcher_art"
         android:scaleType="fitCenter" android:contentDescription="Открыть TT VPN"/>
     <TextView android:id="@+id/tt_widget_toggle" android:layout_width="0dp"
         android:layout_weight="1" android:layout_height="match_parent" android:minHeight="44dp"
-        android:gravity="center" android:text="VPN&#10;Вкл / выкл" android:textColor="#FFFFFF"
-        android:textSize="12sp" android:textStyle="bold"
+        android:gravity="center" android:text="&#x23FB;" android:textColor="#757B85"
+        android:textSize="32sp" android:textStyle="bold"
         android:contentDescription="Управление VPN: включить или отключить"/>
 </LinearLayout>""", encoding="utf-8")
     (res / "xml/tt_widget_info.xml").write_text("""<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -216,7 +228,7 @@ class TTCompactWidget : AppWidgetProvider() {
 </shape>""", encoding="utf-8")
     (res / "layout/tt_widget_compact.xml").write_text("""<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/tt_compact_root" android:layout_width="match_parent"
-    android:layout_height="match_parent" android:padding="5dp"
+    android:layout_height="match_parent" android:padding="3dp"
     android:background="@drawable/tt_compact_unknown">
     <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
         android:src="@drawable/tt_launcher_art" android:scaleType="fitCenter"
