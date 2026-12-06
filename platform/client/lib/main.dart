@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:ui' show FontFeature;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'language.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:sing_box_flutter/sing_box_flutter.dart';
@@ -45,14 +47,19 @@ class _TTAppState extends State<TTApp> {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
     valueListenable: preference,
-    builder: (context, mode, _) => MaterialApp(
+    builder: (context, mode, _) => ValueListenableBuilder<AppLanguage>(
+      valueListenable: appLanguage,
+      builder: (context, language, _) => MaterialApp(
+      locale: Locale(language.name),
+      supportedLocales: const [Locale('ru'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       title: 'TT VPN',
       debugShowCheckedModeBanner: false,
       theme: ttTheme(Brightness.light),
       darkTheme: ttTheme(Brightness.dark),
       themeMode: mode,
       home: Home(themePreference: preference),
-    ),
+    )),
   );
 }
 
@@ -120,23 +127,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget _trafficPanel() => _panel(Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const Text('ТРАФИК VPN', style: TextStyle(fontWeight: FontWeight.bold)),
+      Text(tt('ТРАФИК VPN', 'VPN TRAFFIC'), style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 10),
-      if (_traffic == null) Text(_connected ? 'Ожидаем данные ядра…' : 'Подключитесь для просмотра статистики.')
+      if (_traffic == null) Text(_connected ? tt('Ожидаем данные ядра…', 'Waiting for core data…') : tt('Подключитесь для просмотра статистики.', 'Connect to view statistics.'))
       else Row(children: [
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('↓ Получено'),
+          Text(tt('↓ Получено', '↓ Downloaded')),
           Text(formatTraffic(_traffic!.downloaded), style: const TextStyle(fontSize: 20)),
-          Text(_trafficRate == null ? '—' : '${formatTraffic(_trafficRate!.downloadBytesPerSecond)}/с'),
+          Text(_trafficRate == null ? '—' : tt('${formatTraffic(_trafficRate!.downloadBytesPerSecond)}/с', '${formatTraffic(_trafficRate!.downloadBytesPerSecond)}/s')),
         ])),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('↑ Отправлено'),
+          Text(tt('↑ Отправлено', '↑ Uploaded')),
           Text(formatTraffic(_traffic!.uploaded), style: const TextStyle(fontSize: 20)),
-          Text(_trafficRate == null ? '—' : '${formatTraffic(_trafficRate!.uploadBytesPerSecond)}/с'),
+          Text(_trafficRate == null ? '—' : tt('${formatTraffic(_trafficRate!.uploadBytesPerSecond)}/с', '${formatTraffic(_trafficRate!.uploadBytesPerSecond)}/s')),
         ])),
       ]),
       const SizedBox(height: 8),
-      Text('Счётчики ядра за сеанс, не общий расход телефона и не остаток подписки.',
+      Text(tt('Счётчики ядра за сеанс, не общий расход телефона и не остаток подписки.', 'Core counters for this session, not total phone usage or subscription balance.'),
         style: TextStyle(fontSize: 12, color: ttMuted(context))),
     ]));
   bool? _systemAlwaysOn;
@@ -165,7 +172,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       await _widgetChannel.invokeMethod<bool>('openVpnSettings');
     } catch (_) {
-      if (mounted) setState(() => _message = 'Не удалось открыть настройки VPN Android.');
+      if (mounted) setState(() => _message = tt('Не удалось открыть настройки VPN Android.', 'Could not open Android VPN settings.'));
     }
   }
   bool _autoRecovery = false;
@@ -288,12 +295,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
       } catch (_) {
         _networkOptions = previous;
-        if (mounted) setState(() => _message = 'Движок не принял параметры. Сохранены прежние настройки.');
+        if (mounted) setState(() => _message = tt('Движок не принял параметры. Сохранены прежние настройки.', 'The core rejected these options. Previous settings retained.'));
         return;
       }
       setState(() {
         _smartHistory.clear();
-        _message = 'Сетевые параметры проверены. Применятся при следующем подключении.';
+        _message = tt('Сетевые параметры проверены. Применятся при следующем подключении.', 'Network options validated. They apply on the next connection.');
       });
       await _saveProfiles();
     });
@@ -322,7 +329,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _smartHistory.clear();
         _routingInvalid = false;
         _routingRevision++;
-        _message = 'Маршрутизация сохранена. Подключитесь для применения.';
+        _message = tt('Маршрутизация сохранена. Подключитесь для применения.', 'Routing saved. Connect to apply it.');
         _tab = 0;
       });
       await _saveProfiles();
@@ -330,11 +337,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Widget _appsTab() {
-    if (!_android) return const Center(child: Text('Выбор приложений пока доступен только на Android.'));
-    if (_loadingApps && _routingApps == null) return const Center(child: CircularProgressIndicator());
+    if (!_android) return Center(child: Text(tt('Выбор приложений пока доступен только на Android.', 'App selection is currently available only on Android.')));
+    if (_loadingApps && _routingApps == null) return Center(child: CircularProgressIndicator());
     if (_appsError || _routingApps == null) {
       return Center(child: OutlinedButton(onPressed: _loadingApps ? null : _loadRoutingApps,
-        child: const Text('Загрузить список приложений')));
+        child: Text(tt('Загрузить список приложений', 'Load app list'))));
     }
     return AppRoutingPage(key: ValueKey(_routingRevision), apps: _routingApps!,
       initial: _routing, editable: _ready && !_busy && _idle,
@@ -355,6 +362,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           throw const FormatException('Invalid profile storage');
         }
         _profiles.restore(data['library']);
+        appLanguage.value = parseLanguage(data['language']);
         _networkOptions = NetworkOptions.fromJson(data['networkOptions']);
         _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
@@ -376,7 +384,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
     } catch (_) {
       _storeFailed = true;
-      _message = 'Не удалось прочитать защищённое хранилище. Сбросьте его в настройках при необходимости.';
+      _message = tt('Не удалось прочитать защищённое хранилище. Сбросьте его в настройках при необходимости.', 'Could not read encrypted storage. Reset it in settings if necessary.');
     } finally {
       _storeLoaded = true;
     }
@@ -389,6 +397,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
         'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
+        'language': appLanguage.value.name,
         'networkOptions': _networkOptions.toJson(),
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
@@ -397,7 +406,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted && reset) setState(() => _storeFailed = false);
     } catch (_) {
       if (mounted) setState(() {
-        _message = 'Не удалось сохранить профили в защищённом хранилище.';
+        _message = tt('Не удалось сохранить профили в защищённом хранилище.', 'Could not save profiles in encrypted storage.');
       });
     }
   }
@@ -465,7 +474,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   String get _protocol {
     final profile = _profile;
-    if (profile == null) return 'Профиль не выбран';
+    if (profile == null) return tt('Профиль не выбран', 'No profile selected');
     final data = jsonDecode(profile) as Map<String, dynamic>;
     final types = <String>{};
     for (final key in ['outbounds', 'endpoints']) {
@@ -478,7 +487,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
       }
     }
-    if (types.length != 1) return 'Мультипротокольный профиль';
+    if (types.length != 1) return tt('Мультипротокольный профиль', 'Multi-protocol profile');
     return switch (types.first) {
       'hysteria2' => 'Hysteria 2', 'vless' => 'VLESS',
       'wireguard' => 'WireGuard', _ => 'Shadowsocks',
@@ -511,7 +520,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       await task();
     } catch (_) {
       if (mounted) setState(() {
-        _message = 'Операция не выполнена. Проверьте разрешения, профиль и сборку.';
+        _message = tt('Операция не выполнена. Проверьте разрешения, профиль и сборку.', 'Operation failed. Check permissions, profile and build.');
       });
     } finally {
       if (mounted) {
@@ -551,7 +560,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _probe = null;
         _probeMessage = '';
         _elapsed.stop();
-        _message = 'Состояние VPN неизвестно. Повторите проверку.';
+        _message = tt('Состояние VPN неизвестно. Повторите проверку.', 'VPN status unknown. Check again.');
       });
       unawaited(_syncWidgetProfile());
     });
@@ -578,7 +587,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     await _vpn.checkConfig(value);
     if (mounted) setState(() {
       _profiles.add(file.name, value);
-      _message = 'Профиль проверен движком. Доступность сервера ещё не проверена.';
+      _message = tt('Профиль проверен движком. Доступность сервера ещё не проверена.', 'Profile validated by the core. Server availability has not been tested.');
     });
     await _saveProfiles();
   }
@@ -589,7 +598,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted || !_idle) return;
     final input = clipboard?.text;
     if (input == null || input.trim().isEmpty) {
-      setState(() => _message = 'Буфер обмена пуст.');
+      setState(() => _message = tt('Буфер обмена пуст.', 'Clipboard is empty.'));
       return;
     }
     ClipboardProfile parsed;
@@ -597,50 +606,50 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       parsed = parseClipboardProfile(input);
     } on FormatException catch (error) {
       // Only fixed messages may be displayed; JSON parser errors can contain credentials.
-      const messages = <String, String>{
-        'Invalid JSON': 'В буфере не JSON. Скопируйте JSON выбранного сервера в Happ.',
-        'Expected an object': 'Нужен один JSON-профиль сервера, а не список.',
-        'Missing outbounds': 'В JSON отсутствует список исходящих подключений.',
-        'Expected one remote server': 'Нужен профиль с одним VPN-сервером.',
-        'Unsupported Xray protocol': 'Поддерживаются Hysteria 2 и VLESS TCP / REALITY.',
-        'Unsupported VLESS settings': 'Дополнительные параметры VLESS не поддерживаются.',
-        'Unsupported REALITY settings': 'Неподдерживаемые параметры REALITY.',
-        'Unsupported Hysteria or TLS configuration': 'Неподдерживаемые параметры Hysteria 2 или TLS.',
-        'Additional TLS settings not supported': 'Дополнительные параметры TLS не поддерживаются.',
-        'Unsupported QUIC options': 'Дополнительные параметры QUIC не поддерживаются.',
-        'Additional transport settings not supported': 'Дополнительные параметры транспорта не поддерживаются.',
-        'Additional proxy settings not supported': 'Дополнительные параметры прокси не поддерживаются.',
-        'Missing required connection field': 'Отсутствует обязательный параметр подключения.',
-        'Invalid server port': 'Неверный порт сервера.',
-        'Unsupported ALPN': 'Неподдерживаемый ALPN.',
-        'Profile is too large': 'Размер JSON превышает 1 МБ.',
+      final messages = <String, String>{
+        'Invalid JSON': tt('В буфере не JSON. Скопируйте JSON выбранного сервера в Happ.', 'Clipboard does not contain JSON. Copy the selected server JSON from Happ.'),
+        'Expected an object': tt('Нужен один JSON-профиль сервера, а не список.', 'One server JSON profile is required, not a list.'),
+        'Missing outbounds': tt('В JSON отсутствует список исходящих подключений.', 'JSON is missing its outbound list.'),
+        'Expected one remote server': tt('Нужен профиль с одним VPN-сервером.', 'A profile with one VPN server is required.'),
+        'Unsupported Xray protocol': tt('Поддерживаются Hysteria 2 и VLESS TCP / REALITY.', 'Hysteria 2 and VLESS TCP / REALITY are supported.'),
+        'Unsupported VLESS settings': tt('Дополнительные параметры VLESS не поддерживаются.', 'Additional VLESS options are unsupported.'),
+        'Unsupported REALITY settings': tt('Неподдерживаемые параметры REALITY.', 'Unsupported REALITY options.'),
+        'Unsupported Hysteria or TLS configuration': tt('Неподдерживаемые параметры Hysteria 2 или TLS.', 'Unsupported Hysteria 2 or TLS options.'),
+        'Additional TLS settings not supported': tt('Дополнительные параметры TLS не поддерживаются.', 'Additional TLS options are unsupported.'),
+        'Unsupported QUIC options': tt('Дополнительные параметры QUIC не поддерживаются.', 'Additional QUIC options are unsupported.'),
+        'Additional transport settings not supported': tt('Дополнительные параметры транспорта не поддерживаются.', 'Additional transport options are unsupported.'),
+        'Additional proxy settings not supported': tt('Дополнительные параметры прокси не поддерживаются.', 'Additional proxy options are unsupported.'),
+        'Missing required connection field': tt('Отсутствует обязательный параметр подключения.', 'A required connection field is missing.'),
+        'Invalid server port': tt('Неверный порт сервера.', 'Invalid server port.'),
+        'Unsupported ALPN': tt('Неподдерживаемый ALPN.', 'Unsupported ALPN.'),
+        'Profile is too large': tt('Размер JSON превышает 1 МБ.', 'JSON exceeds 1 MB.'),
       };
       if (mounted) setState(() => _message = messages[error.message] ??
-        'Неподдерживаемая структура JSON. Выберите один профиль Hysteria 2 или VLESS TCP / REALITY.');
+        tt('Неподдерживаемая структура JSON. Выберите один профиль Hysteria 2 или VLESS TCP / REALITY.', 'Unsupported JSON structure. Select one Hysteria 2 or VLESS TCP / REALITY profile.'));
       return;
     } catch (_) {
-      if (mounted) setState(() => _message = 'Не удалось прочитать профиль.');
+      if (mounted) setState(() => _message = tt('Не удалось прочитать профиль.', 'Could not read the profile.'));
       return;
     }
     final confirmed = await showDialog<bool>(context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Импорт JSON'),
+        title: Text(tt('Импорт JSON', 'Import JSON')),
         content: Text(parsed.converted
-          ? 'Обнаружен совместимый профиль Xray. Создать тестовый профиль? '
+          ? tt('Обнаружен совместимый профиль Xray. Создать тестовый профиль? '
             'Будет новая маршрутизация через один сервер, без исходных исключений и списка DNS-серверов. Поддерживаемые параметры подключения сохраняются; реализация TLS и транспорта отличается от Xray. '
             'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
-            'Импортируйте только разрешённый поставщиком профиль.'
-          : 'Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
-            'Подключение выполняется вручную.'),
+            'Импортируйте только разрешённый поставщиком профиль.', 'Compatible Xray profile detected. Create a test profile? A new single-server route will be created without the original exclusions or DNS server list. Supported connection parameters are retained; TLS and transport implementations differ from Xray. The server name is resolved using system DNS; other DNS goes through the tunnel. Import only profiles authorized by your provider.')
+          : tt('Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
+            'Подключение выполняется вручную.', 'sing-box configuration detected. Import only trusted profiles. Connection is manual.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Добавить')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
         ]));
     if (confirmed != true || !mounted || !_idle) return;
     await _vpn.checkConfig(parsed.config);
     if (mounted && _idle) setState(() {
       _profiles.add(parsed.label, parsed.config);
-      _message = 'Профиль добавлен. Проверьте подключение вручную.';
+      _message = tt('Профиль добавлен. Проверьте подключение вручную.', 'Profile added. Check connectivity manually.');
     });
     await _saveProfiles();
   }
@@ -648,7 +657,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _acceptBatch(SubscriptionBatch batch) async {
     if (!mounted || !_idle) return;
     if (batch.profiles.isEmpty) {
-      setState(() => _message = 'Совместимые серверы не найдены.');
+      setState(() => _message = tt('Совместимые серверы не найдены.', 'No compatible servers found.'));
       return;
     }
     final accepted = <LocalProfile>[];
@@ -664,7 +673,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     if (!mounted || !_idle) return;
     if (accepted.isEmpty) {
-      setState(() => _message = 'Движок не принял ни один профиль.');
+      setState(() => _message = tt('Движок не принял ни один профиль.', 'The core rejected all profiles.'));
       return;
     }
     final staged = ProfileLibrary()..restore(_profiles.snapshot());
@@ -672,33 +681,33 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       added = staged.addBatch(accepted);
     } on StateError {
-      setState(() => _message = 'В библиотеке максимум 20 уникальных профилей. Освободите место.');
+      setState(() => _message = tt('В библиотеке максимум 20 уникальных профилей. Освободите место.', 'The library holds at most 20 unique profiles. Free up space.'));
       return;
     }
     if (added == 0) {
-      setState(() => _message = 'Все совместимые профили уже добавлены. Пропущено: $skipped.');
+      setState(() => _message = tt('Все совместимые профили уже добавлены. Пропущено: $skipped.', 'All compatible profiles are already added. Skipped: $skipped.'));
       return;
     }
     final confirmed = await showDialog<bool>(context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Импорт серверов'),
+        title: Text(tt('Импорт серверов', 'Import servers')),
         content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Новых: $added. Пропущено несовместимых: $skipped.'),
-          const Text('Профили Xray преобразуются с упрощённой маршрутизацией. Исходные исключения и DNS могут отличаться. Подключение только вручную.'),
+          Text(tt('Новых: $added. Пропущено несовместимых: $skipped.', 'New: $added. Incompatible entries skipped: $skipped.')),
+          Text(tt('Профили Xray преобразуются с упрощённой маршрутизацией. Исходные исключения и DNS могут отличаться. Подключение только вручную.', 'Xray profiles use simplified routing after conversion. Original exclusions and DNS may differ. Connection is manual.')),
           const SizedBox(height: 8),
           for (final profile in staged.items.where((item) =>
               !_profiles.items.any((old) => old.config == item.config)))
             Text(profile.label, maxLines: 2, overflow: TextOverflow.ellipsis),
         ])),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Добавить')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
         ]));
     if (confirmed != true || !mounted || !_idle) return;
     setState(() {
       _profiles.restore(staged.snapshot());
-      _message = 'Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.';
+      _message = tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.');
     });
     await _saveProfiles();
   }
@@ -709,13 +718,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted || !_idle) return;
     final input = clipboard?.text;
     if (input == null || input.trim().isEmpty) {
-      setState(() => _message = 'Буфер обмена пуст.');
+      setState(() => _message = tt('Буфер обмена пуст.', 'Clipboard is empty.'));
       return;
     }
     final SubscriptionBatch batch;
     try { batch = parseSubscriptionBatch(input); }
     catch (_) {
-      if (mounted) setState(() => _message = 'Формат списка серверов не поддерживается.');
+      if (mounted) setState(() => _message = tt('Формат списка серверов не поддерживается.', 'Unsupported server list format.'));
       return;
     }
     await _acceptBatch(batch);
@@ -726,22 +735,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     String entered = '';
     final input = await showDialog<String>(context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Импорт по ссылке'),
+        title: Text(tt('Импорт по ссылке', 'Import from link')),
         content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, children: [
-          const Text('Вставьте HTTPS-ссылку на список серверов или JSON-профиль. '
-            'Ссылка может содержать секретный токен. Не передавайте её другим.'),
+          Text(tt('Вставьте HTTPS-ссылку на список серверов или JSON-профиль. '
+            'Ссылка может содержать секретный токен. Не передавайте её другим.', 'Enter an HTTPS link to a server list or JSON profile. It may contain a secret token. Do not share it.')),
           const SizedBox(height: 12),
           TextField(obscureText: true, autocorrect: false,
             enableSuggestions: false, maxLength: 4096,
-            decoration: const InputDecoration(labelText: 'Ссылка подписки'),
+            decoration: InputDecoration(labelText: tt('Ссылка подписки', 'Subscription URL')),
             onChanged: (value) => entered = value),
         ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Отмена')),
+            child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(dialogContext, entered),
-            child: const Text('Далее')),
+            child: Text(tt('Далее', 'Next'))),
         ],
       ));
     entered = '';
@@ -749,15 +758,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final uri = validateSubscriptionUrl(input);
     final confirmed = await showDialog<bool>(context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Загрузить профиль?'),
-        content: Text('Источник: ${uri.host}\n\nЗагружайте конфигурации только '
+        title: Text(tt('Загрузить профиль?', 'Download profile?')),
+        content: Text(tt('Источник: ${uri.host}\n\nЗагружайте конфигурации только '
           'от доверенного поставщика. Профиль может управлять маршрутизацией '
-          'трафика. Автоматического подключения не будет.'),
+          'трафика. Автоматического подключения не будет.', 'Source: ${uri.host}\n\nDownload configurations only from a trusted provider. A profile can control traffic routing. It will not connect automatically.')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Отмена')),
+            child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Импортировать')),
+            child: Text(tt('Импортировать', 'Import'))),
         ],
       ));
     if (confirmed != true || !mounted || !_idle) return;
@@ -775,15 +784,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       builder: (sheetContext) => SafeArea(child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * .65),
         child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
-          const Text('VPN-профили', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          Text(tt('VPN-профили', 'VPN profiles'), style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          Text(_android ? 'Профили сохраняются в защищённом хранилище Android.' : 'Профили хранятся только в памяти приложения.'),
+          Text(_android ? tt('Профили сохраняются в защищённом хранилище Android.', 'Profiles are saved in encrypted Android storage.') : tt('Профили хранятся только в памяти приложения.', 'Profiles are stored in app memory only.')),
           const SizedBox(height: 8),
           if (recommended != null)
             ListTile(
               leading: const Icon(Icons.bolt),
-              title: const Text('Smart Connect'),
-              subtitle: Text('Рекомендуем: ${recommended.label} · HTTPS ${_smartHistory.median(recommended)?.inMilliseconds ?? 0} мс'),
+              title: Text('Smart Connect'),
+              subtitle: Text(tt('Рекомендуем: ${recommended.label} · HTTPS ${_smartHistory.median(recommended)?.inMilliseconds ?? 0} мс', 'Recommended: ${recommended.label} · HTTPS ${_smartHistory.median(recommended)?.inMilliseconds ?? 0} ms')),
               onTap: () {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
@@ -795,14 +804,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 }
               }),
           if (recommended == null && items.isNotEmpty)
-            const ListTile(leading: Icon(Icons.bolt_outlined),
+            ListTile(leading: Icon(Icons.bolt_outlined),
               title: Text('Smart Connect'),
-              subtitle: Text('Подключитесь к серверам для накопления результатов проверки.')),
+              subtitle: Text(tt('Подключитесь к серверам для накопления результатов проверки.', 'Connect to servers to collect test results.'))),
           for (final item in items)
             ListTile(
               leading: Icon(identical(item, _profiles.selected) ? Icons.check_circle : Icons.public),
               title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text(_smartHistory.median(item) == null ? 'Нет свежей успешной проверки' : 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс'),
+              subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей успешной проверки', 'No recent successful test') : tt('HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс', 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms')),
               onTap: () {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
@@ -812,28 +821,28 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 }
               }),
           ListTile(leading: const Icon(Icons.add_circle_outline),
-            title: const Text('Добавить профиль JSON'),
+            title: Text(tt('Добавить профиль JSON', 'Add JSON profile')),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_import));
             }),
           ListTile(leading: const Icon(Icons.content_paste),
-            title: const Text('Вставить JSON из буфера'),
-            subtitle: const Text('sing-box / Xray Hysteria 2 / VLESS'),
+            title: Text(tt('Вставить JSON из буфера', 'Paste JSON from clipboard')),
+            subtitle: Text('sing-box / Xray Hysteria 2 / VLESS'),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_pasteJson));
             }),
           ListTile(leading: const Icon(Icons.playlist_add),
-            title: const Text('Вставить список серверов'),
-            subtitle: const Text('JSON, VLESS / Hysteria 2, Base64'),
+            title: Text(tt('Вставить список серверов', 'Paste server list')),
+            subtitle: Text('JSON, VLESS / Hysteria 2, Base64'),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_pasteSubscription));
             }),
           ListTile(leading: const Icon(Icons.link),
-            title: const Text('Импорт по HTTPS-ссылке'),
-            subtitle: const Text('Подписка или JSON-профиль'),
+            title: Text(tt('Импорт по HTTPS-ссылке', 'Import from HTTPS URL')),
+            subtitle: Text(tt('Подписка или JSON-профиль', 'Subscription or JSON profile')),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_importSubscription));
@@ -846,11 +855,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _resetProfiles() async {
     if (_busy || !_idle) return;
     final confirm = await showDialog<bool>(context: context,
-      builder: (context) => AlertDialog(title: const Text('Сбросить профили?'),
-        content: const Text('Все локальные конфигурации будут удалены из приложения и его хранилища. Подписка не изменится.'),
+      builder: (context) => AlertDialog(title: Text(tt('Сбросить профили?', 'Reset profiles?')),
+        content: Text(tt('Все локальные конфигурации будут удалены из приложения и его хранилища. Подписка не изменится.', 'All local configurations will be removed from the app and its storage. Your subscription will not change.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Удалить')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Удалить', 'Delete'))),
         ]));
     if (confirm != true || !mounted || _busy || !_idle) return;
     setState(() {
@@ -890,7 +899,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           _smartHistory.record(measured, null);
         }
         _journal.add(DiagnosticKind.httpsFailed);
-        _probeMessage = 'Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.';
+        _probeMessage = tt('Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.', 'HTTPS test service unavailable. The cause is unknown.');
       });
     } finally {
       if (mounted) {
@@ -908,7 +917,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (effective == null) return;
     await _vpn.checkConfig(effective);
     if (!await _vpn.requestPermission()) {
-      if (mounted) setState(() => _message = 'Разрешение VPN не предоставлено.');
+      if (mounted) setState(() => _message = tt('Разрешение VPN не предоставлено.', 'VPN permission was not granted.'));
       return;
     }
     if (_android && _autoRecovery) {
@@ -957,11 +966,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     // Green is reserved for verified traffic, not a native tunnel state.
     final color = _verified ? (dark ? const Color(0xff35c780) : const Color(0xff08733f)) :
       !_ready || _active ? (dark ? Colors.orangeAccent : const Color(0xff9a5500)) : red;
-    final title = !_ready ? 'Статус неизвестен' :
-      _verified ? 'Интернет доступен' : _connected ? 'Туннель запущен' :
-      _status.state == VpnConnectionState.connecting ? 'Подключение' :
-      _status.state == VpnConnectionState.error ? 'Ошибка подключения' :
-      _idle ? 'VPN отключён' : 'Изменение состояния';
+    final title = !_ready ? tt('Статус неизвестен', 'Status unknown') :
+      _verified ? tt('Интернет доступен', 'Internet available') : _connected ? tt('Туннель запущен', 'Tunnel running') :
+      _status.state == VpnConnectionState.connecting ? tt('Подключение', 'Connecting') :
+      _status.state == VpnConnectionState.error ? tt('Ошибка подключения', 'Connection error') :
+      _idle ? tt('VPN отключён', 'VPN disconnected') : tt('Изменение состояния', 'Changing state');
     final canConnect = !_busy && _ready && _idle && _profile != null;
     final canStop = !_busy && _active;
     final action = canStop ? () => _run(_disconnect) :
@@ -980,7 +989,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: ClipRRect(borderRadius: BorderRadius.circular(11),
               child: Image.memory(brandArtwork, fit: BoxFit.cover, gaplessPlayback: true))),
           const SizedBox(width: 10),
-          const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
+          Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
         actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.11.5 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
       ),
@@ -990,7 +999,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           _section([
             SizedBox(height: _compact ? 8 : 26),
             Center(child: Semantics(button: true, enabled: action != null,
-              label: _active ? 'Отключиться' : 'Подключиться',
+              label: _active ? tt('Отключиться', 'Disconnect') : tt('Подключиться', 'Connect'),
               child: InkWell(onTap: action, customBorder: const CircleBorder(),
                 child: Container(width: _compact ? 144 : 184, height: _compact ? 144 : 184,
                   padding: const EdgeInsets.all(12),
@@ -1012,18 +1021,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 1.1))),
             if (_retryTimer != null) Center(child: TextButton(
               onPressed: () => setState(_cancelRecovery),
-              child: Text('Повторная попытка ${_recovery.attempts + 1}/3 · отменить'))),
+              child: Text(tt('Повторная попытка ${_recovery.attempts + 1}/3 · отменить', 'Retry ${_recovery.attempts + 1}/3 · cancel')))),
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
             if (_connected) Text(_verified
-              ? 'HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}'
-              : _probing ? 'Проверяем интернет…'
-              : _probeMessage.isNotEmpty ? 'Проверка интернета не пройдена' : 'Трафик не проверен',
+              ? tt('HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}', 'HTTPS: ${_probe!.responseTime.inMilliseconds} ms · IP: ${_probe!.address}')
+              : _probing ? tt('Проверяем интернет…', 'Checking internet…')
+              : _probeMessage.isNotEmpty ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
               textAlign: TextAlign.center, style: TextStyle(color: ttMuted(context), fontSize: 12)),
             if (_connected && !_verified && !_probing)
               Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
-                child: const Text('Проверить интернет'))),
+                child: Text(tt('Проверить интернет', 'Check internet')))),
             const SizedBox(height: 20),
             if (_android && _connected) ...[_trafficPanel(), const SizedBox(height: 12)],
             InkWell(borderRadius: BorderRadius.circular(20),
@@ -1034,43 +1043,48 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 child: Icon(Icons.public, color: ttMuted(context))),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('СЕРВЕР', style: TextStyle(fontSize: 10, color: ttMuted(context), letterSpacing: 1)),
-                Text(_profiles.selected?.label ?? 'Выберите профиль', maxLines: 2, overflow: TextOverflow.ellipsis,
+                Text(tt('СЕРВЕР', 'SERVER'), style: TextStyle(fontSize: 10, color: ttMuted(context), letterSpacing: 1)),
+                Text(_profiles.selected?.label ?? tt('Выберите профиль', 'Select profile'), maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                 if (_profile != null) Text(_protocol, style: TextStyle(fontSize: 12, color: ttMuted(context))),
               ])),
               const Icon(Icons.chevron_right),
             ]))),
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
-              child: const Text('Проверить движок')),
+              child: Text(tt('Проверить движок', 'Check core'))),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           ]),
           _appsTab(),
           _section([const AccountPanel(),
             const SizedBox(height: 14),
-            _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
+            _panel(Text(tt('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.', 'SBP payments and email recovery require the independent server to be deployed.')))]),
           _section([
             SettingsSections(
+              onLanguage: (language) {
+                appLanguage.value = language;
+                setState(() { _message = ''; _probeMessage = ''; });
+                unawaited(_saveProfiles());
+              },
               networkOptions: _android ? ListTile(
                 leading: const Icon(Icons.settings_ethernet),
-                title: const Text('DNS · MTU · QUIC'),
-                subtitle: Text(_networkOptions.isDefault ? 'Параметры исходного профиля' : 'Пользовательские настройки'),
+                title: Text('DNS · MTU · QUIC'),
+                subtitle: Text(_networkOptions.isDefault ? tt('Параметры исходного профиля', 'Original profile options') : tt('Пользовательские настройки', 'Custom settings')),
                 enabled: _ready && !_busy && _idle && !_storeFailed && _profile != null,
                 onTap: _ready && !_busy && _idle && !_storeFailed && _profile != null ? _editNetworkOptions : null,
               ) : null,
               protection: _android ? Column(children: [
                 ListTile(leading: const Icon(Icons.shield_outlined),
-                  title: const Text('Kill Switch · системная защита'),
+                  title: Text(tt('Kill Switch · системная защита', 'Kill Switch · system protection')),
                   subtitle: Text(_systemLockdown == true && _systemAlwaysOn == true
-                    ? 'Android сообщает: блокировка без VPN включена'
-                    : _systemLockdown == false ? 'Блокировка без VPN не включена'
-                    : 'Состояние блокировки не подтверждено'),
+                    ? tt('Android сообщает: блокировка без VPN включена', 'Android reports: block connections without VPN enabled')
+                    : _systemLockdown == false ? tt('Блокировка без VPN не включена', 'Blocking connections without VPN is disabled')
+                    : tt('Состояние блокировки не подтверждено', 'Lockdown status unconfirmed')),
                   trailing: IconButton(onPressed: _refreshProtection,
-                    tooltip: 'Проверить состояние', icon: const Icon(Icons.refresh))),
-                const Padding(padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: Text('Поддержка постоянного VPN в TT VPN пока отключена. Системная блокировка может ограничить работу приложений вне туннеля.')),
+                    tooltip: tt('Проверить состояние', 'Check status'), icon: const Icon(Icons.refresh))),
+                Padding(padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(tt('Поддержка постоянного VPN в TT VPN пока отключена. Системная блокировка может ограничить работу приложений вне туннеля.', 'Always-on support in TT VPN is currently disabled. System lockdown may restrict apps outside the tunnel.'))),
                 TextButton(onPressed: _openSystemVpnSettings,
-                  child: const Text('Настройки VPN Android')),
+                  child: Text(tt('Настройки VPN Android', 'Android VPN settings'))),
               ]) : null,
               themeMode: widget.themePreference.value,
               onTheme: (mode) { widget.themePreference.value = mode; unawaited(_saveProfiles()); },
@@ -1084,28 +1098,28 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               appVersion: '0.11.5 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
+              Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
-              Text('Профилей: ${_profiles.items.length}'),
-              const Text('Добавление и выбор профилей — в разделе VPN.'),
+              Text(tt('Профилей: ${_profiles.items.length}', 'Profiles: ${_profiles.items.length}')),
+              Text(tt('Добавление и выбор профилей — в разделе VPN.', 'Add and select profiles in the VPN tab.')),
               if (_profile != null) TextButton(
                 onPressed: !_busy && _idle ? () {
                   setState(_profiles.removeSelected);
                   unawaited(_saveProfiles());
                   unawaited(_syncWidgetProfile());
                 } : null,
-                child: const Text('Удалить выбранный профиль')),
+                child: Text(tt('Удалить выбранный профиль', 'Delete selected profile'))),
               if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
-                child: const Text('Проверить движок')),
-              Text('Не передавайте ключи в чат. Smart Connect использует свежие результаты HTTPS-проверок, а не скорость загрузки.',
+                child: Text(tt('Проверить движок', 'Check core'))),
+              Text(tt('Не передавайте ключи в чат. Smart Connect использует свежие результаты HTTPS-проверок, а не скорость загрузки.', 'Do not share keys in chat. Smart Connect uses recent HTTPS results, not download speed.'),
                 style: TextStyle(color: ttMuted(context), fontSize: 12)),
             ])),
             const SizedBox(height: 12),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              const Text('ДИАГНОСТИКА СЕТИ', style: TextStyle(fontWeight: FontWeight.bold)),
+              Text(tt('ДИАГНОСТИКА СЕТИ', 'NETWORK DIAGNOSTICS'), style: TextStyle(fontWeight: FontWeight.bold)),
               if (_android) SwitchListTile(contentPadding: EdgeInsets.zero,
-                title: const Text('Повтор подключения при ошибке'),
-                subtitle: const Text('До 3 попыток при ошибке запуска, только в открытом приложении. Не блокирует трафик при обрыве.'),
+                title: Text(tt('Повтор подключения при ошибке', 'Retry on connection error')),
+                subtitle: Text(tt('До 3 попыток при ошибке запуска, только в открытом приложении. Не блокирует трафик при обрыве.', 'Up to 3 startup retries, only while the app is open. Does not block traffic on failure.')),
                 value: _autoRecovery,
                 onChanged: _busy ? null : (value) {
                   setState(() { _autoRecovery = value; if (!value) _cancelRecovery(); });
@@ -1113,52 +1127,52 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 }),
               const SizedBox(height: 8),
               SwitchListTile(contentPadding: EdgeInsets.zero,
-                title: const Text('Автопроверка при подключении'),
-                subtitle: const Text('До трёх HTTPS-проверок ipify.org при запуске. Можно отключить.'),
+                title: Text(tt('Автопроверка при подключении', 'Automatic connection test')),
+                subtitle: Text(tt('До трёх HTTPS-проверок ipify.org при запуске. Можно отключить.', 'Up to three HTTPS checks against ipify.org at startup. Can be disabled.')),
                 value: _autoProbe,
                 onChanged: (value) {
                   setState(() { _autoProbe = value; if (value) _autoProbeEpoch = null; });
                   unawaited(_saveProfiles());
                   _maybeAutoProbe();
                 }),
-              Text('При проверке сервис ipify.org увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.',
+              Text(tt('При проверке сервис ipify.org увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.', 'The test service ipify.org sees your public IP. Profile, keys and account data are not sent.'),
                 style: TextStyle(fontSize: 12, color: ttMuted(context))),
               OutlinedButton(onPressed: !_busy && !_probing && _ready && (_idle || _connected)
                 ? _checkInternet : null,
-                child: Text(_probing ? 'Проверяем…' : 'Проверить интернет и IP')),
+                child: Text(_probing ? tt('Проверяем…', 'Checking…') : tt('Проверить интернет и IP', 'Check internet and IP'))),
               if (_probe != null) ...[
-                const Text('HTTPS-запрос выполнен'),
-                SelectableText('Внешний IP: ${_probe!.address}'),
-                Text('Время HTTPS-ответа: ${_probe!.responseTime.inMilliseconds} мс'),
+                Text(tt('HTTPS-запрос выполнен', 'HTTPS request succeeded')),
+                SelectableText(tt('Внешний IP: ${_probe!.address}', 'Public IP: ${_probe!.address}')),
+                Text(tt('Время HTTPS-ответа: ${_probe!.responseTime.inMilliseconds} мс', 'HTTPS response time: ${_probe!.responseTime.inMilliseconds} ms')),
               ],
               if (_probeMessage.isNotEmpty) Text(_probeMessage),
-              Text('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.',
+              Text(tt('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.', 'The test does not measure speed or prove that all traffic uses the VPN.'),
                 style: TextStyle(fontSize: 12, color: ttMuted(context))),
             ])),
             if (_android) ...[const SizedBox(height: 12), _trafficPanel()],
             const SizedBox(height: 12),
             _panel(ExpansionTile(
               tilePadding: EdgeInsets.zero,
-              title: const Text('Журнал подключения'),
-              subtitle: Text('Событий: ${_journal.entries.length} · только текущий сеанс приложения'),
+              title: Text(tt('Журнал подключения', 'Connection log')),
+              subtitle: Text(tt('Событий: ${_journal.entries.length} · только текущий сеанс приложения', 'Events: ${_journal.entries.length} · current app session only')),
               children: [
-                const Text('История содержит только состояние VPN, время событий и результат HTTPS-проверки. IP, сайты и ключи не сохраняются.'),
-                if (_journal.entries.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Событий пока нет.')),
+                Text(tt('История содержит только состояние VPN, время событий и результат HTTPS-проверки. IP, сайты и ключи не сохраняются.', 'History contains VPN state, event times and HTTPS results only. IPs, websites and keys are not stored.')),
+                if (_journal.entries.isEmpty) Padding(padding: EdgeInsets.all(12), child: Text(tt('Событий пока нет.', 'No events yet.'))),
                 for (final entry in _journal.entries) ListTile(
                   dense: true,
                   title: Text(switch (entry.kind) {
-                    DiagnosticKind.disconnected => 'VPN отключён',
-                    DiagnosticKind.connecting => 'Подключение',
-                    DiagnosticKind.connected => 'Туннель запущен',
-                    DiagnosticKind.disconnecting => 'Отключение',
-                    DiagnosticKind.error => 'Ошибка VPN',
-                    DiagnosticKind.engineUnavailable => 'Движок недоступен',
-                    DiagnosticKind.httpsPassed => 'HTTPS успешно: ${entry.responseMs} мс',
-                    DiagnosticKind.httpsFailed => 'HTTPS-проверка не пройдена',
+                    DiagnosticKind.disconnected => tt('VPN отключён', 'VPN disconnected'),
+                    DiagnosticKind.connecting => tt('Подключение', 'Connecting'),
+                    DiagnosticKind.connected => tt('Туннель запущен', 'Tunnel running'),
+                    DiagnosticKind.disconnecting => tt('Отключение', 'Disconnecting'),
+                    DiagnosticKind.error => tt('Ошибка VPN', 'VPN error'),
+                    DiagnosticKind.engineUnavailable => tt('Движок недоступен', 'Core unavailable'),
+                    DiagnosticKind.httpsPassed => tt('HTTPS успешно: ${entry.responseMs} мс', 'HTTPS passed: ${entry.responseMs} ms'),
+                    DiagnosticKind.httpsFailed => tt('HTTPS-проверка не пройдена', 'HTTPS test failed'),
                   }),
                   subtitle: Text(TimeOfDay.fromDateTime(entry.at).format(context))),
                 TextButton(onPressed: _journal.entries.isEmpty ? null : () => setState(_journal.clear),
-                  child: const Text('Очистить журнал')),
+                  child: Text(tt('Очистить журнал', 'Clear log'))),
               ])),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           ]),
@@ -1169,11 +1183,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           setState(() => _tab = index);
           if (index == 1) unawaited(_loadRoutingApps());
         },
-        destinations: const [
+        destinations: [
           NavigationDestination(icon: Icon(Icons.power_settings_new), label: 'VPN'),
-          NavigationDestination(icon: Icon(Icons.apps), label: 'Приложения'),
-          NavigationDestination(icon: Icon(Icons.account_circle_outlined), label: 'Подписка'),
-          NavigationDestination(icon: Icon(Icons.tune), label: 'Настройки'),
+          NavigationDestination(icon: Icon(Icons.apps), label: tt('Приложения', 'Apps')),
+          NavigationDestination(icon: Icon(Icons.account_circle_outlined), label: tt('Подписка', 'Subscription')),
+          NavigationDestination(icon: Icon(Icons.tune), label: tt('Настройки', 'Settings')),
         ]),
     );
   }
