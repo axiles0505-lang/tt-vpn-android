@@ -1,180 +1,133 @@
 package com.ttvpn.app
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-
-private val Background = Color(0xFF101114)
-private val Panel = Color(0xFF1B1D22)
-private val Accent = Color(0xFFE53935)
-private val Muted = Color(0xFF92959E)
-private val White = Color(0xFFF7F7F8)
+import com.wireguard.android.backend.Tunnel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Background
-                ) {
-                    HomeScreen()
-                }
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFF766D),
+                background = Color(0xFF101114), surface = Color(0xFF1B1D22))) {
+                Surface(Modifier.fillMaxSize()) { HomeScreen(application as TtVpnApp) }
             }
         }
     }
 }
 
 @Composable
-private fun HomeScreen() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Background)
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(Accent, RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("TT", color = White, fontWeight = FontWeight.Black, fontSize = 17.sp)
-            }
-            Text(
-                text = "  VPN",
-                color = White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp
-            )
-            Spacer(Modifier.weight(1f))
-            Text("FREE", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+private fun HomeScreen(app: TtVpnApp) {
+    val tunnel by app.controller.states.collectAsState()
+    val busy by app.busy.collectAsState()
+    val message by app.message.collectAsState()
+    val active = tunnel == Tunnel.State.UP
+    var requesting by rememberSaveable { mutableStateOf(false) }
+    val editable = !active && !busy && !requesting
+    val saved = remember { TestGateway.read(app) }
+    var endpoint by rememberSaveable { mutableStateOf(saved.endpoint) }
+    var serverKey by rememberSaveable { mutableStateOf(saved.publicKey) }
+    var address by rememberSaveable { mutableStateOf(saved.address) }
+    var dns by rememberSaveable { mutableStateOf(saved.dns) }
+    var deviceKey by remember { mutableStateOf("") }
+    var keyFailed by remember { mutableStateOf(false) }
+    var keyAttempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(keyAttempt) {
+        keyFailed = false
+        try {
+            deviceKey = withContext(Dispatchers.IO) { DeviceIdentity.load(app).publicKey.toBase64() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            keyFailed = true
         }
-
-        Spacer(Modifier.height(52.dp))
-
-        Text("ВАШЕ СОЕДИНЕНИЕ", color = Muted, fontSize = 12.sp, letterSpacing = 2.sp)
-        Spacer(Modifier.height(22.dp))
-
-        Box(
-            modifier = Modifier
-                .size(190.dp)
-                .border(1.dp, Accent.copy(alpha = 0.65f), CircleShape)
-                .padding(12.dp)
-                .border(1.dp, Accent.copy(alpha = 0.25f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("TT", color = Accent, fontSize = 46.sp, fontWeight = FontWeight.Black)
-                Text("VPN", color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-            }
-        }
-
-        Spacer(Modifier.height(26.dp))
-        Text("Защита ещё не включена", color = White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Сначала необходимо настроить VPN-сервер",
-            color = Muted,
-            fontSize = 14.sp
-        )
-
-        Spacer(Modifier.height(26.dp))
-        Button(
-            onClick = { /* Enabled only after a real server profile is available. */ },
-            enabled = false,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                disabledContainerColor = Accent.copy(alpha = 0.30f),
-                disabledContentColor = White.copy(alpha = 0.75f)
-            )
-        ) {
-            Text("ПОДКЛЮЧИТЬСЯ", fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Подключение станет доступно после выдачи серверного профиля",
-            color = Muted,
-            fontSize = 11.sp
-        )
-
-        Spacer(Modifier.height(28.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Panel,
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("ЛОКАЦИЯ", color = Muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("◎", color = Accent, fontSize = 22.sp)
-                    Text("  Автоматический выбор", color = White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    Text("›", color = Muted, fontSize = 24.sp)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Accent.copy(alpha = 0.12f),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("TT VPN Premium", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "Серверные локации и дополнительные возможности появятся после настройки защищённой серверной инфраструктуры.",
-                    color = Muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp
-                )
-            }
-        }
-
-        Spacer(Modifier.weight(1f))
-        Text(
-            "WireGuard подключён к приложению. Реальный VPN-трафик пока не защищён.",
-            color = Muted,
-            fontSize = 10.sp
-        )
     }
+    val gateway = TestGateway(endpoint, serverKey, address, dns)
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val pending = requesting
+        requesting = false
+        if (pending && it.resultCode == Activity.RESULT_OK) app.changeTunnel(gateway)
+        else if (pending) app.message.value = "Разрешение VPN отклонено."
+    }
+
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
+        .verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("TT VPN", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        Text(when {
+            busy -> "Изменение состояния туннеля…"
+            requesting -> "Ожидаем разрешение Android"
+            active -> "VPN-туннель включён на телефоне"
+            else -> "VPN выключен"
+        }, style = MaterialTheme.typography.titleLarge)
+        if (active) Text("Доступность сервера и выход в интернет ещё нужно проверить.")
+        if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
+
+        Button(onClick = {
+            if (active) app.changeTunnel(null)
+            else try {
+                val intent = app.controller.prepareVpnPermission()
+                if (intent == null) app.changeTunnel(gateway) else {
+                    requesting = true
+                    consent.launch(intent)
+                }
+            } catch (e: Exception) {
+                requesting = false
+                app.message.value = "Android не смог открыть запрос разрешения VPN."
+            }
+        }, enabled = !busy && !requesting && (active || listOf(deviceKey, endpoint, serverKey, address, dns).all { it.isNotBlank() }),
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (active) "Отключиться" else "Подключиться")
+        }
+
+        HorizontalDivider()
+        Text("Ключ этого телефона", style = MaterialTheme.typography.titleMedium)
+        Text("Для регистрации телефона на сервере понадобится его открытый ключ.")
+        when {
+            keyFailed -> OutlinedButton(onClick = { keyAttempt++ }) { Text("Повторить загрузку ключа") }
+            deviceKey.isEmpty() -> Text("Подготовка ключа…")
+            else -> {
+                Text(deviceKey, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = {
+                    (app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("TT VPN • открытый ключ", deviceKey))
+                    if (android.os.Build.VERSION.SDK_INT < 33)
+                        Toast.makeText(app, "Открытый ключ скопирован", Toast.LENGTH_SHORT).show()
+                }) { Text("Скопировать открытый ключ") }
+            }
+        }
+
+        HorizontalDivider()
+        Text("Тестовый сервер", style = MaterialTheme.typography.titleMedium)
+        Text("Введите параметры, полученные от администратора сервера.")
+        GatewayField("Адрес сервера и порт", endpoint, editable) { endpoint = it }
+        GatewayField("Открытый ключ сервера", serverKey, editable) { serverKey = it }
+        GatewayField("VPN-адрес телефона с префиксом", address, editable) { address = it }
+        GatewayField("IP-адрес DNS-сервера", dns, editable) { dns = it }
+    }
+}
+
+@Composable
+private fun GatewayField(label: String, value: String, enabled: Boolean, change: (String) -> Unit) {
+    OutlinedTextField(value, change, label = { Text(label) }, singleLine = true,
+        enabled = enabled, modifier = Modifier.fillMaxWidth())
 }

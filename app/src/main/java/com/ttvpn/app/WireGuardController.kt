@@ -6,6 +6,8 @@ import android.net.VpnService
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.BufferedReader
 import java.io.StringReader
 
@@ -22,14 +24,14 @@ class WireGuardController(context: Context) {
     private val appContext = context.applicationContext
     private val backend = GoBackend(appContext)
 
-    @Volatile
-    private var currentState: Tunnel.State = Tunnel.State.DOWN
+    private val currentState = MutableStateFlow(Tunnel.State.DOWN)
+    val states = currentState.asStateFlow()
 
     private val tunnel = object : Tunnel {
         override fun getName(): String = "tt-vpn"
 
         override fun onStateChange(newState: Tunnel.State) {
-            currentState = newState
+            currentState.value = newState
         }
     }
 
@@ -42,16 +44,14 @@ class WireGuardController(context: Context) {
         require(configuration.isNotBlank()) { "VPN configuration is empty" }
         val parsed = Config.parse(BufferedReader(StringReader(configuration)))
         require(parsed.peers.isNotEmpty()) { "VPN configuration has no peers" }
-        return backend.setState(tunnel, Tunnel.State.UP, parsed).also {
-            currentState = it
-        }
+        return connect(parsed)
     }
+
+    fun connect(config: Config): Tunnel.State = backend.setState(tunnel, Tunnel.State.UP, config)
 
     @Throws(Exception::class)
     fun disconnect(): Tunnel.State =
-        backend.setState(tunnel, Tunnel.State.DOWN, null).also {
-            currentState = it
-        }
+        backend.setState(tunnel, Tunnel.State.DOWN, null)
 
-    fun state(): Tunnel.State = currentState
+    fun state(): Tunnel.State = currentState.value
 }
