@@ -137,7 +137,7 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
                 value: selected.contains(app.packageId),
                 secondary: app.icon == null ? const Icon(Icons.android) :
                   Image.memory(app.icon!, width: 36, height: 36, fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) => const Icon(Icons.android)),
+                    errorBuilder: (context, error, stackTrace) => const Icon(Icons.android)),
                 title: Text(app.system ? '* ${app.label}' : app.label),
                 subtitle: Text(app.packageId, maxLines: 1, overflow: TextOverflow.ellipsis),
                 onChanged: !widget.editable ? null : (value) => setState(() {
