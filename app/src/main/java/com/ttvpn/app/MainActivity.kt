@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,13 +33,20 @@ import kotlinx.coroutines.delay
 private val Bg = Color(0xFF101114)
 private val Panel = Color(0xFF1B1D22)
 private val Red = Color(0xFFE53935)
+private val Amber = Color(0xFFFFB74D)
 private val Green = Color(0xFF39C781)
 private val Muted = Color(0xFFADB0B9)
 private val White = Color(0xFFF7F7F8)
 
 // Test profiles live only in process memory; never log or persist private keys.
 private object Session {
-    private lateinit var controller: WireGuardController
+    private lateinit var controller: VpnEngine
+    private var polling = false
+    private var startedAt = 0L
+    var elapsedSeconds by mutableStateOf(0L)
+        private set
+    var metrics by mutableStateOf<TunnelMetrics?>(null)
+        private set
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var profile: String? = null
@@ -55,7 +63,39 @@ private object Session {
         if (!::controller.isInitialized) controller = WireGuardController(context.applicationContext)
     }
 
-    fun refresh() { up = controller.state() == Tunnel.State.UP }
+    fun refresh() {
+        val active = controller.state() == Tunnel.State.UP
+        if (active && !up) startedAt = SystemClock.elapsedRealtime()
+        if (!active) {
+            metrics = null
+            elapsedSeconds = 0L
+            startedAt = 0L
+        }
+        up = active
+        if (active) elapsedSeconds = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) / 1000
+    }
+
+    fun pollMetrics() {
+        refresh()
+        if (!up || busy || polling) return
+        polling = true
+        val sessionStart = startedAt
+        worker.execute {
+            val result = try { controller.metrics() } catch (_: Exception) { null }
+            main.post {
+                polling = false
+                if (up && !busy && sessionStart == startedAt) metrics = result
+            }
+        }
+    }
+
+    val handshakeAgeSeconds: Long?
+        get() = metrics?.lastHandshakeMillis?.takeIf { it > 0L }?.let {
+            (System.currentTimeMillis() - it).coerceAtLeast(0L) / 1000
+        }
+
+    val recentHandshake: Boolean
+        get() = handshakeAgeSeconds?.let { it <= 180L } == true
 
     fun importProfile(context: Context, uri: Uri) {
         if (busy || up) return
@@ -108,7 +148,7 @@ private object Session {
                 main.post {
                     refresh()
                     busy = false
-                    message = if (up) "Туннель запущен. Доступ к серверу ещё не проверен." else "VPN отключён."
+                    message = if (up) "" else "VPN отключён."
                 }
             } catch (_: Exception) {
                 main.post {
@@ -162,9 +202,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun HomeScreen(onImport: () -> Unit, onToggle: () -> Unit) {
     LaunchedEffect(Unit) {
-        while (true) { Session.refresh(); delay(1000) }
+        while (true) { Session.pollMetrics(); delay(1000) }
     }
-    val color = if (Session.up) Green else Red
+    val color = when {
+        !Session.up -> Red
+        Session.recentHandshake -> Green
+        else -> Amber
+    }
+    val status = when {
+        !Session.up -> "VPN отключён"
+        Session.recentHandshake -> "Сервер ответил"
+        Session.handshakeAgeSeconds != null -> "Давно нет ответа сервера"
+        Session.elapsedSeconds >= 15L -> "Нет ответа сервера"
+        else -> "Ожидаем ответ сервера"
+    }
     val enabled = !Session.busy && (Session.up || Session.hasProfile)
     val action = if (Session.up) "ОТКЛЮЧИТЬСЯ" else "ПОДКЛЮЧИТЬСЯ"
     Column(
@@ -178,7 +229,7 @@ private fun HomeScreen(onImport: () -> Unit, onToggle: () -> Unit) {
             }
             Text("  VPN", color = White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
             Spacer(Modifier.weight(1f))
-            Text("BETA 0.3", color = Muted, fontSize = 12.sp)
+            Text("BETA 0.4", color = Muted, fontSize = 12.sp)
         }
         Text("ВАШЕ СОЕДИНЕНИЕ", color = Muted, fontSize = 12.sp, letterSpacing = 2.sp)
         Surface(
@@ -195,14 +246,30 @@ private fun HomeScreen(onImport: () -> Unit, onToggle: () -> Unit) {
                 }
             }
         }
-        Text(if (Session.up) "Туннель запущен" else "VPN отключён", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text(status, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         Text(
-            if (Session.up) "Доступ к серверу не проверен" else if (Session.hasProfile) "Профиль готов к подключению" else "Импортируйте профиль WireGuard (.conf)",
+            if (Session.up) {
+                if (Session.recentHandshake) "Handshake подтверждён • интернет отдельно не проверен"
+                else if (Session.metrics == null) "Статистика пока недоступна"
+                else "Туннель запущен, защищённый обмен не подтверждён"
+            } else if (Session.hasProfile) "Профиль готов к подключению" else "Импортируйте профиль WireGuard (.conf)",
             color = Muted, textAlign = TextAlign.Center, fontSize = 14.sp
         )
         Button(onClick = onToggle, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
             colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.Black),
             shape = RoundedCornerShape(14.dp)) { Text(action, fontWeight = FontWeight.Bold) }
+        if (Session.up) {
+            Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ДИАГНОСТИКА WIREGUARD", color = Muted, fontSize = 12.sp)
+                    Text("Время туннеля: ${Session.elapsedSeconds} с", color = White)
+                    Text("Принято: ${Session.metrics?.receivedBytes?.let { formatBytes(it) } ?: "—"}", color = White)
+                    Text("Передано: ${Session.metrics?.sentBytes?.let { formatBytes(it) } ?: "—"}", color = White)
+                    Text("Последний handshake: ${Session.handshakeAgeSeconds?.let { "$it с назад" } ?: "не подтверждён"}", color = color)
+                    Text("Счётчики относятся к туннелю. Handshake не доказывает доступность сайтов или отсутствие утечек.", color = Muted, fontSize = 12.sp)
+                }
+            }
+        }
         if (Session.message.isNotEmpty()) Text(Session.message, color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
         Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -223,6 +290,12 @@ private fun HomeScreen(onImport: () -> Unit, onToggle: () -> Unit) {
                 Text("Выбор стран и дополнительные возможности появятся после подключения серверной инфраструктуры.", color = Muted, fontSize = 13.sp)
             }
         }
-        Text("WireGuard • Тестовая версия • 0.3.0", color = Muted, fontSize = 11.sp)
+        Text("WireGuard • Тестовая версия • 0.4.0", color = Muted, fontSize = 11.sp)
     }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 -> String.format(java.util.Locale.US, "%.2f МиБ", bytes / 1048576.0)
+    bytes >= 1024 -> String.format(java.util.Locale.US, "%.2f КиБ", bytes / 1024.0)
+    else -> "$bytes Б"
 }
