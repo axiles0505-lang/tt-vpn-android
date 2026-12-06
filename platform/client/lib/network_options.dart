@@ -4,6 +4,8 @@ enum DnsPreference { profile, preferIpv4, preferIpv6, ipv4Only, ipv6Only }
 enum QuicPmtu { profile, enabled, disabled }
 enum MuxPreference { profile, disabled, h2mux, smux, yamux }
 enum UdpEncoding { profile, xudp, plain }
+enum TlsFingerprint { profile, chrome, firefox, edge, safari, ios }
+enum TlsFragmentation { profile, disabled, tcp, record }
 
 /// Overrides never mutate the original profile or change authentication,
 /// trust, DNS server addresses, package selectors or tunnel address families.
@@ -16,18 +18,23 @@ class NetworkOptions {
   final MuxPreference mux;
   final UdpEncoding udpEncoding;
   final int? tcpKeepAlive;
+  final TlsFingerprint fingerprint;
+  final TlsFragmentation tlsFragmentation;
   const NetworkOptions({this.dns = DnsPreference.profile, this.mtu,
     this.quicKeepAlive, this.quicPmtu = QuicPmtu.profile, this.allowLan = false,
     this.mux = MuxPreference.profile, this.udpEncoding = UdpEncoding.profile,
-    this.tcpKeepAlive});
+    this.tcpKeepAlive, this.fingerprint = TlsFingerprint.profile,
+    this.tlsFragmentation = TlsFragmentation.profile});
 
   bool get isDefault => dns == DnsPreference.profile && mtu == null &&
       quicKeepAlive == null && quicPmtu == QuicPmtu.profile && !allowLan &&
-      mux == MuxPreference.profile && udpEncoding == UdpEncoding.profile && tcpKeepAlive == null;
+      mux == MuxPreference.profile && udpEncoding == UdpEncoding.profile && tcpKeepAlive == null &&
+      fingerprint == TlsFingerprint.profile && tlsFragmentation == TlsFragmentation.profile;
 
   Map<String, Object?> toJson() => {
     'dns': dns.name, 'mtu': mtu, 'quicKeepAlive': quicKeepAlive, 'quicPmtu': quicPmtu.name, 'allowLan': allowLan,
     'mux': mux.name, 'udpEncoding': udpEncoding.name, 'tcpKeepAlive': tcpKeepAlive,
+    'fingerprint': fingerprint.name, 'tlsFragmentation': tlsFragmentation.name,
   };
 
   factory NetworkOptions.fromJson(Object? value) {
@@ -53,7 +60,9 @@ class NetworkOptions {
     }
     return NetworkOptions(dns: dns, mtu: mtu as int?,
       quicKeepAlive: keepAlive as int?, quicPmtu: pmtu, allowLan: lan == true,
-      mux: mux, udpEncoding: udp, tcpKeepAlive: tcp as int?);
+      mux: mux, udpEncoding: udp, tcpKeepAlive: tcp as int?,
+      fingerprint: TlsFingerprint.values.byName((value['fingerprint'] ?? 'profile') as String),
+      tlsFragmentation: TlsFragmentation.values.byName((value['tlsFragmentation'] ?? 'profile') as String));
   }
 }
 
@@ -95,6 +104,7 @@ String applyNetworkOptions(String profile, NetworkOptions options) {
     }
   }
   _applyVlessOptions(data, options);
+  _applyTlsOptions(data, options);
   if (options.allowLan) _addLanRule(data);
   return jsonEncode(data);
 }
@@ -163,6 +173,33 @@ void _applyVlessOptions(Map<String, dynamic> data, NetworkOptions options) {
     if (options.tcpKeepAlive != null) {
       outbound['disable_tcp_keep_alive'] = false;
       outbound['tcp_keep_alive'] = '${options.tcpKeepAlive}s';
+    }
+  }
+}
+
+
+/// Only edit established TLS-enabled raw TCP VLESS outbounds.
+/// REALITY has a separate handshake implementation; do not claim that the
+/// ordinary TLS fragment wrapper applies to it. Never alter trust or SNI.
+void _applyTlsOptions(Map<String, dynamic> data, NetworkOptions options) {
+  if (options.fingerprint == TlsFingerprint.profile &&
+      options.tlsFragmentation == TlsFragmentation.profile) return;
+  final outbounds = data['outbounds'];
+  if (outbounds is! List) return;
+  for (final outbound in outbounds.whereType<Map>().where((o) => o['type'] == 'vless')) {
+    final transport = outbound['transport'];
+    if (transport != null && (transport is! Map || (transport['type'] ?? '') != '')) continue;
+    final tls = outbound['tls'];
+    if (tls is! Map || tls['enabled'] != true) continue;
+    final reality = tls['reality'] is Map && tls['reality']['enabled'] == true;
+    final utls = tls['utls'];
+    if (options.fingerprint != TlsFingerprint.profile && utls is Map && utls['enabled'] == true) {
+      utls['fingerprint'] = options.fingerprint.name;
+    }
+    if (options.tlsFragmentation != TlsFragmentation.profile && !reality &&
+        (tls['engine'] == null || tls['engine'] == '' || tls['engine'] == 'go')) {
+      tls['fragment'] = options.tlsFragmentation == TlsFragmentation.tcp;
+      tls['record_fragment'] = options.tlsFragmentation == TlsFragmentation.record;
     }
   }
 }
