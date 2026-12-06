@@ -60,7 +60,7 @@ ClipboardProfile _shareProfile(String line) {
   }
   final query = uri.queryParameters;
   final auth = Uri.decodeComponent(uri.userInfo);
-  final label = uri.fragment.isEmpty ? uri.host : uri.fragment;
+  final label = uri.fragment.isEmpty ? uri.host : Uri.decodeComponent(uri.fragment);
   final Map<String, dynamic> proxy;
   if (uri.scheme == 'vless') {
     const keys = {'type','security','sni','pbk','sid','fp','flow','encryption','headerType','spx'};
