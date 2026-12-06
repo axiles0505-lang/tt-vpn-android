@@ -64,6 +64,25 @@ jobs:
       - name: Android native core
         if: matrix.platform == 'android'
         run: dart run sing_box_flutter build --target android --android-abis arm64-v8a
+      - name: Use honest unavailable traffic status on pinned core
+        if: matrix.platform == 'android'
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "tool")
+          from patch_widget_runtime import pinned_sdk
+          target = pinned_sdk() / "android/src/main/kotlin/dev/idy/sing_box_flutter/TTTrafficReader.kt"
+          assert target.is_file(), "Missing installed traffic bridge"
+          # The pinned 1.14.4 core does not export CommandClient/StatusMessage.
+          # Keep the original reader in source control; never fake VPN counters.
+          target.write_text(
+              "package dev.idy.sing_box_flutter\n"
+              "object TTTrafficReader {\n"
+              "    fun read(): Map<String, Long>? = null\n"
+              "    fun stop() {}\n"
+              "}\n", encoding="utf-8")
+          print("Live VPN traffic counters unavailable on pinned native core")
+          PY
       - name: Android optimized release-mode development APK
         run: flutter build apk --release --target-platform android-arm64
       - name: Verify APK contents and size
