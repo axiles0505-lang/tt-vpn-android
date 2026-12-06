@@ -9,6 +9,12 @@ class LocalProfile {
 class ProfileLibrary {
   final List<LocalProfile> _items = [];
   LocalProfile? _selected;
+  final Set<LocalProfile> _favorites = {};
+  bool isFavorite(LocalProfile item) => _favorites.contains(item);
+  void toggleFavorite(LocalProfile item) {
+    if (!_items.contains(item)) throw ArgumentError('Unknown profile');
+    if (!_favorites.remove(item)) _favorites.add(item);
+  }
   List<LocalProfile> get items => List.unmodifiable(_items);
   LocalProfile? get selected => _selected;
 
@@ -46,7 +52,8 @@ class ProfileLibrary {
 
   Map<String, Object?> snapshot() => {
     'version': 1,
-    'items': _items.map((item) => {'label': item.label, 'config': item.config}).toList(),
+    'items': _items.map((item) => {'label': item.label, 'config': item.config,
+      if (isFavorite(item)) 'favorite': true}).toList(),
     'selected': _selected == null ? null : _items.indexOf(_selected!),
   };
 
@@ -62,7 +69,11 @@ class ProfileLibrary {
       if (entry is! Map || entry['label'] is! String || entry['config'] is! String) {
         throw const FormatException('Invalid stored profile');
       }
-      restored.add(entry['label'] as String, entry['config'] as String);
+      if (entry['favorite'] != null && entry['favorite'] is! bool) {
+        throw const FormatException('Invalid favorite');
+      }
+      final item = restored.add(entry['label'] as String, entry['config'] as String);
+      if (entry['favorite'] == true) restored._favorites.add(item);
     }
     if (restored.items.length != entries.length) {
       throw const FormatException('Duplicate stored profiles');
@@ -73,6 +84,7 @@ class ProfileLibrary {
       throw const FormatException('Invalid selected profile');
     }
     _items..clear()..addAll(restored.items);
+    _favorites..clear()..addAll(restored._favorites);
     _selected = selected is int ? _items[selected] : null;
   }
 
@@ -82,6 +94,7 @@ class ProfileLibrary {
   }
 
   void removeSelected() {
+    _favorites.remove(_selected);
     _items.remove(_selected);
     _selected = _items.isEmpty ? null : _items.first;
   }
