@@ -69,7 +69,7 @@ class SettingsSections extends StatelessWidget {
         if (protection != null) protection!
         else _info(context, 'Защита при обрыве', 'Системная защита для этой платформы ещё не подключена', icon: Icons.shield_outlined),
         if (showAdvanced) ...[
-          _info(context, 'Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
+          if (networkOptions == null) _info(context, 'Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
           if (networkOptions == null) _info(context, 'Mux · TCP · XUDP', 'Определяются профилем'),
           if (networkOptions != null) networkOptions!
           else _info(context, 'QUIC / тип IP / Inbounds', 'Определяются профилем'),
