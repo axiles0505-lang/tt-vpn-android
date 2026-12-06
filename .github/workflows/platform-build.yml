@@ -42,6 +42,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        if: matrix.platform == 'android'
       - name: Android SDK
         if: matrix.platform == 'android'
         run: sdkmanager "platforms;android-36" "ndk;28.0.13004108" "ndk;28.2.13676358"
