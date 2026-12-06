@@ -16,12 +16,13 @@ class SettingsSections extends StatelessWidget {
   final String appVersion;
   final Widget? appRouting;
   final Widget? protection;
+  final Widget? networkOptions;
 
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
     required this.coreVersion, this.appVersion = '0.11.5 DEV', this.appRouting,
-    this.themeMode = ThemeMode.dark, this.onTheme, this.protection});
+    this.themeMode = ThemeMode.dark, this.onTheme, this.protection, this.networkOptions});
 
   Widget _group(BuildContext context, String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -70,7 +71,8 @@ class SettingsSections extends StatelessWidget {
         if (showAdvanced) ...[
           _info(context, 'Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
           _info(context, 'Mux · TCP · XUDP', 'Редактор параметров пока не реализован'),
-          _info(context, 'QUIC / тип IP / Inbounds', 'Определяются профилем; ручной редактор не подключён'),
+          if (networkOptions != null) networkOptions!
+          else _info(context, 'QUIC / тип IP / Inbounds', 'Определяются профилем'),
           _info(context, 'TUN', 'Используется текущим движком; состояние зависит от VPN-службы'),
         ],
       ]),
