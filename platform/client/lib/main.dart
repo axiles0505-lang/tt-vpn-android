@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:sing_box_flutter/sing_box_flutter.dart';
 import 'profile.dart';
+import 'account_panel.dart';
 
 void main() => runApp(const TTApp());
 
@@ -185,7 +186,8 @@ class _HomeState extends State<Home> {
           if (_core != null) Text('Движок: $_core'),
           if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           const SizedBox(height: 12),
-          const Text('Подписки и выбор страны будут доступны после интеграции с серверной платформой.'),
+          const AccountPanel(),
+          const Text('Выбор страны будет доступен после интеграции с серверной платформой.'),
         ]),
       ))),
     );
