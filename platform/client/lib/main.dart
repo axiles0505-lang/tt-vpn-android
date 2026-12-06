@@ -16,6 +16,7 @@ import 'subscription_import.dart';
 import 'clipboard_profile.dart';
 import 'app_routing.dart';
 import 'app_routing_page.dart';
+import 'diagnostic_journal.dart';
 
 void main() => runApp(const TTApp());
 
@@ -54,6 +55,7 @@ class _HomeState extends State<Home> {
   bool _ready = false;
   bool _busy = false;
   int _tab = 0;
+  final _journal = DiagnosticJournal();
   bool _compact = false;
   bool _showAdvanced = false;
   ProbeResult? _probe;
@@ -147,6 +149,8 @@ class _HomeState extends State<Home> {
           throw const FormatException('Invalid profile storage');
         }
         _profiles.restore(data['library']);
+        _compact = data['compact'] == true;
+        _showAdvanced = data['advanced'] == true;
         _autoProbe = data['autoProbePolicy'] == 2 ? data['autoProbe'] as bool : true;
         final routing = data['appRouting'];
         if (routing != null) {
@@ -174,6 +178,7 @@ class _HomeState extends State<Home> {
     try {
       await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
+        'compact': _compact, 'advanced': _showAdvanced,
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
@@ -215,6 +220,13 @@ class _HomeState extends State<Home> {
     } else { _elapsed.stop(); _elapsed.reset(); }
     setState(() {
       if (_status.state != value.state) {
+        _journal.add(switch (value.state) {
+          VpnConnectionState.disconnected => DiagnosticKind.disconnected,
+          VpnConnectionState.connecting => DiagnosticKind.connecting,
+          VpnConnectionState.connected => DiagnosticKind.connected,
+          VpnConnectionState.disconnecting => DiagnosticKind.disconnecting,
+          VpnConnectionState.error => DiagnosticKind.error,
+        });
         _probeEpoch++;
         _probe = null;
         _probeMessage = '';
@@ -303,6 +315,7 @@ class _HomeState extends State<Home> {
     }, onError: (Object _) {
       if (mounted) setState(() {
         _ready = false;
+        _journal.add(DiagnosticKind.engineUnavailable);
         _probeEpoch++;
         _probe = null;
         _probeMessage = '';
@@ -529,9 +542,14 @@ class _HomeState extends State<Home> {
       final result = automatic
         ? await probeWithRetry(isCurrent: () => mounted && epoch == _probeEpoch && _connected && _autoProbe)
         : await probeConnectivity();
-      if (result != null && mounted && epoch == _probeEpoch) setState(() => _probe = result);
+      if (result != null && mounted && epoch == _probeEpoch) setState(() {
+        _probe = result;
+        _journal.add(DiagnosticKind.httpsPassed,
+          responseMs: result.responseTime.inMilliseconds);
+      });
     } catch (_) {
       if (mounted && epoch == _probeEpoch) setState(() {
+        _journal.add(DiagnosticKind.httpsFailed);
         _probeMessage = 'Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.';
       });
     } finally {
@@ -615,7 +633,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.3 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.4 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -681,13 +699,13 @@ class _HomeState extends State<Home> {
           _section([
             SettingsSections(
               compact: _compact,
-              onCompact: (value) => setState(() => _compact = value),
+              onCompact: (value) { setState(() => _compact = value); unawaited(_saveProfiles()); },
               showAdvanced: _showAdvanced,
-              onAdvanced: (value) => setState(() => _showAdvanced = value),
+              onAdvanced: (value) { setState(() => _showAdvanced = value); unawaited(_saveProfiles()); },
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.11.3 DEV'),
+              appVersion: '0.11.4 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -733,6 +751,30 @@ class _HomeState extends State<Home> {
               const Text('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.',
                 style: TextStyle(fontSize: 12, color: Colors.white60)),
             ])),
+            const SizedBox(height: 12),
+            _panel(ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Журнал подключения'),
+              subtitle: Text('Событий: ${_journal.entries.length} · только текущий сеанс приложения'),
+              children: [
+                const Text('История содержит только состояние VPN, время событий и результат HTTPS-проверки. IP, сайты и ключи не сохраняются.'),
+                if (_journal.entries.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Событий пока нет.')),
+                for (final entry in _journal.entries) ListTile(
+                  dense: true,
+                  title: Text(switch (entry.kind) {
+                    DiagnosticKind.disconnected => 'VPN отключён',
+                    DiagnosticKind.connecting => 'Подключение',
+                    DiagnosticKind.connected => 'Туннель запущен',
+                    DiagnosticKind.disconnecting => 'Отключение',
+                    DiagnosticKind.error => 'Ошибка VPN',
+                    DiagnosticKind.engineUnavailable => 'Движок недоступен',
+                    DiagnosticKind.httpsPassed => 'HTTPS успешно: ${entry.responseMs} мс',
+                    DiagnosticKind.httpsFailed => 'HTTPS-проверка не пройдена',
+                  }),
+                  subtitle: Text(TimeOfDay.fromDateTime(entry.at).format(context))),
+                TextButton(onPressed: _journal.entries.isEmpty ? null : () => setState(_journal.clear),
+                  child: const Text('Очистить журнал')),
+              ])),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           ]),
         ]),
