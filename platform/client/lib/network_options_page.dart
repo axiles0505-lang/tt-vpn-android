@@ -14,6 +14,9 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
   late int? keepAlive = widget.initial.quicKeepAlive;
   late QuicPmtu pmtu = widget.initial.quicPmtu;
   late bool allowLan = widget.initial.allowLan;
+  late MuxPreference mux = widget.initial.mux;
+  late UdpEncoding udp = widget.initial.udpEncoding;
+  late int? tcp = widget.initial.tcpKeepAlive;
 
   Widget choice<T>({required String title, required T value,
     required List<DropdownMenuItem<T>> items, required ValueChanged<T?> onChanged}) =>
@@ -63,12 +66,36 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
         DropdownMenuItem(value: QuicPmtu.disabled, child: Text('Выключено')),
       ], onChanged: (v) { if (v != null) setState(() => pmtu = v); }),
       const Text('Изменяйте параметры по одному и сравнивайте стабильность. Ускорение не гарантируется. VLESS не меняется настройками QUIC.'),
+      const Divider(),
+      const Text('TCP / Mux / XUDP · VLESS TCP', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 16),
+      choice<int>(title: 'TCP Keep-alive', value: tcp ?? 0, items: [
+        const DropdownMenuItem(value: 0, child: Text('Как в профиле')),
+        for (final n in [30, 60, 120]) DropdownMenuItem(value: n, child: Text('$n секунд')),
+      ], onChanged: (v) => setState(() => tcp = v == 0 ? null : v)),
+      choice<MuxPreference>(title: 'Мультиплексирование', value: mux, items: const [
+        DropdownMenuItem(value: MuxPreference.profile, child: Text('Как в профиле')),
+        DropdownMenuItem(value: MuxPreference.disabled, child: Text('Выключено')),
+        DropdownMenuItem(value: MuxPreference.h2mux, child: Text('H2Mux')),
+        DropdownMenuItem(value: MuxPreference.smux, child: Text('SMux')),
+        DropdownMenuItem(value: MuxPreference.yamux, child: Text('Yamux')),
+      ], onChanged: (v) { if (v != null) setState(() => mux = v); }),
+      const Text('Включайте Mux только при подтверждённой поддержке сервером sing-box Mux. Это не Xray Mux. Для Vision включение Mux недоступно.'),
+      const SizedBox(height: 16),
+      choice<UdpEncoding>(title: 'Кодирование UDP', value: udp, items: const [
+        DropdownMenuItem(value: UdpEncoding.profile, child: Text('Как в профиле')),
+        DropdownMenuItem(value: UdpEncoding.xudp, child: Text('XUDP')),
+        DropdownMenuItem(value: UdpEncoding.plain, child: Text('Обычный UDP VLESS')),
+      ], onChanged: (v) { if (v != null) setState(() => udp = v); }),
+      const Text('При активном sing-box Mux выбор UDP-кодирования не применяется. Vision требует совместимого UDP-режима. Hysteria 2 эти параметры не изменяют.'),
       const SizedBox(height: 16),
       OutlinedButton(onPressed: () => setState(() {
         dns = DnsPreference.profile; mtu = null; keepAlive = null; pmtu = QuicPmtu.profile; allowLan = false;
+        mux = MuxPreference.profile; udp = UdpEncoding.profile; tcp = null;
       }), child: const Text('Восстановить исходные параметры')),
       FilledButton(onPressed: () => Navigator.pop(context, NetworkOptions(
-        dns: dns, mtu: mtu, quicKeepAlive: keepAlive, quicPmtu: pmtu, allowLan: allowLan)),
+        dns: dns, mtu: mtu, quicKeepAlive: keepAlive, quicPmtu: pmtu, allowLan: allowLan,
+        mux: mux, udpEncoding: udp, tcpKeepAlive: tcp)),
         child: const Text('Проверить и сохранить')),
     ]),
   );
