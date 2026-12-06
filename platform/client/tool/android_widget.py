@@ -244,7 +244,7 @@ internal object CompactWidgetState {
     fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
         for (id in ids) {
             val views = RemoteViews(context.packageName, R.layout.tt_widget_compact)
-            views.setInt(R.id.tt_compact_root, "setBackgroundResource", background())
+            views.setImageViewResource(R.id.tt_compact_frame, background())
             views.setContentDescription(R.id.tt_compact_root, description())
             views.setOnClickPendingIntent(R.id.tt_compact_root, WidgetToggleReceiver.pendingIntent(context, id))
             manager.updateAppWidget(id, views)
@@ -339,18 +339,23 @@ class TTCompactWidget : AppWidgetProvider() {
         android:strokeWidth="2.4" android:strokeLineCap="round"
         android:pathData="M12,2.5 L12,11 M6.2,5.7 A9,9 0,1 0,17.8 5.7"/>
 </vector>""", encoding="utf-8")
-        (res / f"drawable/tt_compact_{name}.xml").write_text(f"""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#101114"/>
-    <stroke android:width="3dp" android:color="{color}"/>
-    <corners android:radius="18dp"/>
-</shape>""", encoding="utf-8")
+        (res / f"drawable/tt_compact_{name}.xml").write_text(f"""<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp" android:height="72dp"
+    android:viewportWidth="72" android:viewportHeight="72">
+    <path android:fillColor="#101114" android:strokeColor="{color}"
+        android:strokeWidth="1.8"
+        android:pathData="M19,3 H53 Q69,3 69,19 V53 Q69,69 53,69 H19 Q3,69 3,53 V19 Q3,3 19,3 Z"/>
+</vector>""", encoding="utf-8")
     (res / "layout/tt_widget_compact.xml").write_text("""<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/tt_compact_root" android:layout_width="match_parent"
-    android:layout_height="match_parent" android:padding="3dp"
-    android:background="@drawable/tt_compact_unknown">
+    android:layout_height="match_parent">
+    <ImageView android:id="@+id/tt_compact_frame"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:padding="2dp" android:src="@drawable/tt_compact_unknown"
+        android:scaleType="fitCenter" android:importantForAccessibility="no"/>
     <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
-        android:src="@drawable/tt_launcher_art" android:scaleType="fitCenter"
-        android:importantForAccessibility="no"/>
+        android:padding="10dp" android:src="@drawable/tt_launcher_art"
+        android:scaleType="fitCenter" android:importantForAccessibility="no"/>
 </FrameLayout>""", encoding="utf-8")
     (res / "xml/tt_widget_compact_info.xml").write_text("""<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="48dp" android:minHeight="48dp"
