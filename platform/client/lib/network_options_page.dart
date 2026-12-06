@@ -17,6 +17,8 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
   late MuxPreference mux = widget.initial.mux;
   late UdpEncoding udp = widget.initial.udpEncoding;
   late int? tcp = widget.initial.tcpKeepAlive;
+  late TlsFingerprint fingerprint = widget.initial.fingerprint;
+  late TlsFragmentation fragmentation = widget.initial.tlsFragmentation;
 
   Widget choice<T>({required String title, required T value,
     required List<DropdownMenuItem<T>> items, required ValueChanged<T?> onChanged}) =>
@@ -88,14 +90,36 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
         DropdownMenuItem(value: UdpEncoding.plain, child: Text('Обычный UDP VLESS')),
       ], onChanged: (v) { if (v != null) setState(() => udp = v); }),
       const Text('При активном sing-box Mux выбор UDP-кодирования не применяется. Vision требует совместимого UDP-режима. Hysteria 2 эти параметры не изменяют.'),
+      const Divider(),
+      const Text('TLS / uTLS · VLESS TCP', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 16),
+      choice<TlsFingerprint>(title: 'uTLS fingerprint', value: fingerprint, items: const [
+        DropdownMenuItem(value: TlsFingerprint.profile, child: Text('Как в профиле')),
+        DropdownMenuItem(value: TlsFingerprint.chrome, child: Text('Chrome')),
+        DropdownMenuItem(value: TlsFingerprint.firefox, child: Text('Firefox')),
+        DropdownMenuItem(value: TlsFingerprint.edge, child: Text('Edge')),
+        DropdownMenuItem(value: TlsFingerprint.safari, child: Text('Safari')),
+        DropdownMenuItem(value: TlsFingerprint.ios, child: Text('iOS')),
+      ], onChanged: (v) { if (v != null) setState(() => fingerprint = v); }),
+      const Text('Изменяется только уже включённый uTLS. Проверка TLS и параметры REALITY сохраняются.'),
+      const SizedBox(height: 16),
+      choice<TlsFragmentation>(title: 'Фрагментация TLS', value: fragmentation, items: const [
+        DropdownMenuItem(value: TlsFragmentation.profile, child: Text('Как в профиле')),
+        DropdownMenuItem(value: TlsFragmentation.disabled, child: Text('Выключена')),
+        DropdownMenuItem(value: TlsFragmentation.tcp, child: Text('TCP')),
+        DropdownMenuItem(value: TlsFragmentation.record, child: Text('TLS record')),
+      ], onChanged: (v) { if (v != null) setState(() => fragmentation = v); }),
+      const Text('Фрагментация применяется только к обычному TLS поверх TCP. Для REALITY и Hysteria 2 эта настройка не применяется. Параметры шумов Xray не поддерживаются.'),
       const SizedBox(height: 16),
       OutlinedButton(onPressed: () => setState(() {
         dns = DnsPreference.profile; mtu = null; keepAlive = null; pmtu = QuicPmtu.profile; allowLan = false;
         mux = MuxPreference.profile; udp = UdpEncoding.profile; tcp = null;
+        fingerprint = TlsFingerprint.profile; fragmentation = TlsFragmentation.profile;
       }), child: const Text('Восстановить исходные параметры')),
       FilledButton(onPressed: () => Navigator.pop(context, NetworkOptions(
         dns: dns, mtu: mtu, quicKeepAlive: keepAlive, quicPmtu: pmtu, allowLan: allowLan,
-        mux: mux, udpEncoding: udp, tcpKeepAlive: tcp)),
+        mux: mux, udpEncoding: udp, tcpKeepAlive: tcp,
+        fingerprint: fingerprint, tlsFragmentation: fragmentation)),
         child: const Text('Проверить и сохранить')),
     ]),
   );
