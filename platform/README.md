@@ -34,3 +34,12 @@ Acceptance gates:
 6. Real-device routing, DNS/IPv6, privacy and connection reliability tests before release.
 
 Status: source references pinned and checkout script authored; upstream repositories not imported or built, no service deployed, no live payments. The existing Android app remains on main.
+
+## Updated client decision
+Karing is not currently a reproducible public source build: its required vpn-service repository is unavailable. References: https://github.com/KaringX/karing/issues/1460 and https://github.com/KaringX/karing/issues/1528.
+
+Use the experimental Flutter host in client/ and the GPL-3.0 sing_box_flutter SDK pinned to ff0da8c226f06208b90f7f8489865917dd2cce7e. Upstream documents Android, Windows, Linux, iOS and macOS native support; no tvOS support established. Source: https://github.com/idy/sing-box-flutter/tree/ff0da8c226f06208b90f7f8489865917dd2cce7e. The new host accepts locally supplied sing-box JSON and never bundles credentials. Structural profile tests are included, but they do not prove traffic forwarding or privacy. Apple requires a signed Packet Tunnel extension and app group; desktop platforms require their own native packaging and permissions. Review GPL compliance and App Store distribution compatibility before release.
+
+Remnawave license confirmed at the pinned revision in the file LICENCE (AGPL-3.0); Remnashop remains MIT at its pinned revision. These components are not deployed or integrated yet.
+
+The previous Karing checkout is retained as a reference only, not a required build dependency. No existing Android application files were replaced.
