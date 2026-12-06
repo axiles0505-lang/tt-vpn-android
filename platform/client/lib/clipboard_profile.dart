@@ -73,6 +73,7 @@ ClipboardProfile parseClipboardProfile(String input) {
     'hysteriaSettings', 'finalmask'};
   // Xray's BBR-only QUIC tuning is not a wire-format extension.
   // Never discard packet masks, port hopping, or other unknown options.
+  final quicOptions = <String, dynamic>{};
   if (stream.containsKey('finalmask')) {
     final mask = _object(stream['finalmask']);
     if (mask.keys.any((k) => k != 'quicParams')) {
@@ -85,10 +86,17 @@ ClipboardProfile parseClipboardProfile(String input) {
         (quic['congestion'] != null && quic['congestion'] != 'bbr') ||
         (quic['debug'] != null && quic['debug'] != false) ||
         (quic['keepAlivePeriod'] != null &&
-          (quic['keepAlivePeriod'] is! int || quic['keepAlivePeriod'] < 0)) ||
+          (quic['keepAlivePeriod'] is! int || quic['keepAlivePeriod'] < 0 || quic['keepAlivePeriod'] > 3600)) ||
         (quic['disablePathMTUDiscovery'] != null &&
           quic['disablePathMTUDiscovery'] is! bool)) {
       throw const FormatException('Unsupported QUIC options');
+    }
+    final keepAlive = quic['keepAlivePeriod'];
+    if (keepAlive is int && keepAlive > 0) {
+      quicOptions['keep_alive_period'] = '${keepAlive}s';
+    }
+    if (quic['disablePathMTUDiscovery'] is bool) {
+      quicOptions['disable_path_mtu_discovery'] = quic['disablePathMTUDiscovery'];
     }
   }
   if (stream.keys.any((key) => !allowedStream.contains(key))) {
@@ -112,6 +120,8 @@ ClipboardProfile parseClipboardProfile(String input) {
   }
   final sni = tls['serverName'] == null || tls['serverName'] == ''
       ? server : _requiredString(tls['serverName']);
+  final originalDns = root['dns'];
+  final ipv4Only = originalDns is Map && originalDns['queryStrategy'] == 'UseIPv4';
   final config = {
     'log': {'level': 'warn'},
     'dns': {
@@ -121,6 +131,7 @@ ClipboardProfile parseClipboardProfile(String input) {
           'detour': 'proxy'}
       ],
       'final': 'remote-dns',
+      if (ipv4Only) 'strategy': 'ipv4_only',
     },
     'inbounds': [
       {'type': 'tun', 'tag': 'tun-in',
@@ -129,7 +140,10 @@ ClipboardProfile parseClipboardProfile(String input) {
     ],
     'outbounds': [
       {'type': 'hysteria2', 'tag': 'proxy', 'server': server,
-        'server_port': port, 'password': password, 'domain_resolver': 'bootstrap',
+        'server_port': port, 'password': password,
+        'domain_resolver': ipv4Only
+          ? {'server': 'bootstrap', 'strategy': 'ipv4_only'} : 'bootstrap',
+        ...quicOptions,
         'tls': {'enabled': true, 'server_name': sni, 'insecure': false,
           'alpn': ['h3']}}
     ],
