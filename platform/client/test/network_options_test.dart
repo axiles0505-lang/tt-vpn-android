@@ -36,4 +36,29 @@ void main() {
     expect(() => applyNetworkOptions('{}', const NetworkOptions(mtu: 1280)), throwsFormatException);
     expect(NetworkOptions.fromJson(null).isDefault, true);
   });
+  test('LAN is opt-in and appends private-address rule after provider DNS rules', () {
+    final input = jsonDecode(original) as Map<String, dynamic>;
+    input['route']['rules'] = [{'port': 53, 'action': 'hijack-dns'}];
+    input['outbounds'].add({'type': 'direct', 'tag': 'tt-lan-direct'});
+    final raw = jsonEncode(input);
+    expect(applyNetworkOptions(raw, const NetworkOptions()), raw);
+    final data = jsonDecode(applyNetworkOptions(raw, const NetworkOptions(allowLan: true)));
+    expect(data['route']['final'], 'proxy');
+    expect(data['route']['rules'][0], input['route']['rules'][0]);
+    final lan = data['route']['rules'][1];
+    expect(lan['outbound'], 'tt-lan-direct-1');
+    expect(lan['rules'][0]['ip_cidr'], ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7']);
+    expect(lan['rules'][1], {'port': [53, 853], 'invert': true});
+    expect(data['outbounds'].last, {'type': 'direct', 'tag': 'tt-lan-direct-1'});
+    expect(data['dns'], input['dns']);
+    expect(data['inbounds'], input['inbounds']);
+  });
+  test('LAN persistence migrates old preferences and rejects malformed overrides', () {
+    final old = const NetworkOptions().toJson()..remove('allowLan');
+    expect(NetworkOptions.fromJson(old).allowLan, false);
+    expect(NetworkOptions.fromJson(const NetworkOptions(allowLan: true).toJson()).allowLan, true);
+    expect(() => NetworkOptions.fromJson(old..['allowLan'] = 'true'), throwsFormatException);
+    expect(() => applyNetworkOptions('{}', const NetworkOptions(allowLan: true)), throwsFormatException);
+  });
+
 }
