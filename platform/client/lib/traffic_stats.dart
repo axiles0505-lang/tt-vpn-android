@@ -1,3 +1,5 @@
+import 'language.dart';
+
 /// Native status counters, not device-wide TrafficStats. All speeds are
 /// derived from actual monotonic sample intervals, not a nominal polling rate.
 class TrafficSample {
@@ -27,7 +29,9 @@ TrafficRate? trafficRate(TrafficSample? previous, TrafficSample current) {
 }
 
 String formatTraffic(num bytes) {
-  const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ'];
+  final units = appLanguage.value == AppLanguage.en
+      ? const ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+      : const ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ'];
   var value = bytes.toDouble();
   var unit = 0;
   while (value >= 1024 && unit < units.length - 1) {
