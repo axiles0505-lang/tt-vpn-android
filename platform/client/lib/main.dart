@@ -13,6 +13,7 @@ import 'brand_art.dart';
 import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
+import 'clipboard_profile.dart';
 
 void main() => runApp(const TTApp());
 
@@ -197,6 +198,45 @@ class _HomeState extends State<Home> {
     });
   }
 
+  Future<void> _pasteJson() async {
+    if (!mounted || !_ready || !_idle) return;
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || !_idle) return;
+    final input = clipboard?.text;
+    if (input == null || input.trim().isEmpty) {
+      setState(() => _message = 'Буфер обмена пуст.');
+      return;
+    }
+    ClipboardProfile parsed;
+    try {
+      parsed = parseClipboardProfile(input);
+    } catch (_) {
+      if (mounted) setState(() => _message =
+        'Формат не поддерживается. Нужен sing-box JSON или один совместимый Xray Hysteria 2 профиль.');
+      return;
+    }
+    final confirmed = await showDialog<bool>(context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Импорт JSON'),
+        content: Text(parsed.converted
+          ? 'Обнаружен Xray Hysteria 2. Создать тестовый профиль? '
+            'Будет новая маршрутизация через один сервер, без исходных исключений, DNS и отпечатка Xray. '
+            'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
+            'Импортируйте только разрешённый поставщиком профиль.'
+          : 'Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
+            'Подключение выполняется вручную.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Добавить')),
+        ]));
+    if (confirmed != true || !mounted || !_idle) return;
+    await _vpn.checkConfig(parsed.config);
+    if (mounted && _idle) setState(() {
+      _profiles.add(parsed.converted ? 'Hysteria 2 · импорт Xray' : 'Импорт JSON', parsed.config);
+      _message = 'Профиль добавлен. Проверьте подключение вручную.';
+    });
+  }
+
   Future<void> _importSubscription() async {
     if (!mounted || !_ready || !_idle) return;
     String entered = '';
@@ -274,6 +314,13 @@ class _HomeState extends State<Home> {
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_import));
+            }),
+          ListTile(leading: const Icon(Icons.content_paste),
+            title: const Text('Вставить JSON из буфера'),
+            subtitle: const Text('sing-box / Xray Hysteria 2'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_pasteJson));
             }),
           ListTile(leading: const Icon(Icons.link),
             title: const Text('Импорт по HTTPS-ссылке'),
