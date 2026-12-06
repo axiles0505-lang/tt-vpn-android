@@ -21,7 +21,7 @@ class DemoCabinetTests(unittest.TestCase):
         return result, data
 
     def test_assets_and_csp(self):
-        for path in ("/", "/assets/cabinet.css", "/assets/cabinet.js"):
+        for path in ("/", "/assets/cabinet.css", "/assets/cabinet.js", "/assets/tt-brand.webp"):
             response, data = self.get(path)
             self.assertEqual(response["status"], "200 OK")
             self.assertIn("Content-Security-Policy", response["headers"])
