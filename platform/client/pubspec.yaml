@@ -1,0 +1,30 @@
+name: tt_vpn
+description: TT VPN cross-platform experimental client
+publish_to: none
+version: 0.5.0+5
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.47.2'
+dependencies:
+  flutter:
+    sdk: flutter
+  sing_box_flutter:
+    git:
+      url: https://github.com/idy/sing-box-flutter.git
+      ref: ff0da8c226f06208b90f7f8489865917dd2cce7e
+  file_selector: ^1.0.3
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+sing_box_flutter:
+  macos:
+    mode: ne
+  core:
+    inbounds: [tun]
+    outbounds: [direct, selector, urltest, shadowsocks, vless, hysteria2]
+    endpoints: [wireguard]
+    dns: [local, udp, tcp, https, fakeip]
+    transports: [ws]
+    tls: [utls, reality]
+flutter:
+  uses-material-design: true
