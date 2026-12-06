@@ -4,7 +4,8 @@ import 'profile.dart';
 class ClipboardProfile {
   final String config;
   final bool converted;
-  const ClipboardProfile(this.config, this.converted);
+  final String label;
+  const ClipboardProfile(this.config, this.converted, {this.label = 'Импорт JSON'});
 }
 
 Map<String, dynamic> _object(Object? value) {
@@ -141,5 +142,7 @@ ClipboardProfile parseClipboardProfile(String input) {
       'final': 'proxy',
     },
   };
-  return ClipboardProfile(validateLocalProfile(jsonEncode(config)), true);
+  return ClipboardProfile(validateLocalProfile(jsonEncode(config)), true,
+    label: root['remarks'] is String && (root['remarks'] as String).trim().isNotEmpty
+      ? root['remarks'] as String : 'Hysteria 2 · импорт Xray');
 }
