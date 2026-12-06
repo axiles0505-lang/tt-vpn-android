@@ -15,12 +15,13 @@ class SettingsSections extends StatelessWidget {
   final String? coreVersion;
   final String appVersion;
   final Widget? appRouting;
+  final Widget? protection;
 
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
     required this.coreVersion, this.appVersion = '0.11.5 DEV', this.appRouting,
-    this.themeMode = ThemeMode.dark, this.onTheme});
+    this.themeMode = ThemeMode.dark, this.onTheme, this.protection});
 
   Widget _group(BuildContext context, String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -64,7 +65,8 @@ class SettingsSections extends StatelessWidget {
       ]),
       _group(context, 'НАСТРОЙКИ ТУННЕЛЯ', [
         if (appRouting != null) appRouting!,
-        _info(context, 'Защита при обрыве', 'Встроенное управление ещё не реализовано', icon: Icons.shield_outlined),
+        if (protection != null) protection!
+        else _info(context, 'Защита при обрыве', 'Системная защита для этой платформы ещё не подключена', icon: Icons.shield_outlined),
         if (showAdvanced) ...[
           _info(context, 'Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
           _info(context, 'Mux · TCP · XUDP', 'Редактор параметров пока не реализован'),
