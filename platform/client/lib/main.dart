@@ -20,6 +20,7 @@ import 'app_routing_page.dart';
 import 'diagnostic_journal.dart';
 import 'appearance.dart';
 import 'smart_connect.dart';
+import 'recovery_policy.dart';
 
 void main() => runApp(const TTApp());
 
@@ -59,7 +60,7 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   static const _widgetChannel = MethodChannel('com.ttvpn.platform/widget');
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
@@ -73,6 +74,65 @@ class _HomeState extends State<Home> {
   int _tab = 0;
   final _journal = DiagnosticJournal();
   final _smartHistory = SmartConnectHistory();
+  final _recovery = RecoveryPolicy();
+  bool _autoRecovery = false;
+  bool _foreground = true;
+  Timer? _retryTimer;
+  LocalProfile? _recoveryProfile;
+
+  void _cancelRecovery() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _recovery.cancel();
+    _recoveryProfile = null;
+  }
+
+  bool get _canRecover => mounted && _foreground && _android && _autoRecovery &&
+    _ready && !_busy && !_storeFailed && _status.state == VpnConnectionState.error &&
+    _recoveryProfile != null && identical(_recoveryProfile, _profiles.selected);
+
+  void _maybeRecover() {
+    if (!_canRecover || _retryTimer != null) return;
+    final delay = _recovery.nextDelay(_status.message);
+    if (delay == null) return;
+    setState(() {
+      _retryTimer = Timer(delay, () {
+        if (!mounted) return;
+        setState(() => _retryTimer = null);
+        if (!_canRecover || _recovery.nextDelay(_status.message) == null ||
+            !_recovery.consume()) return;
+        unawaited(_run(_retryConnection, recovering: true));
+      });
+    });
+  }
+
+  Future<void> _retryConnection() async {
+    final current = await _vpn.getStatus();
+    _applyStatus(current);
+    if (!mounted || !_foreground || !_autoRecovery || !_recovery.armed ||
+        current.state != VpnConnectionState.error ||
+        !_recovery.retryable(current.message) ||
+        !identical(_recoveryProfile, _profiles.selected)) {
+      _cancelRecovery();
+      return;
+    }
+    final effective = await _effectiveProfile();
+    if (effective == null || !mounted || !_foreground || !_recovery.armed ||
+        !_autoRecovery || _status.state != VpnConnectionState.error) return;
+    // Native start rechecks OS permission; recovery never opens a consent dialog.
+    await _vpn.start(config: effective, name: 'TT VPN');
+    _applyStatus(await _vpn.getStatus());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground && _retryTimer != null) {
+      _retryTimer?.cancel();
+      if (mounted) setState(() => _retryTimer = null);
+    }
+    if (_foreground) _maybeRecover();
+  }
   bool _compact = false;
   bool _showAdvanced = false;
   ProbeResult? _probe;
@@ -167,6 +227,7 @@ class _HomeState extends State<Home> {
           throw const FormatException('Invalid profile storage');
         }
         _profiles.restore(data['library']);
+        _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
         if (mounted) widget.themePreference.value = parseThemePreference(data['theme']);
         _showAdvanced = data['advanced'] == true;
@@ -197,7 +258,7 @@ class _HomeState extends State<Home> {
     try {
       await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
-        'compact': _compact, 'advanced': _showAdvanced,
+        'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
@@ -235,6 +296,10 @@ class _HomeState extends State<Home> {
 
   void _applyStatus(VpnStatus value) {
     if (!mounted) return;
+    if (value.state == VpnConnectionState.disconnected ||
+        (value.state == VpnConnectionState.error && !_recovery.retryable(value.message))) {
+      _cancelRecovery();
+    }
     if (value.state == VpnConnectionState.connected) {
       if (!_elapsed.isRunning) { _elapsed.reset(); _elapsed.start(); }
     } else { _elapsed.stop(); _elapsed.reset(); }
@@ -254,6 +319,7 @@ class _HomeState extends State<Home> {
       _status = value;
     });
     _maybeAutoProbe();
+    _maybeRecover();
   }
 
   String get _duration {
@@ -291,14 +357,17 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _foreground = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _connected) setState(() {});
     });
     unawaited(_run(_initialize));
   }
 
-  Future<void> _run(Future<void> Function() task) async {
+  Future<void> _run(Future<void> Function() task, {bool recovering = false}) async {
     if (_busy || !mounted) return;
+    if (!recovering) _cancelRecovery();
     setState(() { _busy = true; _message = ''; });
     try {
       await task();
@@ -311,6 +380,7 @@ class _HomeState extends State<Home> {
         setState(() => _busy = false);
         unawaited(_syncWidgetProfile());
         _maybeAutoProbe();
+        _maybeRecover();
       }
     }
   }
@@ -699,6 +769,10 @@ class _HomeState extends State<Home> {
       if (mounted) setState(() => _message = 'Разрешение VPN не предоставлено.');
       return;
     }
+    if (_android && _autoRecovery) {
+      _recovery.arm();
+      _recoveryProfile = _profiles.selected;
+    }
     await _vpn.start(config: effective, name: 'TT VPN');
     final status = await _vpn.getStatus();
     _applyStatus(status);
@@ -712,6 +786,8 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelRecovery();
     _timer?.cancel();
     _elapsed.stop();
     unawaited(_events?.cancel());
@@ -791,6 +867,9 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 20),
             Center(child: Text(title.toUpperCase(),
               style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 1.1))),
+            if (_retryTimer != null) Center(child: TextButton(
+              onPressed: () => setState(_cancelRecovery),
+              child: Text('Повторная попытка ${_recovery.attempts + 1}/3 · отменить'))),
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
@@ -859,6 +938,14 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 12),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ДИАГНОСТИКА СЕТИ', style: TextStyle(fontWeight: FontWeight.bold)),
+              if (_android) SwitchListTile(contentPadding: EdgeInsets.zero,
+                title: const Text('Повтор подключения при ошибке'),
+                subtitle: const Text('До 3 попыток при ошибке запуска, только в открытом приложении. Не блокирует трафик при обрыве.'),
+                value: _autoRecovery,
+                onChanged: _busy ? null : (value) {
+                  setState(() { _autoRecovery = value; if (!value) _cancelRecovery(); });
+                  unawaited(_saveProfiles());
+                }),
               const SizedBox(height: 8),
               SwitchListTile(contentPadding: EdgeInsets.zero,
                 title: const Text('Автопроверка при подключении'),
