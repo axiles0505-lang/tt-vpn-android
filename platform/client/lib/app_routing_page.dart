@@ -17,7 +17,10 @@ class AppRoutingChoice {
 class AppRoutingPage extends StatefulWidget {
   final List<InstalledApp> apps;
   final AppRoutingChoice? initial;
-  const AppRoutingPage({super.key, required this.apps, this.initial});
+  final ValueChanged<AppRoutingChoice>? onSave;
+  final bool editable;
+  const AppRoutingPage({super.key, required this.apps, this.initial,
+    this.onSave, this.editable = true});
 
   @override
   State<AppRoutingPage> createState() => _AppRoutingPageState();
@@ -37,9 +40,7 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
     final visible = widget.apps.where((app) =>
       app.label.toLowerCase().contains(search) ||
       app.packageId.toLowerCase().contains(search)).toList();
-    return Scaffold(
-      appBar: AppBar(title: const Text('Маршрутизация приложений')),
-      body: SafeArea(child: Column(children: [
+    final content = SafeArea(child: Column(children: [
         Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           DropdownButtonFormField<AppRoutingMode>(
@@ -50,7 +51,7 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
               DropdownMenuItem(value: AppRoutingMode.selected, child: Text('Только выбранные')),
               DropdownMenuItem(value: AppRoutingMode.except, child: Text('Кроме выбранных')),
             ],
-            onChanged: (value) {
+            onChanged: !widget.editable ? null : (value) {
               if (value == null || value == mode) return;
               setState(() {
                 mode = value;
@@ -60,6 +61,8 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
               });
             }),
           const SizedBox(height: 8),
+          if (!widget.editable) const Padding(padding: EdgeInsets.only(bottom: 8),
+            child: Text('Отключите VPN для изменения маршрутизации.', style: TextStyle(color: Colors.orangeAccent))),
           Text(switch (mode) {
             AppRoutingMode.all => 'Все приложения направляются в туннель. Правила самого профиля сохраняются.',
             AppRoutingMode.selected => 'Выбранные приложения используют VPN. Остальные работают напрямую. TT VPN остаётся в туннеле для диагностики.',
@@ -73,7 +76,7 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Найти приложение'),
               onChanged: (value) => setState(() => search = value.trim().toLowerCase())),
             if (mode == AppRoutingMode.selected)
-              TextButton(onPressed: () => setState(() {
+              TextButton(onPressed: !widget.editable ? null : () => setState(() {
                 selected = widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages);
               }), child: const Text('Выбрать рекомендованные')),
           ],
@@ -86,19 +89,25 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
                 value: selected.contains(app.packageId),
                 title: Text(app.label),
                 subtitle: Text(app.packageId, maxLines: 1, overflow: TextOverflow.ellipsis),
-                onChanged: (value) => setState(() {
+                onChanged: !widget.editable ? null : (value) => setState(() {
                   if (value == true) { selected.add(app.packageId); }
                   else { selected.remove(app.packageId); }
                 }));
             })),
         Padding(padding: const EdgeInsets.all(16), child: SizedBox(width: double.infinity,
-          child: FilledButton(onPressed: canSave ? () {
-            Navigator.pop(context, AppRoutingChoice(mode,
+          child: FilledButton(onPressed: canSave && widget.editable ? () {
+            final choice = AppRoutingChoice(mode,
               mode == AppRoutingMode.all ? <String>{} :
-              selected.intersection(widget.apps.map((app) => app.packageId).toSet())));
+              selected.intersection(widget.apps.map((app) => app.packageId).toSet()));
+            if (widget.onSave != null) {
+              widget.onSave!(choice);
+            } else {
+              Navigator.pop(context, choice);
+            }
           } : null, child: Text(mode == AppRoutingMode.all
             ? 'Сохранить' : 'Сохранить (${selected.length})')))),
-      ])),
-    );
+      ]));
+    if (widget.onSave != null) return content;
+    return Scaffold(appBar: AppBar(title: const Text('Маршрутизация приложений')), body: content);
   }
 }
