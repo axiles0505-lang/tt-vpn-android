@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'language.dart';
 import 'app_routing.dart';
 import 'appearance.dart';
 
@@ -61,11 +62,11 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           DropdownButtonFormField<AppRoutingMode>(
             initialValue: mode,
-            decoration: const InputDecoration(labelText: 'Режим VPN'),
-            items: const [
-              DropdownMenuItem(value: AppRoutingMode.all, child: Text('Все приложения')),
-              DropdownMenuItem(value: AppRoutingMode.selected, child: Text('Только выбранные')),
-              DropdownMenuItem(value: AppRoutingMode.except, child: Text('Кроме выбранных')),
+            decoration: InputDecoration(labelText: tt('Режим VPN', 'VPN mode')),
+            items: [
+              DropdownMenuItem(value: AppRoutingMode.all, child: Text(tt('Все приложения', 'All apps'))),
+              DropdownMenuItem(value: AppRoutingMode.selected, child: Text(tt('Только выбранные', 'Selected apps only'))),
+              DropdownMenuItem(value: AppRoutingMode.except, child: Text(tt('Кроме выбранных', 'Except selected apps'))),
             ],
             onChanged: !widget.editable ? null : (value) {
               if (value == null || value == mode) return;
@@ -78,27 +79,27 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
             }),
           const SizedBox(height: 8),
           if (!widget.editable) Padding(padding: const EdgeInsets.only(bottom: 8),
-            child: Text('Отключите VPN для изменения маршрутизации.', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.orangeAccent : const Color(0xff9a5500)))),
+            child: Text(tt('Отключите VPN для изменения маршрутизации.', 'Disconnect VPN to change routing.'), style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.orangeAccent : const Color(0xff9a5500)))),
           Text(switch (mode) {
-            AppRoutingMode.all => 'Все приложения направляются в туннель. Правила самого профиля сохраняются.',
-            AppRoutingMode.selected => 'Выбранные приложения используют VPN. Остальные работают напрямую. TT VPN остаётся в туннеле для диагностики.',
-            AppRoutingMode.except => 'Выбранные приложения работают напрямую. Остальные используют VPN.',
+            AppRoutingMode.all => tt('Все приложения направляются в туннель. Правила самого профиля сохраняются.', 'All apps are routed into the tunnel. Profile rules are preserved.'),
+            AppRoutingMode.selected => tt('Выбранные приложения используют VPN. Остальные работают напрямую. TT VPN остаётся в туннеле для диагностики.', 'Selected apps use VPN. Other apps connect directly. TT VPN stays in the tunnel for diagnostics.'),
+            AppRoutingMode.except => tt('Выбранные приложения работают напрямую. Остальные используют VPN.', 'Selected apps connect directly. Other apps use VPN.'),
           }),
           const SizedBox(height: 8),
-          Text('Настройка заменяет списки приложений импортированного профиля. При системной блокировке соединений без VPN исключённые приложения могут потерять доступ.',
+          Text(tt('Настройка заменяет списки приложений импортированного профиля. При системной блокировке соединений без VPN исключённые приложения могут потерять доступ.', 'This setting replaces the imported profile\'s app lists. Excluded apps may lose access when Android blocks connections without VPN.'),
             style: TextStyle(fontSize: 12, color: ttMuted(context))),
           if (mode != AppRoutingMode.all) ...[
             TextField(
-              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Найти приложение'),
+              decoration: InputDecoration(prefixIcon: Icon(Icons.search), hintText: tt('Найти приложение', 'Find an app')),
               onChanged: (value) => setState(() => search = value.trim().toLowerCase())),
             if (mode == AppRoutingMode.selected)
               TextButton(onPressed: !widget.editable ? null : () => setState(() {
                 selected = widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages);
-              }), child: const Text('Выбрать рекомендованные')),
+              }), child: Text(tt('Выбрать рекомендованные', 'Select recommended apps'))),
           ],
         ])),
         Expanded(child: mode == AppRoutingMode.all
-          ? const Center(child: Text('Ограничения по приложениям отключены'))
+          ? Center(child: Text(tt('Ограничения по приложениям отключены', 'Per-app restrictions disabled')))
           : ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
               final app = visible[index];
               return CheckboxListTile(
@@ -122,9 +123,9 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
               Navigator.pop(context, choice);
             }
           } : null, child: Text(mode == AppRoutingMode.all
-            ? 'Сохранить' : 'Сохранить (${selected.length})')))),
+            ? tt('Сохранить', 'Save') : tt('Сохранить (${selected.length})', 'Save (${selected.length})'))))),
       ]));
     if (widget.onSave != null) return content;
-    return Scaffold(appBar: AppBar(title: const Text('Маршрутизация приложений')), body: content);
+    return Scaffold(appBar: AppBar(title: Text(tt('Маршрутизация приложений', 'App routing'))), body: content);
   }
 }
