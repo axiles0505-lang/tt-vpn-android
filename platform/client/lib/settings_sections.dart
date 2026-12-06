@@ -23,7 +23,7 @@ class SettingsSections extends StatelessWidget {
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
-    required this.coreVersion, this.appVersion = '0.11.5 DEV', this.appRouting,
+    required this.coreVersion, this.appVersion = '0.12.0 DEV', this.appRouting,
     this.themeMode = ThemeMode.dark, this.onTheme, this.protection, this.networkOptions, this.onLanguage});
 
   Widget _group(BuildContext context, String title, List<Widget> children) => Column(
