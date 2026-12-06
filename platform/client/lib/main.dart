@@ -88,6 +88,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _recovery = RecoveryPolicy();
   NetworkOptions _networkOptions = const NetworkOptions();
   SavedSubscription? _savedSubscription;
+  static const _trafficSupported = bool.fromEnvironment('TT_VPN_TRAFFIC_AVAILABLE', defaultValue: true);
   TrafficSample? _traffic;
   TrafficRate? _trafficRate;
   bool _trafficPending = false;
@@ -103,7 +104,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _pollTraffic() async {
-    if (!_android || !_foreground || !_connected || !_ready || _trafficPending || !mounted) return;
+    if (!_trafficSupported || !_android || !_foreground || !_connected || !_ready || _trafficPending || !mounted) return;
     _trafficPending = true;
     final generation = _trafficGeneration;
     TrafficSample? sample;
@@ -127,11 +128,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
-  Widget _trafficPanel() => _panel(Column(
+  Widget _trafficPanel() => !_trafficSupported
+      ? _panel(Row(children: [
+          const Icon(Icons.info_outline, size: 20),
+          const SizedBox(width: 10),
+          Expanded(child: Text(tt('Статистика VPN временно недоступна.', 'VPN traffic statistics temporarily unavailable.'))),
+        ]))
+      : _panel(Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(tt('ТРАФИК VPN', 'VPN TRAFFIC'), style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 10),
-      if (_traffic == null) Text(_connected ? tt('Ожидаем данные ядра…', 'Waiting for core data…') : tt('Подключитесь для просмотра статистики.', 'Connect to view statistics.'))
+      if (_traffic == null) Text(_connected ? tt('Данные трафика пока недоступны.', 'Traffic data not available yet.') : tt('Подключитесь для просмотра статистики.', 'Connect to view statistics.'))
       else Row(children: [
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(tt('↓ Получено', '↓ Downloaded')),
@@ -1152,7 +1159,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.12.0 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
+        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.12.1 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -1257,7 +1264,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.12.0 DEV'),
+              appVersion: '0.12.1 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1312,7 +1319,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Text(tt('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.', 'The test does not measure speed or prove that all traffic uses the VPN.'),
                 style: TextStyle(fontSize: 12, color: ttMuted(context))),
             ])),
-            if (_android) ...[const SizedBox(height: 12), _trafficPanel()],
             const SizedBox(height: 12),
             _panel(ExpansionTile(
               tilePadding: EdgeInsets.zero,

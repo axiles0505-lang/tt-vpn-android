@@ -84,7 +84,7 @@ jobs:
           print("Live VPN traffic counters unavailable on pinned native core")
           PY
       - name: Android optimized release-mode development APK
-        run: flutter build apk --release --target-platform android-arm64
+        run: flutter build apk --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false
       - name: Verify APK contents and size
         shell: bash
         run: |
