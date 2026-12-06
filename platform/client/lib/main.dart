@@ -17,28 +17,42 @@ import 'clipboard_profile.dart';
 import 'app_routing.dart';
 import 'app_routing_page.dart';
 import 'diagnostic_journal.dart';
+import 'appearance.dart';
 
 void main() => runApp(const TTApp());
 
-class TTApp extends StatelessWidget {
+class TTApp extends StatefulWidget {
   const TTApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'TT VPN',
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData.dark(useMaterial3: true).copyWith(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xffe53935), brightness: Brightness.dark),
-      scaffoldBackgroundColor: const Color(0xff101114),
-      cardTheme: const CardThemeData(color: Color(0xff1b1d23), elevation: 0, margin: EdgeInsets.zero),
-      navigationBarTheme: const NavigationBarThemeData(backgroundColor: Color(0xff17191e), indicatorColor: Color(0xff492224)),
+  State<TTApp> createState() => _TTAppState();
+}
+
+class _TTAppState extends State<TTApp> {
+  final preference = ValueNotifier<ThemeMode>(ThemeMode.dark);
+
+  @override
+  void dispose() {
+    preference.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: preference,
+    builder: (context, mode, _) => MaterialApp(
+      title: 'TT VPN',
+      debugShowCheckedModeBanner: false,
+      theme: ttTheme(Brightness.light),
+      darkTheme: ttTheme(Brightness.dark),
+      themeMode: mode,
+      home: Home(themePreference: preference),
     ),
-    home: const Home(),
   );
 }
 
 class Home extends StatefulWidget {
-  const Home({super.key});
+  final ValueNotifier<ThemeMode> themePreference;
+  const Home({super.key, required this.themePreference});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -150,6 +164,7 @@ class _HomeState extends State<Home> {
         }
         _profiles.restore(data['library']);
         _compact = data['compact'] == true;
+        if (mounted) widget.themePreference.value = parseThemePreference(data['theme']);
         _showAdvanced = data['advanced'] == true;
         _autoProbe = data['autoProbePolicy'] == 2 ? data['autoProbe'] as bool : true;
         final routing = data['appRouting'];
@@ -179,6 +194,7 @@ class _HomeState extends State<Home> {
       await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
         'compact': _compact, 'advanced': _showAdvanced,
+        'theme': widget.themePreference.value.name,
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
@@ -597,17 +613,19 @@ class _HomeState extends State<Home> {
 
   Widget _panel(Widget child) => Container(
     padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(color: const Color(0xff1b1d23),
+    decoration: BoxDecoration(color: ttPanel(context),
       borderRadius: BorderRadius.circular(20),
-      border: Border.all(color: const Color(0xff30323b))),
+      border: Border.all(color: ttOutline(context))),
     child: child,
   );
 
   @override
   Widget build(BuildContext context) {
-    const red = Color(0xffe53935);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final red = dark ? const Color(0xffe53935) : const Color(0xffb3261e);
     // Green is reserved for verified traffic, not a native tunnel state.
-    final color = _verified ? const Color(0xff35c780) : !_ready || _active ? Colors.orangeAccent : red;
+    final color = _verified ? (dark ? const Color(0xff35c780) : const Color(0xff08733f)) :
+      !_ready || _active ? (dark ? Colors.orangeAccent : const Color(0xff9a5500)) : red;
     final title = !_ready ? 'Статус неизвестен' :
       _verified ? 'Интернет доступен' : _connected ? 'Туннель запущен' :
       _status.state == VpnConnectionState.connecting ? 'Подключение' :
@@ -621,7 +639,7 @@ class _HomeState extends State<Home> {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 68,
-        backgroundColor: const Color(0xff101114),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         title: Row(children: [
           Container(width: 52, height: 52,
             alignment: Alignment.center,
@@ -633,7 +651,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.4 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.11.5 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -668,7 +686,7 @@ class _HomeState extends State<Home> {
               ? 'HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}'
               : _probing ? 'Проверяем интернет…'
               : _probeMessage.isNotEmpty ? 'Проверка интернета не пройдена' : 'Трафик не проверен',
-              textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+              textAlign: TextAlign.center, style: TextStyle(color: ttMuted(context), fontSize: 12)),
             if (_connected && !_verified && !_probing)
               Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
                 child: const Text('Проверить интернет'))),
@@ -677,14 +695,14 @@ class _HomeState extends State<Home> {
               onTap: _ready && !_busy && _idle ? _chooseProfile : null,
               child: _panel(Row(children: [
               Container(width: 46, height: 46, decoration: BoxDecoration(
-                color: const Color(0xff272a32), borderRadius: BorderRadius.circular(13)),
-                child: const Icon(Icons.public, color: Colors.white70)),
+                color: dark ? const Color(0xff272a32) : const Color(0xffedf0f3), borderRadius: BorderRadius.circular(13)),
+                child: Icon(Icons.public, color: ttMuted(context))),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('СЕРВЕР', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+                Text('СЕРВЕР', style: TextStyle(fontSize: 10, color: ttMuted(context), letterSpacing: 1)),
                 Text(_profiles.selected?.label ?? 'Выберите профиль', maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                if (_profile != null) Text(_protocol, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                if (_profile != null) Text(_protocol, style: TextStyle(fontSize: 12, color: ttMuted(context))),
               ])),
               const Icon(Icons.chevron_right),
             ]))),
@@ -698,6 +716,8 @@ class _HomeState extends State<Home> {
             _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
           _section([
             SettingsSections(
+              themeMode: widget.themePreference.value,
+              onTheme: (mode) { widget.themePreference.value = mode; unawaited(_saveProfiles()); },
               compact: _compact,
               onCompact: (value) { setState(() => _compact = value); unawaited(_saveProfiles()); },
               showAdvanced: _showAdvanced,
@@ -705,7 +725,7 @@ class _HomeState extends State<Home> {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.11.4 DEV'),
+              appVersion: '0.11.5 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -721,8 +741,8 @@ class _HomeState extends State<Home> {
                 child: const Text('Удалить выбранный профиль')),
               if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
-              const Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
-                style: TextStyle(color: Colors.white60, fontSize: 12)),
+              Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
+                style: TextStyle(color: ttMuted(context), fontSize: 12)),
             ])),
             const SizedBox(height: 12),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -737,19 +757,19 @@ class _HomeState extends State<Home> {
                   unawaited(_saveProfiles());
                   _maybeAutoProbe();
                 }),
-              const Text('При проверке сервис ipify.org увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.',
-                style: TextStyle(fontSize: 12, color: Colors.white70)),
+              Text('При проверке сервис ipify.org увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.',
+                style: TextStyle(fontSize: 12, color: ttMuted(context))),
               OutlinedButton(onPressed: !_busy && !_probing && _ready && (_idle || _connected)
                 ? _checkInternet : null,
                 child: Text(_probing ? 'Проверяем…' : 'Проверить интернет и IP')),
               if (_probe != null) ...[
-                const Text('HTTPS-запрос выполнен', style: TextStyle(color: Colors.white)),
+                const Text('HTTPS-запрос выполнен'),
                 SelectableText('Внешний IP: ${_probe!.address}'),
                 Text('Время HTTPS-ответа: ${_probe!.responseTime.inMilliseconds} мс'),
               ],
               if (_probeMessage.isNotEmpty) Text(_probeMessage),
-              const Text('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.',
-                style: TextStyle(fontSize: 12, color: Colors.white60)),
+              Text('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.',
+                style: TextStyle(fontSize: 12, color: ttMuted(context))),
             ])),
             const SizedBox(height: 12),
             _panel(ExpansionTile(
