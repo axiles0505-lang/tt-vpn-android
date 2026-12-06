@@ -63,7 +63,7 @@ class _AccountPanelState extends State<AccountPanel> {
         const SizedBox(height: 8),
         Text(state),
         if (snapshot?.expiresAt != null)
-          Text(tt('Действует до: ${snapshot!.expiresAt!.toLocal().toString().substring(0, 16)}', 'Valid until: ${snapshot!.expiresAt!.toLocal().toString().substring(0, 16)}')),
+          Text(tt('Действует до: ${snapshot.expiresAt!.toLocal().toString().substring(0, 16)}', 'Valid until: ${snapshot.expiresAt!.toLocal().toString().substring(0, 16)}')),
         if (snapshot != null) Text(tt('Данные на момент проверки; не подтверждают связь с VPN-сервером.', 'Data as of the last check; it does not confirm VPN server connectivity.')),
         if (snapshot?.canRenew == true) Text(tt('Продление возможно через независимый кабинет после его запуска.', 'Renewal will be available through the independent account portal once launched.')),
         Text(tt('Проверка аккаунта не требует активного VPN или Telegram. Системная блокировка прямого трафика может ограничить доступ.', 'Account checks do not require an active VPN or Telegram. System lockdown may restrict access.')),
