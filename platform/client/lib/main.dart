@@ -13,6 +13,7 @@ import 'brand_art.dart';
 import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
+import 'subscription_batch.dart';
 import 'clipboard_profile.dart';
 import 'app_routing.dart';
 import 'app_routing_page.dart';
@@ -430,6 +431,82 @@ class _HomeState extends State<Home> {
     await _saveProfiles();
   }
 
+  Future<void> _acceptBatch(SubscriptionBatch batch) async {
+    if (!mounted || !_idle) return;
+    if (batch.profiles.isEmpty) {
+      setState(() => _message = 'Совместимые серверы не найдены.');
+      return;
+    }
+    final accepted = <LocalProfile>[];
+    var skipped = batch.skipped;
+    for (final profile in batch.profiles) {
+      if (!mounted || !_idle) return;
+      try {
+        await _vpn.checkConfig(profile.config);
+        accepted.add(LocalProfile(profile.label, profile.config));
+      } catch (_) {
+        skipped++;
+      }
+    }
+    if (!mounted || !_idle) return;
+    if (accepted.isEmpty) {
+      setState(() => _message = 'Движок не принял ни один профиль.');
+      return;
+    }
+    final staged = ProfileLibrary()..restore(_profiles.snapshot());
+    final int added;
+    try {
+      added = staged.addBatch(accepted);
+    } on StateError {
+      setState(() => _message = 'В библиотеке максимум 20 уникальных профилей. Освободите место.');
+      return;
+    }
+    if (added == 0) {
+      setState(() => _message = 'Все совместимые профили уже добавлены. Пропущено: $skipped.');
+      return;
+    }
+    final confirmed = await showDialog<bool>(context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Импорт серверов'),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Новых: $added. Пропущено несовместимых: $skipped.'),
+          const Text('Профили Xray преобразуются с упрощённой маршрутизацией. Исходные исключения и DNS могут отличаться. Подключение только вручную.'),
+          const SizedBox(height: 8),
+          for (final profile in staged.items.where((item) =>
+              !_profiles.items.any((old) => old.config == item.config)))
+            Text(profile.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Добавить')),
+        ]));
+    if (confirmed != true || !mounted || !_idle) return;
+    setState(() {
+      _profiles.restore(staged.snapshot());
+      _message = 'Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.';
+    });
+    await _saveProfiles();
+  }
+
+  Future<void> _pasteSubscription() async {
+    if (!mounted || !_ready || !_idle) return;
+    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || !_idle) return;
+    final input = clipboard?.text;
+    if (input == null || input.trim().isEmpty) {
+      setState(() => _message = 'Буфер обмена пуст.');
+      return;
+    }
+    final SubscriptionBatch batch;
+    try { batch = parseSubscriptionBatch(input); }
+    catch (_) {
+      if (mounted) setState(() => _message = 'Формат списка серверов не поддерживается.');
+      return;
+    }
+    await _acceptBatch(batch);
+  }
+
   Future<void> _importSubscription() async {
     if (!mounted || !_ready || !_idle) return;
     String entered = '';
@@ -438,7 +515,7 @@ class _HomeState extends State<Home> {
         title: const Text('Импорт по ссылке'),
         content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, children: [
-          const Text('Вставьте HTTPS-ссылку на полный профиль sing-box JSON. '
+          const Text('Вставьте HTTPS-ссылку на список серверов или JSON-профиль. '
             'Ссылка может содержать секретный токен. Не передавайте её другим.'),
           const SizedBox(height: 12),
           TextField(obscureText: true, autocorrect: false,
@@ -470,14 +547,9 @@ class _HomeState extends State<Home> {
         ],
       ));
     if (confirmed != true || !mounted || !_idle) return;
-    final value = await fetchSubscriptionProfile(uri);
+    final batch = await fetchSubscriptionBatch(uri);
     if (!mounted || !_idle) return;
-    await _vpn.checkConfig(value);
-    if (mounted && _idle) setState(() {
-      _profiles.add(uri.host, value);
-      _message = 'Профиль загружен и проверен движком. Подключение выполняется вручную.';
-    });
-    await _saveProfiles();
+    await _acceptBatch(batch);
   }
 
   Future<void> _chooseProfile() async {
@@ -517,9 +589,16 @@ class _HomeState extends State<Home> {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_pasteJson));
             }),
+          ListTile(leading: const Icon(Icons.playlist_add),
+            title: const Text('Вставить список серверов'),
+            subtitle: const Text('JSON, VLESS / Hysteria 2, Base64'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_pasteSubscription));
+            }),
           ListTile(leading: const Icon(Icons.link),
             title: const Text('Импорт по HTTPS-ссылке'),
-            subtitle: const Text('Полный профиль sing-box JSON'),
+            subtitle: const Text('Подписка или JSON-профиль'),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_importSubscription));
