@@ -34,7 +34,12 @@ def install():
     if dest.exists() and dest.read_bytes() != source.read_bytes():
         raise SystemExit("Refusing to overwrite an unrelated SDK source")
     shutil.copyfile(source, dest)
-    print("Installed TT widget bridge into pinned Android SDK")
+    traffic = ROOT / "tool/widget_runtime/TrafficReader.kt"
+    target = folder / "TTTrafficReader.kt"
+    if target.exists() and target.read_bytes() != traffic.read_bytes():
+        raise SystemExit("Refusing to overwrite an unrelated traffic reader")
+    shutil.copyfile(traffic, target)
+    print("Installed TT widget and traffic bridges into pinned Android SDK")
 
 
 if __name__ == "__main__":
