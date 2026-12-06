@@ -20,6 +20,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import dev.idy.sing_box_flutter.TTWidgetRuntime
+import dev.idy.sing_box_flutter.TTTrafficReader
 
 class MainActivity : FlutterActivity() {
     private var widgetChannel: MethodChannel? = null
@@ -33,6 +34,11 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "selectProfile" -> TTWidgetRuntime.select(call.arguments as? String) {
                         result.success(it)
+                    }
+                    "readTraffic" -> result.success(TTTrafficReader.read())
+                    "stopTraffic" -> {
+                        TTTrafficReader.stop()
+                        result.success(true)
                     }
                     "vpnProtectionStatus" -> TTWidgetRuntime.protectionStatus {
                         result.success(it)
@@ -69,6 +75,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        TTTrafficReader.stop()
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
