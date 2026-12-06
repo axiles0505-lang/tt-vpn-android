@@ -2,6 +2,8 @@ import 'dart:convert';
 
 enum DnsPreference { profile, preferIpv4, preferIpv6, ipv4Only, ipv6Only }
 enum QuicPmtu { profile, enabled, disabled }
+enum MuxPreference { profile, disabled, h2mux, smux, yamux }
+enum UdpEncoding { profile, xudp, plain }
 
 /// Overrides never mutate the original profile or change authentication,
 /// trust, DNS server addresses, package selectors or tunnel address families.
@@ -11,14 +13,21 @@ class NetworkOptions {
   final int? quicKeepAlive;
   final QuicPmtu quicPmtu;
   final bool allowLan;
+  final MuxPreference mux;
+  final UdpEncoding udpEncoding;
+  final int? tcpKeepAlive;
   const NetworkOptions({this.dns = DnsPreference.profile, this.mtu,
-    this.quicKeepAlive, this.quicPmtu = QuicPmtu.profile, this.allowLan = false});
+    this.quicKeepAlive, this.quicPmtu = QuicPmtu.profile, this.allowLan = false,
+    this.mux = MuxPreference.profile, this.udpEncoding = UdpEncoding.profile,
+    this.tcpKeepAlive});
 
   bool get isDefault => dns == DnsPreference.profile && mtu == null &&
-      quicKeepAlive == null && quicPmtu == QuicPmtu.profile && !allowLan;
+      quicKeepAlive == null && quicPmtu == QuicPmtu.profile && !allowLan &&
+      mux == MuxPreference.profile && udpEncoding == UdpEncoding.profile && tcpKeepAlive == null;
 
   Map<String, Object?> toJson() => {
     'dns': dns.name, 'mtu': mtu, 'quicKeepAlive': quicKeepAlive, 'quicPmtu': quicPmtu.name, 'allowLan': allowLan,
+    'mux': mux.name, 'udpEncoding': udpEncoding.name, 'tcpKeepAlive': tcpKeepAlive,
   };
 
   factory NetworkOptions.fromJson(Object? value) {
@@ -36,8 +45,15 @@ class NetworkOptions {
     }
     final lan = value['allowLan'];
     if (lan != null && lan is! bool) throw const FormatException('Invalid LAN option');
+    final mux = MuxPreference.values.byName((value['mux'] ?? 'profile') as String);
+    final udp = UdpEncoding.values.byName((value['udpEncoding'] ?? 'profile') as String);
+    final tcp = value['tcpKeepAlive'];
+    if (tcp != null && (tcp is! int || ![30, 60, 120].contains(tcp))) {
+      throw const FormatException('Invalid TCP keep-alive');
+    }
     return NetworkOptions(dns: dns, mtu: mtu as int?,
-      quicKeepAlive: keepAlive as int?, quicPmtu: pmtu, allowLan: lan == true);
+      quicKeepAlive: keepAlive as int?, quicPmtu: pmtu, allowLan: lan == true,
+      mux: mux, udpEncoding: udp, tcpKeepAlive: tcp as int?);
   }
 }
 
@@ -78,6 +94,7 @@ String applyNetworkOptions(String profile, NetworkOptions options) {
       }
     }
   }
+  _applyVlessOptions(data, options);
   if (options.allowLan) _addLanRule(data);
   return jsonEncode(data);
 }
@@ -112,4 +129,40 @@ void _addLanRule(Map<String, dynamic> data) {
     'action': 'route', 'outbound': tag,
   });
   route['rules'] = rules;
+}
+
+
+/// Do not silently rewrite Vision flow or equate Xray Mux with sing-box Mux.
+/// Only raw TCP VLESS is edited. Hysteria 2 remains unchanged.
+void _applyVlessOptions(Map<String, dynamic> data, NetworkOptions options) {
+  if (options.mux == MuxPreference.profile &&
+      options.udpEncoding == UdpEncoding.profile && options.tcpKeepAlive == null) return;
+  final outbounds = data['outbounds'];
+  if (outbounds is! List) return;
+  for (final outbound in outbounds.whereType<Map>().where((o) => o['type'] == 'vless')) {
+    if (outbound['transport'] != null) {
+      final transport = outbound['transport'];
+      if (transport is! Map || (transport['type'] ?? '') != '') continue;
+    }
+    final vision = (outbound['flow'] ?? '') != '';
+    final enablingMux = options.mux != MuxPreference.profile && options.mux != MuxPreference.disabled;
+    if (vision && (enablingMux || options.udpEncoding == UdpEncoding.plain)) {
+      throw const FormatException('Vision requires compatible multiplex and UDP encoding');
+    }
+    if (options.mux == MuxPreference.disabled) {
+      outbound['multiplex'] = {'enabled': false};
+    } else if (enablingMux) {
+      outbound['multiplex'] = {'enabled': true, 'protocol': options.mux.name};
+    }
+    if (options.udpEncoding != UdpEncoding.profile) {
+      if (outbound['multiplex'] is Map && outbound['multiplex']['enabled'] == true) {
+        throw const FormatException('UDP encoding is not used by sing-box multiplex');
+      }
+      outbound['packet_encoding'] = options.udpEncoding == UdpEncoding.xudp ? 'xudp' : '';
+    }
+    if (options.tcpKeepAlive != null) {
+      outbound['disable_tcp_keep_alive'] = false;
+      outbound['tcp_keep_alive'] = '${options.tcpKeepAlive}s';
+    }
+  }
 }
