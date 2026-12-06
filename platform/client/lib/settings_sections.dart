@@ -7,6 +7,8 @@ import 'appearance.dart';
 class SettingsSections extends StatelessWidget {
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode>? onTheme;
+  final AppFontSize fontSize;
+  final ValueChanged<AppFontSize>? onFontSize;
   final bool compact;
   final ValueChanged<bool> onCompact;
   final bool showAdvanced;
@@ -24,7 +26,8 @@ class SettingsSections extends StatelessWidget {
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
     required this.coreVersion, this.appVersion = '0.12.0 DEV', this.appRouting,
-    this.themeMode = ThemeMode.dark, this.onTheme, this.protection, this.networkOptions, this.onLanguage});
+    this.themeMode = ThemeMode.dark, this.onTheme, this.protection, this.networkOptions, this.onLanguage,
+    this.fontSize = AppFontSize.normal, this.onFontSize});
 
   Widget _group(BuildContext context, String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -70,6 +73,17 @@ class SettingsSections extends StatelessWidget {
               if (value != null) onTheme!(value);
             },
           )),
+        ListTile(leading: const Icon(Icons.text_fields),
+          title: Text(tt('Размер шрифта', 'Font size')),
+          trailing: DropdownButton<AppFontSize>(value: fontSize,
+            items: [
+              DropdownMenuItem(value: AppFontSize.small, child: Text(tt('Маленький', 'Small'))),
+              DropdownMenuItem(value: AppFontSize.normal, child: Text(tt('Обычный', 'Normal'))),
+              DropdownMenuItem(value: AppFontSize.large, child: Text(tt('Крупный', 'Large'))),
+              DropdownMenuItem(value: AppFontSize.extraLarge, child: Text(tt('Очень крупный', 'Extra large'))),
+            ], onChanged: onFontSize == null ? null : (value) {
+              if (value != null) onFontSize!(value);
+            })),
         SwitchListTile(title: Text(tt('Компактный главный экран', 'Compact home screen')),
           subtitle: Text(tt('Уменьшить кнопку подключения и отступы', 'Reduce the connection button and spacing')),
           value: compact, onChanged: onCompact),
@@ -93,7 +107,7 @@ class SettingsSections extends StatelessWidget {
         if (showAdvanced) ...[
           if (networkOptions == null) _info(context, 'LAN', tt('Определяется профилем', 'Set by the profile')),
           _info(context, tt('Автозапуск', 'Automatic startup'), tt('Не реализован', 'Not implemented')),
-          _info(context, tt('Статистика', 'Statistics'), tt('На Android счётчики ядра доступны на главном экране и в диагностике', 'Android core counters are available on the home screen and in diagnostics')),
+          _info(context, tt('Статистика', 'Statistics'), tt('Статистика зависит от поддержки счётчиков текущим ядром', 'Statistics depend on the current core supporting counters')),
         ],
         ListTile(leading: Icon(Icons.delete_outline, color: ttAccent(context)),
           title: Text(tt('Сброс локальных профилей', 'Reset local profiles')),

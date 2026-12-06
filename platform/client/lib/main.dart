@@ -63,6 +63,14 @@ class _TTAppState extends State<TTApp> {
       theme: ttTheme(Brightness.light),
       darkTheme: ttTheme(Brightness.dark),
       themeMode: mode,
+      builder: (context, child) => ValueListenableBuilder<AppFontSize>(
+        valueListenable: appFontSize,
+        builder: (context, size, _) {
+          final media = MediaQuery.of(context);
+          return MediaQuery(data: media.copyWith(
+            textScaler: TextScaler.linear(media.textScaler.scale(16) / 16 * fontMultiplier(size))),
+            child: child ?? const SizedBox.shrink());
+        }),
       home: Home(themePreference: preference),
     )),
   );
@@ -278,12 +286,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _appsError = false;
   int _routingRevision = 0;
 
-  Future<List<InstalledApp>> _installedApps() async {
-    final raw = await _widgetChannel.invokeListMethod<Object?>('listApps');
+  Future<List<InstalledApp>> _installedApps({bool includeIcons = false}) async {
+    final raw = await _widgetChannel.invokeListMethod<Object?>('listApps', includeIcons);
     if (raw == null) throw StateError('App list unavailable');
     return raw.map((entry) {
       final app = entry as Map;
-      return InstalledApp(app['package'] as String, app['label'] as String);
+      return InstalledApp(app['package'] as String, app['label'] as String,
+        icon: app['icon'] is Uint8List ? app['icon'] as Uint8List : null,
+        system: app['system'] == true);
     }).toList();
   }
 
@@ -337,7 +347,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!_android || _loadingApps || !mounted) return;
     setState(() { _loadingApps = true; _appsError = false; });
     try {
-      final apps = await _installedApps();
+      final apps = await _installedApps(includeIcons: true);
       if (mounted) setState(() => _routingApps = apps);
     } catch (_) {
       if (mounted) setState(() => _appsError = true);
@@ -399,6 +409,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _networkOptions = NetworkOptions.fromJson(data['networkOptions']);
         _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
+        appFontSize.value = parseFontSize(data['fontSize']);
         if (mounted) widget.themePreference.value = parseThemePreference(data['theme']);
         _showAdvanced = data['advanced'] == true;
         _autoProbe = data['autoProbePolicy'] == 2 ? data['autoProbe'] as bool : true;
@@ -430,6 +441,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
         'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
+        'fontSize': appFontSize.value.name,
         'language': appLanguage.value.name,
         'networkOptions': _networkOptions.toJson(),
         'subscriptions': _subscriptions.snapshot(_profiles),
@@ -1422,7 +1434,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.4 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.5 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1520,6 +1532,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 TextButton(onPressed: _openSystemVpnSettings,
                   child: Text(tt('Настройки VPN Android', 'Android VPN settings'))),
               ]) : null,
+              fontSize: appFontSize.value,
+              onFontSize: (size) { setState(() => appFontSize.value = size); unawaited(_saveProfiles()); },
               themeMode: widget.themePreference.value,
               onTheme: (mode) { widget.themePreference.value = mode; unawaited(_saveProfiles()); },
               compact: _compact,
@@ -1529,7 +1543,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.13.4 DEV'),
+              appVersion: '0.13.5 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),

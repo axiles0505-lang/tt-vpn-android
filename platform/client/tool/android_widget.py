@@ -79,12 +79,31 @@ class MainActivity : FlutterActivity() {
                         try {
                             val pm = packageManager
                             val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                            val includeIcons = call.arguments == true
                             val apps = pm.queryIntentActivities(launcher, 0)
                                 .distinctBy { it.activityInfo.packageName }
                                 .filter { it.activityInfo.packageName != packageName }
-                                .map { mapOf("package" to it.activityInfo.packageName,
-                                    "label" to it.loadLabel(pm).toString()) }
-                                .sortedBy { it["label"]?.lowercase() }
+                                .map { info ->
+                                    val entry = mutableMapOf<String, Any>(
+                                        "package" to info.activityInfo.packageName,
+                                        "label" to info.loadLabel(pm).toString(),
+                                        "system" to ((info.activityInfo.applicationInfo.flags and
+                                            android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0))
+                                    if (includeIcons) {
+                                        try {
+                                            val drawable = info.loadIcon(pm)
+                                            val bitmap = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+                                            drawable.setBounds(0, 0, 48, 48)
+                                            drawable.draw(android.graphics.Canvas(bitmap))
+                                            val output = java.io.ByteArrayOutputStream()
+                                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
+                                            bitmap.recycle()
+                                            entry["icon"] = output.toByteArray()
+                                        } catch (_: Exception) {}
+                                    }
+                                    entry
+                                }
+                                .sortedBy { (it["label"] as String).lowercase() }
                             result.success(apps)
                         } catch (_: Exception) {
                             result.error("app_list", "App list unavailable", null)

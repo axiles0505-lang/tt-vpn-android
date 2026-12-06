@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'language.dart';
 import 'app_routing.dart';
@@ -6,7 +7,9 @@ import 'appearance.dart';
 class InstalledApp {
   final String packageId;
   final String label;
-  const InstalledApp(this.packageId, this.label);
+  final Uint8List? icon;
+  final bool system;
+  const InstalledApp(this.packageId, this.label, {this.icon, this.system = false});
 }
 
 /// Filter and sort a copy: marked apps first, then labels and package IDs.
@@ -50,13 +53,17 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
   late Set<String> selected = widget.initial?.packages.toSet() ??
       widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages);
   String search = '';
+  bool onlyMarked = false;
+  bool showSystem = true;
 
   bool get canSave => mode != AppRoutingMode.selected ||
       widget.apps.any((app) => selected.contains(app.packageId));
 
   @override
   Widget build(BuildContext context) {
-    final visible = orderedApps(widget.apps, selected, mode, search);
+    final visible = orderedApps(widget.apps.where((app) =>
+      (showSystem || !app.system) && (!onlyMarked || selected.contains(app.packageId))).toList(),
+      selected, mode, search);
     final content = SafeArea(child: Column(children: [
         Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -92,6 +99,29 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
             TextField(
               decoration: InputDecoration(prefixIcon: Icon(Icons.search), hintText: tt('Найти приложение', 'Find an app')),
               onChanged: (value) => setState(() => search = value.trim().toLowerCase())),
+            Wrap(spacing: 4, runSpacing: 4, children: [
+              FilterChip(label: Text(tt('Выбранные', 'Marked')), selected: onlyMarked,
+                onSelected: (v) => setState(() => onlyMarked = v)),
+              FilterChip(label: Text(tt('Системные', 'System')), selected: showSystem,
+                onSelected: (v) => setState(() => showSystem = v)),
+              PopupMenuButton<String>(
+                tooltip: tt('Массовый выбор', 'Bulk selection'),
+                enabled: widget.editable && visible.isNotEmpty,
+                icon: const Icon(Icons.more_vert),
+                onSelected: (action) => setState(() {
+                  if (action == 'add') {
+                    selected.addAll(visible.map((app) => app.packageId));
+                  } else {
+                    selected.removeAll(visible.map((app) => app.packageId));
+                  }
+                }),
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'add', child: Text(tt('Отметить видимые', 'Mark visible'))),
+                  PopupMenuItem(value: 'remove', child: Text(tt('Снять отметки с видимых', 'Unmark visible'))),
+                ]),
+            ]),
+            Text(tt('Доступные приложения: ${visible.length} · выбранные: ${selected.length}',
+              'Visible apps: ${visible.length} · marked: ${selected.length}')),
             if (mode == AppRoutingMode.selected)
               TextButton(onPressed: !widget.editable ? null : () => setState(() {
                 selected = widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages);
@@ -105,7 +135,10 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
               return CheckboxListTile(
                 key: ValueKey(app.packageId),
                 value: selected.contains(app.packageId),
-                title: Text(app.label),
+                secondary: app.icon == null ? const Icon(Icons.android) :
+                  Image.memory(app.icon!, width: 36, height: 36, fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) => const Icon(Icons.android)),
+                title: Text(app.system ? '* ${app.label}' : app.label),
                 subtitle: Text(app.packageId, maxLines: 1, overflow: TextOverflow.ellipsis),
                 onChanged: !widget.editable ? null : (value) => setState(() {
                   if (value == true) { selected.add(app.packageId); }

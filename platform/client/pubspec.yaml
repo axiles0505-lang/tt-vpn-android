@@ -1,7 +1,7 @@
 name: tt_vpn
 description: TT VPN cross-platform experimental client
 publish_to: none
-version: 0.13.4+29
+version: 0.13.5+30
 environment:
   sdk: '>=3.4.0 <4.0.0'
   flutter: '>=3.47.2'
