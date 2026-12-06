@@ -1,7 +1,7 @@
 name: TT Platform client smoke test
 on:
   push:
-    branches: [platform-integration, subscription-client, connectivity-diagnostics]
+    branches: [platform-integration, subscription-client, connectivity-diagnostics, subscription-import]
     paths:
       - 'platform/client/**'
       - '.github/workflows/platform-client.yml'
@@ -21,6 +21,7 @@ jobs:
         with:
           flutter-version: '3.47.2'
           channel: stable
+      - run: python3 -m unittest discover -s tool -p 'test_android_widget.py'
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test

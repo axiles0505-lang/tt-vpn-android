@@ -71,7 +71,7 @@ class SettingsSections extends StatelessWidget {
           enabled: canReset, onTap: canReset ? onReset : null),
       ]),
       _group('ИНФОРМАЦИЯ', [
-        _info('TT VPN', '0.9.0 DEV · sing-box ${coreVersion ?? "не инициализирован"}',
+        _info('TT VPN', '0.10.0 DEV · sing-box ${coreVersion ?? "не инициализирован"}',
           icon: Icons.info_outline),
         const ExpansionTile(title: Text('FAQ'), children: [
           Padding(padding: EdgeInsets.all(16), child: Text(
@@ -81,7 +81,7 @@ class SettingsSections extends StatelessWidget {
             'Ключи не отправляйте в чат.')),
         ]),
         if (showAdvanced)
-          _info('Схемы URL-адресов', 'Импорт по ссылкам ещё не подключён'),
+          _info('Схемы URL-адресов', 'HTTPS-импорт полного sing-box JSON; другие форматы пока не поддерживаются'),
       ]),
     ]);
 }

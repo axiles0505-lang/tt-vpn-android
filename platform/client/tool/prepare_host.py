@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from android_widget import install_widget
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -96,4 +97,5 @@ if args.platform == "android":
             <inset android:drawable="@drawable/tt_launcher_art" android:inset="12dp"/>
         </foreground>
     </adaptive-icon>""", encoding="utf-8")
+    install_widget(target)
 print("Prepared " + args.platform + " host without replacing app sources")

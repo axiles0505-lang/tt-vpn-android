@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' show FontFeature;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:sing_box_flutter/sing_box_flutter.dart';
 import 'profile.dart';
@@ -11,6 +12,7 @@ import 'account_panel.dart';
 import 'brand_art.dart';
 import 'connectivity_probe.dart';
 import 'settings_sections.dart';
+import 'subscription_import.dart';
 
 void main() => runApp(const TTApp());
 
@@ -37,7 +39,9 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
+  static const _widgetChannel = MethodChannel('com.ttvpn.platform/widget');
+  bool _takingWidgetAction = false;
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
@@ -58,6 +62,17 @@ class _HomeState extends State<Home> {
   final Stopwatch _elapsed = Stopwatch();
   bool get _connected => _status.state == VpnConnectionState.connected;
 
+  Future<void> _publishWidgetState({bool unknown = false}) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final state = unknown || !_ready ||
+        (_idle && _profile == null) ? 'unknown' : _status.state.name;
+    try {
+      await _widgetChannel.invokeMethod<void>('setState', state);
+    } catch (_) {
+      // The widget bridge is optional on development hosts.
+    }
+  }
+
   void _applyStatus(VpnStatus value) {
     if (!mounted) return;
     if (value.state == VpnConnectionState.connected) {
@@ -71,6 +86,7 @@ class _HomeState extends State<Home> {
       }
       _status = value;
     });
+    unawaited(_publishWidgetState());
   }
 
   String get _duration {
@@ -108,10 +124,50 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      WidgetsBinding.instance.addObserver(this);
+      _widgetChannel.setMethodCallHandler((call) async {
+        if (call.method == 'actionAvailable') await _consumeWidgetAction();
+      });
+    }
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _connected) setState(() {});
     });
-    _run(_initialize);
+    unawaited(_run(_initialize).then((_) => _consumeWidgetAction()));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_consumeWidgetAction());
+  }
+
+  Future<void> _consumeWidgetAction() async {
+    if (!mounted || !_ready || _takingWidgetAction ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _takingWidgetAction = true;
+    try {
+      final requested = await _widgetChannel.invokeMethod<bool>('takeAction') ?? false;
+      if (!requested || !mounted || _busy ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      setState(() => _tab = 0);
+      await _run(() async {
+        final status = await _vpn.getStatus();
+        if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+        _applyStatus(status);
+        if (_active) {
+          await _disconnect();
+        } else if (_idle && _profile != null) {
+          await _connect();
+        } else if (_idle) {
+          setState(() => _message = 'Выберите профиль для подключения с виджета.');
+        }
+      });
+    } catch (_) {
+      // The widget is optional; its absence must not break normal operation.
+    } finally {
+      _takingWidgetAction = false;
+    }
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -124,7 +180,10 @@ class _HomeState extends State<Home> {
         _message = 'Операция не выполнена. Проверьте разрешения, профиль и сборку.';
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        unawaited(_publishWidgetState());
+      }
     }
   }
 
@@ -154,11 +213,15 @@ class _HomeState extends State<Home> {
         _elapsed.stop();
         _message = 'Состояние VPN неизвестно. Повторите проверку.';
       });
+      unawaited(_publishWidgetState(unknown: true));
     });
     final core = await _vpn.getVersion();
     final status = await _vpn.getStatus();
     _applyStatus(status);
-    if (mounted) setState(() { _core = core; _ready = true; });
+    if (mounted) {
+      setState(() { _core = core; _ready = true; });
+      unawaited(_publishWidgetState());
+    }
   }
 
   Future<void> _import() async {
@@ -175,6 +238,55 @@ class _HomeState extends State<Home> {
     if (mounted) setState(() {
       _profiles.add(file.name, value);
       _message = 'Профиль проверен движком. Доступность сервера ещё не проверена.';
+    });
+  }
+
+  Future<void> _importSubscription() async {
+    if (!mounted || !_ready || !_idle) return;
+    String entered = '';
+    final input = await showDialog<String>(context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Импорт по ссылке'),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, children: [
+          const Text('Вставьте HTTPS-ссылку на полный профиль sing-box JSON. '
+            'Ссылка может содержать секретный токен. Не передавайте её другим.'),
+          const SizedBox(height: 12),
+          TextField(obscureText: true, autocorrect: false,
+            enableSuggestions: false, maxLength: 4096,
+            decoration: const InputDecoration(labelText: 'Ссылка подписки'),
+            onChanged: (value) => entered = value),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, entered),
+            child: const Text('Далее')),
+        ],
+      ));
+    entered = '';
+    if (input == null || !mounted || !_idle) return;
+    final uri = validateSubscriptionUrl(input);
+    final confirmed = await showDialog<bool>(context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Загрузить профиль?'),
+        content: Text('Источник: ${uri.host}\n\nЗагружайте конфигурации только '
+          'от доверенного поставщика. Профиль может управлять маршрутизацией '
+          'трафика. Автоматического подключения не будет.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Импортировать')),
+        ],
+      ));
+    if (confirmed != true || !mounted || !_idle) return;
+    final value = await fetchSubscriptionProfile(uri);
+    if (!mounted || !_idle) return;
+    await _vpn.checkConfig(value);
+    if (mounted && _idle) setState(() {
+      _profiles.add(uri.host, value);
+      _message = 'Профиль загружен и проверен движком. Подключение выполняется вручную.';
     });
   }
 
@@ -196,13 +308,23 @@ class _HomeState extends State<Home> {
               title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
               onTap: () {
                 Navigator.pop(sheetContext);
-                if (mounted && !_busy && _idle) setState(() => _profiles.select(item));
+                if (mounted && !_busy && _idle) {
+                  setState(() => _profiles.select(item));
+                  unawaited(_publishWidgetState());
+                }
               }),
           ListTile(leading: const Icon(Icons.add_circle_outline),
             title: const Text('Добавить профиль JSON'),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_import));
+            }),
+          ListTile(leading: const Icon(Icons.link),
+            title: const Text('Импорт по HTTPS-ссылке'),
+            subtitle: const Text('Полный профиль sing-box JSON'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_importSubscription));
             }),
         ]),
       )),
@@ -225,6 +347,7 @@ class _HomeState extends State<Home> {
       _probe = null;
       _probeMessage = '';
     });
+    unawaited(_publishWidgetState());
   }
 
   Future<void> _checkInternet() async {
@@ -265,6 +388,11 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      unawaited(_publishWidgetState(unknown: true));
+      WidgetsBinding.instance.removeObserver(this);
+      _widgetChannel.setMethodCallHandler(null);
+    }
     _timer?.cancel();
     _elapsed.stop();
     unawaited(_events?.cancel());
@@ -316,7 +444,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.9 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -410,7 +538,10 @@ class _HomeState extends State<Home> {
               OutlinedButton(onPressed: _ready && !_busy && _idle ? () => _run(_import) : null,
                 child: const Text('Импортировать sing-box JSON')),
               if (_profile != null) TextButton(
-                onPressed: !_busy && _idle ? () => setState(_profiles.removeSelected) : null,
+                onPressed: !_busy && _idle ? () {
+                  setState(_profiles.removeSelected);
+                  unawaited(_publishWidgetState());
+                } : null,
                 child: const Text('Удалить выбранный профиль')),
               OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
