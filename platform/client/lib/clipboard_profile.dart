@@ -27,7 +27,14 @@ ClipboardProfile parseClipboardProfile(String input) {
   if (utf8.encode(input).length > 1024 * 1024) {
     throw const FormatException('Profile is too large');
   }
-  final root = _object(jsonDecode(input));
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(input.trim().replaceFirst(RegExp(r'^\uFEFF'), ''));
+  } on FormatException {
+    throw const FormatException('Invalid JSON');
+  }
+  final root = _object(decoded is List && decoded.length == 1
+      ? decoded.single : decoded);
   final outbounds = root['outbounds'];
   if (outbounds is! List) throw const FormatException('Missing outbounds');
   if (!outbounds.any((e) => e is Map && e.containsKey('protocol'))) {
@@ -52,12 +59,37 @@ ClipboardProfile parseClipboardProfile(String input) {
     throw const FormatException('Unsupported Hysteria or TLS configuration');
   }
   // Reject options that could change authentication, TLS trust or wire format.
-  const allowedTls = {'serverName', 'alpn', 'fingerprint', 'allowInsecure'};
+  const allowedTls = {'serverName', 'alpn', 'fingerprint', 'allowInsecure',
+    'enableSessionResumption'};
+  if (tls['enableSessionResumption'] != null &&
+      tls['enableSessionResumption'] != false) {
+    throw const FormatException('Additional TLS settings not supported');
+  }
   if (tls.keys.any((key) => !allowedTls.contains(key))) {
     throw const FormatException('Additional TLS settings not supported');
   }
   const allowedStream = {'network', 'method', 'security', 'tlsSettings',
-    'hysteriaSettings'};
+    'hysteriaSettings', 'finalmask'};
+  // Xray's BBR-only QUIC tuning is not a wire-format extension.
+  // Never discard packet masks, port hopping, or other unknown options.
+  if (stream.containsKey('finalmask')) {
+    final mask = _object(stream['finalmask']);
+    if (mask.keys.any((k) => k != 'quicParams')) {
+      throw const FormatException('Unsupported QUIC options');
+    }
+    final quic = _object(mask['quicParams']);
+    const allowed = {'debug', 'congestion', 'keepAlivePeriod',
+      'disablePathMTUDiscovery'};
+    if (quic.keys.any((k) => !allowed.contains(k)) ||
+        (quic['congestion'] != null && quic['congestion'] != 'bbr') ||
+        (quic['debug'] != null && quic['debug'] != false) ||
+        (quic['keepAlivePeriod'] != null &&
+          (quic['keepAlivePeriod'] is! int || quic['keepAlivePeriod'] < 0)) ||
+        (quic['disablePathMTUDiscovery'] != null &&
+          quic['disablePathMTUDiscovery'] is! bool)) {
+      throw const FormatException('Unsupported QUIC options');
+    }
+  }
   if (stream.keys.any((key) => !allowedStream.contains(key))) {
     throw const FormatException('Additional transport settings not supported');
   }
