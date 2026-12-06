@@ -10,6 +10,7 @@ import 'profile_library.dart';
 import 'account_panel.dart';
 import 'brand_art.dart';
 import 'connectivity_probe.dart';
+import 'settings_sections.dart';
 
 void main() => runApp(const TTApp());
 
@@ -47,6 +48,8 @@ class _HomeState extends State<Home> {
   bool _ready = false;
   bool _busy = false;
   int _tab = 0;
+  bool _compact = false;
+  bool _showAdvanced = false;
   ProbeResult? _probe;
   String _probeMessage = '';
   bool _probing = false;
@@ -206,6 +209,24 @@ class _HomeState extends State<Home> {
     );
   }
 
+  Future<void> _resetProfiles() async {
+    if (_busy || !_idle) return;
+    final confirm = await showDialog<bool>(context: context,
+      builder: (context) => AlertDialog(title: const Text('Сбросить профили?'),
+        content: const Text('Все локальные конфигурации будут удалены из памяти. Подписка не изменится.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Удалить')),
+        ]));
+    if (confirm != true || !mounted || _busy || !_idle) return;
+    setState(() {
+      while (_profiles.selected != null) { _profiles.removeSelected(); }
+      _probeEpoch++;
+      _probe = null;
+      _probeMessage = '';
+    });
+  }
+
   Future<void> _checkInternet() async {
     if (_busy || _probing || !_ready || !(_connected || _idle)) return;
     final epoch = _probeEpoch;
@@ -295,7 +316,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [const Text('0.8 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
+        actions: [const Text('0.9 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
           IconButton(onPressed: () => setState(() => _tab = 2),
             tooltip: 'Настройки', icon: const Icon(Icons.settings_outlined))],
       ),
@@ -351,7 +372,7 @@ class _HomeState extends State<Home> {
               const Icon(Icons.chevron_right),
             ]))),
             const SizedBox(height: 12),
-            _panel(Column(children: [
+            if (!_compact) _panel(Column(children: [
               _plannedSwitch(Icons.shield_outlined, 'Защита при обрыве', 'Не реализована в этой версии'),
               const Divider(height: 20, color: Color(0xff30323b)),
               _plannedSwitch(Icons.alt_route_rounded, 'Умная маршрутизация', 'Настройка появится после интеграции'),
@@ -370,6 +391,16 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 14),
             _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
           _section([
+            SettingsSections(
+              compact: _compact,
+              onCompact: (value) => setState(() => _compact = value),
+              showAdvanced: _showAdvanced,
+              onAdvanced: (value) => setState(() => _showAdvanced = value),
+              canReset: !_busy && _idle && _profiles.selected != null,
+              onReset: () => unawaited(_resetProfiles()),
+              coreVersion: _core,
+              onSubscription: () => setState(() => _tab = 1)),
+            const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
