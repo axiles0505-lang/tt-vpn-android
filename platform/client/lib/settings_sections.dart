@@ -78,7 +78,7 @@ class SettingsSections extends StatelessWidget {
         if (showAdvanced) ...[
           _info(context, 'LAN', 'Управление локальными подключениями не подключено'),
           _info(context, 'Автозапуск', 'Не реализован'),
-          _info(context, 'Статистика', 'Счётчики трафика пока не подключены; журнал подключения доступен ниже'),
+          _info(context, 'Статистика', 'На Android счётчики ядра доступны на главном экране и в диагностике'),
         ],
         ListTile(leading: Icon(Icons.delete_outline, color: ttAccent(context)),
           title: const Text('Сброс локальных профилей'),
