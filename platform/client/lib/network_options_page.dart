@@ -18,7 +18,7 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
     required List<DropdownMenuItem<T>> items, required ValueChanged<T?> onChanged}) =>
       Padding(padding: const EdgeInsets.only(bottom: 16),
         child: DropdownButtonFormField<T>(
-          initialValue: value, isExpanded: true,
+          key: ValueKey((title, value)), initialValue: value, isExpanded: true,
           decoration: InputDecoration(labelText: title, border: const OutlineInputBorder()),
           items: items, onChanged: onChanged,
         ));
