@@ -1,0 +1,68 @@
+import 'package:flutter/material.dart';
+import 'network_options.dart';
+
+class NetworkOptionsPage extends StatefulWidget {
+  final NetworkOptions initial;
+  const NetworkOptionsPage({super.key, required this.initial});
+  @override
+  State<NetworkOptionsPage> createState() => _NetworkOptionsPageState();
+}
+
+class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
+  late DnsPreference dns = widget.initial.dns;
+  late int? mtu = widget.initial.mtu;
+  late int? keepAlive = widget.initial.quicKeepAlive;
+  late QuicPmtu pmtu = widget.initial.quicPmtu;
+
+  Widget choice<T>({required String title, required T value,
+    required List<DropdownMenuItem<T>> items, required ValueChanged<T?> onChanged}) =>
+      Padding(padding: const EdgeInsets.only(bottom: 16),
+        child: DropdownButtonFormField<T>(
+          initialValue: value, isExpanded: true,
+          decoration: InputDecoration(labelText: title, border: const OutlineInputBorder()),
+          items: items, onChanged: onChanged,
+        ));
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Сетевые параметры')),
+    body: ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Настройки действуют при следующем подключении. Исходный профиль, ключи и адреса DNS-серверов не изменяются.'),
+      const SizedBox(height: 20),
+      choice<DnsPreference>(title: 'Стратегия DNS', value: dns, items: const [
+        DropdownMenuItem(value: DnsPreference.profile, child: Text('Как в профиле')),
+        DropdownMenuItem(value: DnsPreference.preferIpv4, child: Text('Предпочитать IPv4')),
+        DropdownMenuItem(value: DnsPreference.preferIpv6, child: Text('Предпочитать IPv6')),
+        DropdownMenuItem(value: DnsPreference.ipv4Only, child: Text('Только IPv4')),
+        DropdownMenuItem(value: DnsPreference.ipv6Only, child: Text('Только IPv6')),
+      ], onChanged: (v) { if (v != null) setState(() => dns = v); }),
+      const Text('Стратегия DNS не отключает IPv4 или IPv6 в туннеле и не гарантирует выбор IP для всех запросов.'),
+      const SizedBox(height: 16),
+      choice<int>(title: 'MTU туннеля', value: mtu ?? 0, items: [
+        const DropdownMenuItem(value: 0, child: Text('Как в профиле')),
+        for (final n in [1280, 1360, 1400, 1500])
+          DropdownMenuItem(value: n, child: Text('$n байт')),
+      ], onChanged: (v) => setState(() => mtu = v == 0 ? null : v)),
+      const Divider(),
+      const Text('QUIC · только Hysteria 2', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 16),
+      choice<int>(title: 'Keep-alive', value: keepAlive ?? 0, items: [
+        const DropdownMenuItem(value: 0, child: Text('Как в профиле')),
+        for (final n in [15, 30, 60]) DropdownMenuItem(value: n, child: Text('$n секунд')),
+      ], onChanged: (v) => setState(() => keepAlive = v == 0 ? null : v)),
+      choice<QuicPmtu>(title: 'Определение MTU пути', value: pmtu, items: const [
+        DropdownMenuItem(value: QuicPmtu.profile, child: Text('Как в профиле')),
+        DropdownMenuItem(value: QuicPmtu.enabled, child: Text('Включено')),
+        DropdownMenuItem(value: QuicPmtu.disabled, child: Text('Выключено')),
+      ], onChanged: (v) { if (v != null) setState(() => pmtu = v); }),
+      const Text('Изменяйте параметры по одному и сравнивайте стабильность. Ускорение не гарантируется. VLESS не меняется настройками QUIC.'),
+      const SizedBox(height: 16),
+      OutlinedButton(onPressed: () => setState(() {
+        dns = DnsPreference.profile; mtu = null; keepAlive = null; pmtu = QuicPmtu.profile;
+      }), child: const Text('Восстановить исходные параметры')),
+      FilledButton(onPressed: () => Navigator.pop(context, NetworkOptions(
+        dns: dns, mtu: mtu, quicKeepAlive: keepAlive, quicPmtu: pmtu)),
+        child: const Text('Проверить и сохранить')),
+    ]),
+  );
+}
