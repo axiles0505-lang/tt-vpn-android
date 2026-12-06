@@ -1,5 +1,6 @@
 """Generate isolated Flutter host scaffolding for development CI."""
 import argparse
+import base64
 import pathlib
 import re
 import shutil
@@ -75,26 +76,24 @@ if args.platform == "android":
     s = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@drawable/tt_launcher"', s)
     manifest.write_text(s, encoding="utf-8")
     res = target / "app/src/main/res"
-    drawable = res / "drawable"
+    bitmap = res / "drawable-nodpi"
     adaptive = res / "drawable-v26"
-    values = res / "values"
-    for folder in (drawable, adaptive, values):
+    for folder in (bitmap, adaptive):
         folder.mkdir(exist_ok=True)
-    vector = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
-        android:width="108dp" android:height="108dp"
-        android:viewportWidth="108" android:viewportHeight="108">
-        <path android:fillColor="#FFFFFF"
-            android:pathData="M35,35 H59 L55,44 H47 L36,73 H26 L37,44 H31 Z"/>
-        <path android:fillColor="#E53935" android:pathData="M59,35 H80 L76,44 H69 L58,73 H48 L59,44 H55 Z"/>
-    </vector>"""
-    (drawable / "tt_launcher_foreground.xml").write_text(vector, encoding="utf-8")
-    legacy = vector.replace('<path android:fillColor="#FFFFFF"',
-        '<path android:fillColor="#101114" android:pathData="M0,0 H108 V108 H0 Z"/> <path android:fillColor="#FFFFFF"')
-    (drawable / "tt_launcher.xml").write_text(legacy, encoding="utf-8")
+    source = (ROOT / "lib/brand_art.dart").read_text(encoding="utf-8")
+    match = re.search(r"const brandArtworkBase64 = '([A-Za-z0-9+/=]+)';", source)
+    if not match:
+        raise SystemExit("Approved TT artwork is missing")
+    artwork = base64.b64decode(match.group(1), validate=True)
+    if artwork[:4] != b"RIFF" or artwork[8:12] != b"WEBP":
+        raise SystemExit("Invalid TT artwork")
+    (bitmap / "tt_launcher_art.webp").write_bytes(artwork)
+    (bitmap / "tt_launcher.xml").write_text("""<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+        android:src="@drawable/tt_launcher_art" android:gravity="fill"/>""", encoding="utf-8")
     (adaptive / "tt_launcher.xml").write_text("""<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-        <background android:drawable="@color/tt_launcher_background"/>
-        <foreground android:drawable="@drawable/tt_launcher_foreground"/>
+        <background android:drawable="@android:color/black"/>
+        <foreground>
+            <inset android:drawable="@drawable/tt_launcher_art" android:inset="12dp"/>
+        </foreground>
     </adaptive-icon>""", encoding="utf-8")
-    (values / "tt_launcher_colors.xml").write_text(
-        '<resources><color name="tt_launcher_background">#101114</color></resources>', encoding="utf-8")
 print("Prepared " + args.platform + " host without replacing app sources")
