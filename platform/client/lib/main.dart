@@ -14,6 +14,8 @@ import 'brand_art.dart';
 import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
+import 'qr_import.dart';
+import 'qr_scanner_page.dart';
 import 'subscription_batch.dart';
 import 'saved_subscription.dart';
 import 'clipboard_profile.dart';
@@ -788,7 +790,32 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ));
     entered = '';
     if (input == null || !mounted || !_idle) return;
-    final uri = validateSubscriptionUrl(input);
+    await _importSubscriptionUrl(validateSubscriptionUrl(input));
+  }
+
+  Future<void> _scanQr() async {
+    if (!mounted || !_android || !_ready || !_idle) return;
+    final raw = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScannerPage()));
+    if (raw == null || !mounted || !_idle) return;
+    final QrImport parsed;
+    try {
+      parsed = parseQrImport(raw);
+    } catch (_) {
+      if (mounted) setState(() => _message = tt(
+        'QR-код не содержит поддерживаемую подписку или профиль.',
+        'QR code does not contain a supported subscription or profile.'));
+      return;
+    }
+    if (parsed.url != null) {
+      await _importSubscriptionUrl(parsed.url!);
+    } else {
+      await _acceptBatch(parsed.batch!);
+    }
+  }
+
+  Future<void> _importSubscriptionUrl(Uri uri) async {
+    if (!mounted || !_ready || !_idle) return;
     final confirmed = await showDialog<bool>(context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(tt('Загрузить профиль?', 'Download profile?')),
@@ -1021,6 +1048,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_pasteSubscription));
             }),
+          if (_android) ListTile(leading: const Icon(Icons.qr_code_scanner),
+            title: Text(tt('Сканировать QR-код', 'Scan QR code')),
+            subtitle: Text(tt('Подписка или сервер', 'Subscription or server')),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_scanQr));
+            }),
           ListTile(leading: const Icon(Icons.link),
             title: Text(tt('Импорт по HTTPS-ссылке', 'Import from HTTPS URL')),
             subtitle: Text(tt('Подписка или JSON-профиль', 'Subscription or JSON profile')),
@@ -1178,7 +1212,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.13.0 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
+        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.13.1 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -1284,7 +1318,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.13.0 DEV'),
+              appVersion: '0.13.1 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),

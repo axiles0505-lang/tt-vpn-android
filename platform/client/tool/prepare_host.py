@@ -75,6 +75,8 @@ if args.platform == "android":
     if count != 1:
         raise SystemExit("Unexpected Android launcher icon template")
     s = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@drawable/tt_launcher"', s)
+    if 'android.permission.CAMERA' not in s:
+        s = s.replace('<application', '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application', 1)
     manifest.write_text(s, encoding="utf-8")
     res = target / "app/src/main/res"
     bitmap = res / "drawable-nodpi"
