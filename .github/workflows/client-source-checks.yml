@@ -1,0 +1,32 @@
+name: TT Client source checks
+on:
+  push:
+    branches: [client-appearance]
+    paths:
+      - 'platform/client/**'
+      - '.github/workflows/client-source-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tt-client-source-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+      - run: python tool/test_android_widget.py
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
