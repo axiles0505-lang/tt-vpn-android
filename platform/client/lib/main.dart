@@ -1152,7 +1152,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.11.5 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
+        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.12.0 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -1257,7 +1257,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.11.5 DEV'),
+              appVersion: '0.12.0 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
