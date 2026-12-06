@@ -10,14 +10,15 @@ class NetworkOptions {
   final int? mtu;
   final int? quicKeepAlive;
   final QuicPmtu quicPmtu;
+  final bool allowLan;
   const NetworkOptions({this.dns = DnsPreference.profile, this.mtu,
-    this.quicKeepAlive, this.quicPmtu = QuicPmtu.profile});
+    this.quicKeepAlive, this.quicPmtu = QuicPmtu.profile, this.allowLan = false});
 
   bool get isDefault => dns == DnsPreference.profile && mtu == null &&
-      quicKeepAlive == null && quicPmtu == QuicPmtu.profile;
+      quicKeepAlive == null && quicPmtu == QuicPmtu.profile && !allowLan;
 
   Map<String, Object?> toJson() => {
-    'dns': dns.name, 'mtu': mtu, 'quicKeepAlive': quicKeepAlive, 'quicPmtu': quicPmtu.name,
+    'dns': dns.name, 'mtu': mtu, 'quicKeepAlive': quicKeepAlive, 'quicPmtu': quicPmtu.name, 'allowLan': allowLan,
   };
 
   factory NetworkOptions.fromJson(Object? value) {
@@ -33,8 +34,10 @@ class NetworkOptions {
     if (keepAlive != null && (keepAlive is! int || ![15, 30, 60].contains(keepAlive))) {
       throw const FormatException('Invalid QUIC interval');
     }
+    final lan = value['allowLan'];
+    if (lan != null && lan is! bool) throw const FormatException('Invalid LAN option');
     return NetworkOptions(dns: dns, mtu: mtu as int?,
-      quicKeepAlive: keepAlive as int?, quicPmtu: pmtu);
+      quicKeepAlive: keepAlive as int?, quicPmtu: pmtu, allowLan: lan == true);
   }
 }
 
@@ -75,5 +78,38 @@ String applyNetworkOptions(String profile, NetworkOptions options) {
       }
     }
   }
+  if (options.allowLan) _addLanRule(data);
   return jsonEncode(data);
+}
+
+/// Explicit opt-in: private address ranges, no public IPs, no DNS rule
+/// replacement. Earlier provider rules retain priority. Direct sockets are
+/// managed by the VPN engine, not by broad Android route exclusions.
+void _addLanRule(Map<String, dynamic> data) {
+  final outbounds = data['outbounds'];
+  final route = data['route'];
+  if (outbounds is! List || route is! Map ||
+      route['final'] is! String || (route['final'] as String).isEmpty ||
+      (route['rules'] != null && route['rules'] is! List)) {
+    throw const FormatException('LAN requires explicit outbound routing');
+  }
+  final tags = outbounds.whereType<Map>().map((o) => o['tag']).toSet();
+  final endpoints = data['endpoints'];
+  if (endpoints is List) tags.addAll(endpoints.whereType<Map>().map((o) => o['tag']));
+  var tag = 'tt-lan-direct';
+  var suffix = 0;
+  while (tags.contains(tag)) { tag = 'tt-lan-direct-${++suffix}'; }
+  outbounds.add({'type': 'direct', 'tag': tag});
+  final rules = (route['rules'] as List?) ?? [];
+  // Do not match conventional DNS/DoT ports or multicast/public addresses.
+  // This is private-range access, not discovery or a guarantee of physical LAN.
+  rules.add({
+    'type': 'logical', 'mode': 'and',
+    'rules': [
+      {'ip_cidr': ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']},
+      {'port': [53, 853], 'invert': true},
+    ],
+    'action': 'route', 'outbound': tag,
+  });
+  route['rules'] = rules;
 }
