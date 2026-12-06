@@ -362,7 +362,7 @@ class _HomeState extends State<Home> {
         title: const Text('Импорт JSON'),
         content: Text(parsed.converted
           ? 'Обнаружен Xray Hysteria 2. Создать тестовый профиль? '
-            'Будет новая маршрутизация через один сервер, без исходных исключений, DNS, отпечатка и индивидуальных настроек QUIC Xray. '
+            'Будет новая маршрутизация через один сервер, без исходных исключений, списка DNS-серверов и отпечатка Xray. Поддерживаемые параметры QUIC и DNS-стратегия IPv4 сохраняются. '
             'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
             'Импортируйте только разрешённый поставщиком профиль.'
           : 'Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
@@ -593,7 +593,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.0 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.1 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -663,17 +663,15 @@ class _HomeState extends State<Home> {
               onAdvanced: (value) => setState(() => _showAdvanced = value),
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
-              coreVersion: _core),
-            if (_android) ...[
-              const SizedBox(height: 16),
-              _panel(ListTile(contentPadding: EdgeInsets.zero,
+              coreVersion: _core,
+              appVersion: '0.11.1 DEV',
+              appRouting: _android ? ListTile(
                 leading: const Icon(Icons.apps),
                 title: const Text('Маршрутизация приложений'),
                 subtitle: Text(_routingLabel + (_idle ? '' : '\nОтключите VPN для изменения')),
                 trailing: const Icon(Icons.chevron_right),
                 enabled: _ready && !_busy && _idle,
-                onTap: _ready && !_busy && _idle ? _editRouting : null)),
-            ],
+                onTap: _ready && !_busy && _idle ? _editRouting : null) : null),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
