@@ -48,7 +48,7 @@ class MainActivity : FlutterActivity() {
     }
 }
 """, encoding="utf-8")
-    (activity.parent / "TTProfileStore.kt").write_text("package " + package + "\\n" + """
+    (activity.parent / "TTProfileStore.kt").write_text("package " + package + "\n" + """
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
