@@ -9,6 +9,8 @@ import 'profile.dart';
 import 'profile_library.dart';
 import 'account_panel.dart';
 import 'brand_art.dart';
+import 'connectivity_probe.dart';
+import 'settings_sections.dart';
 
 void main() => runApp(const TTApp());
 
@@ -46,6 +48,12 @@ class _HomeState extends State<Home> {
   bool _ready = false;
   bool _busy = false;
   int _tab = 0;
+  bool _compact = false;
+  bool _showAdvanced = false;
+  ProbeResult? _probe;
+  String _probeMessage = '';
+  bool _probing = false;
+  int _probeEpoch = 0;
   Timer? _timer;
   final Stopwatch _elapsed = Stopwatch();
   bool get _connected => _status.state == VpnConnectionState.connected;
@@ -55,7 +63,14 @@ class _HomeState extends State<Home> {
     if (value.state == VpnConnectionState.connected) {
       if (!_elapsed.isRunning) { _elapsed.reset(); _elapsed.start(); }
     } else { _elapsed.stop(); _elapsed.reset(); }
-    setState(() => _status = value);
+    setState(() {
+      if (_status.state != value.state) {
+        _probeEpoch++;
+        _probe = null;
+        _probeMessage = '';
+      }
+      _status = value;
+    });
   }
 
   String get _duration {
@@ -101,7 +116,7 @@ class _HomeState extends State<Home> {
 
   Future<void> _run(Future<void> Function() task) async {
     if (_busy || !mounted) return;
-    setState(() { _busy = true; _message = ''; });
+    setState(() { _busy = true; _message = ''; _probeEpoch++; _probe = null; _probeMessage = ''; });
     try {
       await task();
     } catch (_) {
@@ -133,6 +148,9 @@ class _HomeState extends State<Home> {
     }, onError: (Object _) {
       if (mounted) setState(() {
         _ready = false;
+        _probeEpoch++;
+        _probe = null;
+        _probeMessage = '';
         _elapsed.stop();
         _message = 'Состояние VPN неизвестно. Повторите проверку.';
       });
@@ -189,6 +207,40 @@ class _HomeState extends State<Home> {
         ]),
       )),
     );
+  }
+
+  Future<void> _resetProfiles() async {
+    if (_busy || !_idle) return;
+    final confirm = await showDialog<bool>(context: context,
+      builder: (context) => AlertDialog(title: const Text('Сбросить профили?'),
+        content: const Text('Все локальные конфигурации будут удалены из памяти. Подписка не изменится.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Удалить')),
+        ]));
+    if (confirm != true || !mounted || _busy || !_idle) return;
+    setState(() {
+      while (_profiles.selected != null) { _profiles.removeSelected(); }
+      _probeEpoch++;
+      _probe = null;
+      _probeMessage = '';
+    });
+  }
+
+  Future<void> _checkInternet() async {
+    if (_busy || _probing || !_ready || !(_connected || _idle)) return;
+    final epoch = _probeEpoch;
+    setState(() { _probing = true; _probe = null; _probeMessage = ''; });
+    try {
+      final result = await probeConnectivity();
+      if (mounted && epoch == _probeEpoch) setState(() => _probe = result);
+    } catch (_) {
+      if (mounted && epoch == _probeEpoch) setState(() {
+        _probeMessage = 'Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.';
+      });
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
   }
 
   Future<void> _connect() async {
@@ -264,9 +316,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [const Text('0.8 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
-          IconButton(onPressed: () => setState(() => _tab = 2),
-            tooltip: 'Настройки', icon: const Icon(Icons.settings_outlined))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.9 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -320,7 +370,7 @@ class _HomeState extends State<Home> {
               const Icon(Icons.chevron_right),
             ]))),
             const SizedBox(height: 12),
-            _panel(Column(children: [
+            if (!_compact) _panel(Column(children: [
               _plannedSwitch(Icons.shield_outlined, 'Защита при обрыве', 'Не реализована в этой версии'),
               const Divider(height: 20, color: Color(0xff30323b)),
               _plannedSwitch(Icons.alt_route_rounded, 'Умная маршрутизация', 'Настройка появится после интеграции'),
@@ -339,6 +389,16 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 14),
             _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
           _section([
+            SettingsSections(
+              compact: _compact,
+              onCompact: (value) => setState(() => _compact = value),
+              showAdvanced: _showAdvanced,
+              onAdvanced: (value) => setState(() => _showAdvanced = value),
+              canReset: !_busy && _idle && _profiles.selected != null,
+              onReset: () => unawaited(_resetProfiles()),
+              coreVersion: _core,
+              onSubscription: () => setState(() => _tab = 1)),
+            const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
@@ -356,6 +416,24 @@ class _HomeState extends State<Home> {
                 child: const Text('Проверить движок')),
               const Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
                 style: TextStyle(color: Colors.white60, fontSize: 12)),
+            ])),
+            const SizedBox(height: 12),
+            _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('ДИАГНОСТИКА СЕТИ', style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              const Text('По нажатию отправляется один HTTPS-запрос в ipify.org. Сервис увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.',
+                style: TextStyle(fontSize: 12, color: Colors.white70)),
+              OutlinedButton(onPressed: !_busy && !_probing && _ready && (_idle || _connected)
+                ? _checkInternet : null,
+                child: Text(_probing ? 'Проверяем…' : 'Проверить интернет и IP')),
+              if (_probe != null) ...[
+                const Text('HTTPS-запрос выполнен', style: TextStyle(color: Colors.white)),
+                SelectableText('Внешний IP: ${_probe!.address}'),
+                Text('Время HTTPS-ответа: ${_probe!.responseTime.inMilliseconds} мс'),
+              ],
+              if (_probeMessage.isNotEmpty) Text(_probeMessage),
+              const Text('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.',
+                style: TextStyle(fontSize: 12, color: Colors.white60)),
             ])),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           ]),
