@@ -61,10 +61,14 @@ class _HomeState extends State<Home> {
   bool _probing = false;
   int _probeEpoch = 0;
   int? _autoProbeEpoch;
-  bool _autoProbe = false;
+  bool _autoProbe = true;
   AppRoutingChoice? _routing;
   bool _routingInvalid = false;
   bool _storeLoaded = false;
+  List<InstalledApp>? _routingApps;
+  bool _loadingApps = false;
+  bool _appsError = false;
+  int _routingRevision = 0;
 
   Future<List<InstalledApp>> _installedApps() async {
     final raw = await _widgetChannel.invokeListMethod<Object?>('listApps');
@@ -88,32 +92,47 @@ class _HomeState extends State<Home> {
       ownPackage: 'com.ttvpn.platform');
   }
 
-  Future<void> _editRouting() async {
+  Future<void> _loadRoutingApps() async {
+    if (!_android || _loadingApps || !mounted) return;
+    setState(() { _loadingApps = true; _appsError = false; });
+    try {
+      final apps = await _installedApps();
+      if (mounted) setState(() => _routingApps = apps);
+    } catch (_) {
+      if (mounted) setState(() => _appsError = true);
+    } finally {
+      if (mounted) setState(() => _loadingApps = false);
+    }
+  }
+
+  Future<void> _saveRoutingChoice(AppRoutingChoice choice) async {
     if (!_android || !_ready || _busy || !_idle) return;
     await _run(() async {
-      final apps = await _installedApps();
-      if (!mounted || !_idle) return;
-      final choice = await Navigator.push<AppRoutingChoice>(context,
-        MaterialPageRoute(builder: (_) => AppRoutingPage(apps: apps, initial: _routing)));
-      if (choice == null || !mounted || !_idle) return;
-      // Disable the previously staged widget profile before switching policy.
       await _widgetChannel.invokeMethod<bool>('selectProfile', null);
       if (!mounted || !_idle) return;
       setState(() {
         _routing = choice;
         _routingInvalid = false;
+        _routingRevision++;
         _message = 'Маршрутизация сохранена. Подключитесь для применения.';
+        _tab = 0;
       });
       await _saveProfiles();
     });
   }
 
-  String get _routingLabel => switch (_routing?.mode) {
-    AppRoutingMode.all => 'Все приложения',
-    AppRoutingMode.selected => 'Только выбранные: ${_routing!.packages.length}',
-    AppRoutingMode.except => 'Кроме выбранных: ${_routing!.packages.length}',
-    null => 'По правилам профиля',
-  };
+  Widget _appsTab() {
+    if (!_android) return const Center(child: Text('Выбор приложений пока доступен только на Android.'));
+    if (_loadingApps && _routingApps == null) return const Center(child: CircularProgressIndicator());
+    if (_appsError || _routingApps == null) {
+      return Center(child: OutlinedButton(onPressed: _loadingApps ? null : _loadRoutingApps,
+        child: const Text('Загрузить список приложений')));
+    }
+    return AppRoutingPage(key: ValueKey(_routingRevision), apps: _routingApps!,
+      initial: _routing, editable: _ready && !_busy && _idle,
+      onSave: (choice) => unawaited(_saveRoutingChoice(choice)));
+  }
+
   bool _storeFailed = false;
   bool get _android => defaultTargetPlatform == TargetPlatform.android;
   bool get _verified => _ready && _connected && _probe != null;
@@ -128,7 +147,7 @@ class _HomeState extends State<Home> {
           throw const FormatException('Invalid profile storage');
         }
         _profiles.restore(data['library']);
-        _autoProbe = data['autoProbe'] as bool;
+        _autoProbe = data['autoProbePolicy'] == 2 ? data['autoProbe'] as bool : true;
         final routing = data['appRouting'];
         if (routing != null) {
           if (routing is! Map || routing['mode'] is! String ||
@@ -154,7 +173,7 @@ class _HomeState extends State<Home> {
     if (!_android || !_storeLoaded || (_storeFailed && !reset)) return;
     try {
       await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
-        'library': _profiles.snapshot(), 'autoProbe': _autoProbe,
+        'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
@@ -171,7 +190,7 @@ class _HomeState extends State<Home> {
     if (!mounted || !_autoProbe || !_ready || !_connected ||
         _busy || _probing || _autoProbeEpoch == _probeEpoch) return;
     _autoProbeEpoch = _probeEpoch;
-    unawaited(_checkInternet());
+    unawaited(_checkInternet(automatic: true));
   }
 
   Timer? _timer;
@@ -493,6 +512,7 @@ class _HomeState extends State<Home> {
       while (_profiles.selected != null) { _profiles.removeSelected(); }
       _routing = null;
       _routingInvalid = false;
+      _routingRevision++;
       _probeEpoch++;
       _probe = null;
       _probeMessage = '';
@@ -501,13 +521,15 @@ class _HomeState extends State<Home> {
     unawaited(_syncWidgetProfile());
   }
 
-  Future<void> _checkInternet() async {
+  Future<void> _checkInternet({bool automatic = false}) async {
     if (_busy || _probing || !_ready || !(_connected || _idle)) return;
     final epoch = _probeEpoch;
     setState(() { _probing = true; _probe = null; _probeMessage = ''; });
     try {
-      final result = await probeConnectivity();
-      if (mounted && epoch == _probeEpoch) setState(() => _probe = result);
+      final result = automatic
+        ? await probeWithRetry(isCurrent: () => mounted && epoch == _probeEpoch && _connected && _autoProbe)
+        : await probeConnectivity();
+      if (result != null && mounted && epoch == _probeEpoch) setState(() => _probe = result);
     } catch (_) {
       if (mounted && epoch == _probeEpoch) setState(() {
         _probeMessage = 'Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.';
@@ -593,7 +615,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.1 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.11.2 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -648,38 +670,11 @@ class _HomeState extends State<Home> {
               ])),
               const Icon(Icons.chevron_right),
             ]))),
-            if (_android) ...[
-              const SizedBox(height: 12),
-              InkWell(borderRadius: BorderRadius.circular(20),
-                onTap: _ready && !_busy ? () async {
-                  if (_idle) {
-                    await _editRouting();
-                  } else {
-                    await showDialog<void>(context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('Выбор приложений'),
-                        content: Text('Текущий режим: $_routingLabel.\n\nОтключите VPN перед изменением списка приложений.'),
-                        actions: [TextButton(onPressed: () => Navigator.pop(context),
-                          child: const Text('Понятно'))]));
-                  }
-                } : null,
-                child: _panel(Row(children: [
-                  Container(width: 46, height: 46, decoration: BoxDecoration(
-                    color: const Color(0xff272a32), borderRadius: BorderRadius.circular(13)),
-                    child: const Icon(Icons.apps, color: Colors.white70)),
-                  const SizedBox(width: 12),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('ПРИЛОЖЕНИЯ', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
-                    const Text('Выбрать приложения', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                    Text(_routingLabel, style: const TextStyle(fontSize: 12, color: Colors.white60)),
-                  ])),
-                  const Icon(Icons.chevron_right),
-                ]))),
-            ],
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
               child: const Text('Проверить движок')),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           ]),
+          _appsTab(),
           _section([const AccountPanel(),
             const SizedBox(height: 14),
             _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
@@ -692,7 +687,7 @@ class _HomeState extends State<Home> {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.11.1 DEV'),
+              appVersion: '0.11.2 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -717,10 +712,10 @@ class _HomeState extends State<Home> {
               const SizedBox(height: 8),
               SwitchListTile(contentPadding: EdgeInsets.zero,
                 title: const Text('Автопроверка при подключении'),
-                subtitle: const Text('Один HTTPS-запрос в ipify.org после запуска туннеля.'),
+                subtitle: const Text('До трёх HTTPS-проверок ipify.org при запуске. Можно отключить.'),
                 value: _autoProbe,
                 onChanged: (value) {
-                  setState(() => _autoProbe = value);
+                  setState(() { _autoProbe = value; if (value) _autoProbeEpoch = null; });
                   unawaited(_saveProfiles());
                   _maybeAutoProbe();
                 }),
@@ -743,9 +738,13 @@ class _HomeState extends State<Home> {
         ]),
       ))),
       bottomNavigationBar: NavigationBar(selectedIndex: _tab,
-        onDestinationSelected: (index) => setState(() => _tab = index),
+        onDestinationSelected: (index) {
+          setState(() => _tab = index);
+          if (index == 1) unawaited(_loadRoutingApps());
+        },
         destinations: const [
           NavigationDestination(icon: Icon(Icons.power_settings_new), label: 'VPN'),
+          NavigationDestination(icon: Icon(Icons.apps), label: 'Приложения'),
           NavigationDestination(icon: Icon(Icons.account_circle_outlined), label: 'Подписка'),
           NavigationDestination(icon: Icon(Icons.tune), label: 'Настройки'),
         ]),
