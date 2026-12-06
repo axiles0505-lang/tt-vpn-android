@@ -18,7 +18,22 @@ import java.io.StringReader
  * No server profile or private key is stored in this app source. A real
  * connection requires a profile issued securely by the TT VPN backend.
  */
-class WireGuardController(context: Context) {
+data class TunnelMetrics(
+    val receivedBytes: Long,
+    val sentBytes: Long,
+    val lastHandshakeMillis: Long
+)
+
+// Network engines share lifecycle and diagnostics; transport-specific data remains private.
+interface VpnEngine {
+    fun prepareVpnPermission(): Intent?
+    fun connect(configuration: String): Tunnel.State
+    fun disconnect(): Tunnel.State
+    fun state(): Tunnel.State
+    fun metrics(): TunnelMetrics
+}
+
+class WireGuardController(context: Context) : VpnEngine {
     private val appContext = context.applicationContext
     private val backend = GoBackend(appContext)
 
@@ -34,11 +49,11 @@ class WireGuardController(context: Context) {
     }
 
     /** Returns an Intent when Android consent is needed, or null if authorized. */
-    fun prepareVpnPermission(): Intent? = VpnService.prepare(appContext)
+    override fun prepareVpnPermission(): Intent? = VpnService.prepare(appContext)
 
     /** Starts the tunnel from a server-issued WireGuard configuration. */
     @Throws(Exception::class)
-    fun connect(configuration: String): Tunnel.State {
+    override fun connect(configuration: String): Tunnel.State {
         require(configuration.isNotBlank()) { "VPN configuration is empty" }
         val parsed = Config.parse(BufferedReader(StringReader(configuration)))
         require(parsed.peers.isNotEmpty()) { "VPN configuration has no peers" }
@@ -48,10 +63,18 @@ class WireGuardController(context: Context) {
     }
 
     @Throws(Exception::class)
-    fun disconnect(): Tunnel.State =
+    override fun disconnect(): Tunnel.State =
         backend.setState(tunnel, Tunnel.State.DOWN, null).also {
             currentState = it
         }
 
-    fun state(): Tunnel.State = currentState
+    override fun state(): Tunnel.State = currentState
+
+    override fun metrics(): TunnelMetrics {
+        val stats = backend.getStatistics(tunnel)
+        val handshake = stats.peers().maxOfOrNull { key ->
+            stats.peer(key)?.latestHandshakeEpochMillis() ?: 0L
+        } ?: 0L
+        return TunnelMetrics(stats.totalRx(), stats.totalTx(), handshake)
+    }
 }
