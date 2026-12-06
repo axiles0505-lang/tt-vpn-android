@@ -77,6 +77,26 @@ object TTWidgetRuntime {
         }
     }
 
+    // Never infer lockdown from a connected tunnel or a saved UI preference.
+    // These OS methods describe the live service on Android 10 and newer.
+    fun protectionStatus(completed: (Map<String, Boolean?>) -> Unit) {
+        NativeRuntime.worker.execute {
+            val service = NativeRuntime.service
+            val state = NativeRuntime.snapshot()["state"]
+            val known = android.os.Build.VERSION.SDK_INT >= 29 &&
+                service != null && state == "connected"
+            val result: Map<String, Boolean?> = if (known) {
+                try {
+                    mapOf("alwaysOn" to service!!.isAlwaysOn,
+                        "lockdown" to service!!.isLockdownEnabled)
+                } catch (_: Exception) {
+                    mapOf("alwaysOn" to null, "lockdown" to null)
+                }
+            } else mapOf("alwaysOn" to null, "lockdown" to null)
+            NativeRuntime.main.post { completed(result) }
+        }
+    }
+
     // Native status events are delivered on main; callbacks must not retain an Activity.
     fun observe(callback: (String) -> Unit) {
         NativeRuntime.worker.execute {
