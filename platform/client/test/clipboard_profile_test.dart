@@ -17,6 +17,10 @@ Map<String, dynamic> example() => {
   ]
 };
 void main() {
+  test('preserves imported server label', () {
+    final data = example()..['remarks'] = '🇳🇱 Нидерланды #2';
+    expect(parseClipboardProfile(jsonEncode(data)).label, data['remarks']);
+  });
   test('accepts known Happ Hysteria 2 tuning and single-item JSON array', () {
     final x = example();
     final stream = x['outbounds'][0]['streamSettings'];
