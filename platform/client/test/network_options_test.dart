@@ -61,4 +61,36 @@ void main() {
     expect(() => applyNetworkOptions('{}', const NetworkOptions(allowLan: true)), throwsFormatException);
   });
 
+  test('VLESS TCP keepalive and XUDP preserve Hysteria and authentication', () {
+    final data = jsonDecode(applyNetworkOptions(original,
+      const NetworkOptions(tcpKeepAlive: 60, udpEncoding: UdpEncoding.xudp)));
+    expect(data['outbounds'][0], jsonDecode(original)['outbounds'][0]);
+    expect(data['outbounds'][1]['tcp_keep_alive'], '60s');
+    expect(data['outbounds'][1]['disable_tcp_keep_alive'], false);
+    expect(data['outbounds'][1]['packet_encoding'], 'xudp');
+  });
+  test('Mux is explicit and cannot be combined with a packet encoding override', () {
+    final data = jsonDecode(applyNetworkOptions(original,
+      const NetworkOptions(mux: MuxPreference.smux)));
+    expect(data['outbounds'][1]['multiplex'], {'enabled': true, 'protocol': 'smux'});
+    expect(() => applyNetworkOptions(original, const NetworkOptions(
+      mux: MuxPreference.smux, udpEncoding: UdpEncoding.xudp)), throwsFormatException);
+  });
+  test('Vision flow cannot be rewritten or combined with incompatible options', () {
+    final data = jsonDecode(original);
+    data['outbounds'][1]['flow'] = 'xtls-rprx-vision';
+    final profile = jsonEncode(data);
+    expect(() => applyNetworkOptions(profile, const NetworkOptions(mux: MuxPreference.yamux)), throwsFormatException);
+    expect(() => applyNetworkOptions(profile, const NetworkOptions(udpEncoding: UdpEncoding.plain)), throwsFormatException);
+    final edited = jsonDecode(applyNetworkOptions(profile, const NetworkOptions(
+      mux: MuxPreference.disabled, udpEncoding: UdpEncoding.xudp)));
+    expect(edited['outbounds'][1]['flow'], 'xtls-rprx-vision');
+  });
+  test('old preferences retain original transport parameters', () {
+    final old = const NetworkOptions().toJson()
+      ..remove('mux')..remove('udpEncoding')..remove('tcpKeepAlive');
+    expect(NetworkOptions.fromJson(old).isDefault, true);
+    expect(() => applyNetworkOptions(original, const NetworkOptions(tcpKeepAlive: 1)), throwsFormatException);
+  });
+
 }
