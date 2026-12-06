@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'profile.dart';
 
 class LocalProfile {
@@ -7,9 +8,18 @@ class LocalProfile {
 }
 
 class ProfileLibrary {
+  static const maxProfiles = 200;
+  // Budget the escaped JSON representation, not just the raw config.
+  // Reserve room in the native 32 MiB store for metadata and preferences.
+  static const maxLibraryBytes = 25 * 1024 * 1024;
+  static const maxSnapshotBytes = 32 * 1024 * 1024;
+
   final List<LocalProfile> _items = [];
-  LocalProfile? _selected;
+  final Map<String, LocalProfile> _byConfig = {};
   final Set<LocalProfile> _favorites = {};
+  LocalProfile? _selected;
+  int _bytes = 64; // Envelope and selection index.
+
   bool isFavorite(LocalProfile item) => _favorites.contains(item);
   void toggleFavorite(LocalProfile item) {
     if (!_items.contains(item)) throw ArgumentError('Unknown profile');
@@ -17,36 +27,60 @@ class ProfileLibrary {
   }
   List<LocalProfile> get items => List.unmodifiable(_items);
   LocalProfile? get selected => _selected;
+  int get estimatedStorageBytes => _bytes;
+
+  // Reserve the favorite field even when false, so toggling cannot exceed budget.
+  static int _entryBytes(LocalProfile item) => utf8.encode(jsonEncode({
+    'label': item.label, 'config': item.config, 'favorite': true,
+  })).length + 1;
 
   LocalProfile add(String name, String config) {
     final value = validateLocalProfile(config);
-    for (final item in _items) {
-      if (item.config == value) {
-        _selected = item;
-        return item;
-      }
+    if (utf8.encode(value).length > 1024 * 1024) {
+      throw const FormatException('Canonical profile is too large');
     }
-    if (_items.length >= 20) throw StateError('Maximum 20 profiles');
+    final existing = _byConfig[value];
+    if (existing != null) {
+      _selected = existing;
+      return existing;
+    }
+    if (_items.length >= maxProfiles) throw StateError('Maximum profile count');
     final label = name.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '').trim();
     final item = LocalProfile(label.isEmpty ? 'VPN profile' :
       String.fromCharCodes(label.runes.take(60)), value);
+    final cost = _entryBytes(item);
+    if (_bytes + cost > maxLibraryBytes) throw StateError('Profile storage budget exceeded');
     _items.add(item);
+    _byConfig[value] = item;
+    _bytes += cost;
     _selected = item;
     return item;
   }
 
-  /// Commit a batch atomically, retaining the current selection and skipping
-  /// duplicates. A capacity failure must not partially replace the library.
+  /// Immutable profiles are shared across staging copies. No repeated JSON
+  /// parsing of existing profiles, and session-only measurements keep identity.
+  ProfileLibrary fork() => ProfileLibrary()..replaceFrom(this);
+
+  void replaceFrom(ProfileLibrary staged) {
+    if (identical(this, staged)) return;
+    _items..clear()..addAll(staged._items);
+    _byConfig..clear()..addAll(staged._byConfig);
+    _favorites..clear()..addAll(staged._favorites);
+    _selected = staged._selected;
+    _bytes = staged._bytes;
+  }
+
+  /// Commit a batch atomically, retaining selection, favorites and identity.
   int addBatch(Iterable<LocalProfile> profiles) {
-    final staged = ProfileLibrary()..restore(snapshot());
+    final staged = fork();
     final oldSelected = staged.selected;
-    final before = staged.items.length;
+    final before = staged._items.length;
     for (final profile in profiles) {
       staged.add(profile.label, profile.config);
     }
     if (oldSelected != null) staged.select(oldSelected);
-    else if (staged.items.isNotEmpty) staged.select(staged.items.first);
-    restore(staged.snapshot());
+    else if (staged._items.isNotEmpty) staged.select(staged._items.first);
+    replaceFrom(staged);
     return _items.length - before;
   }
 
@@ -63,7 +97,7 @@ class ProfileLibrary {
       throw const FormatException('Invalid profile storage');
     }
     final entries = data['items'] as List;
-    if (entries.length > 20) throw const FormatException('Too many stored profiles');
+    if (entries.length > maxProfiles) throw const FormatException('Too many stored profiles');
     final restored = ProfileLibrary();
     for (final entry in entries) {
       if (entry is! Map || entry['label'] is! String || entry['config'] is! String) {
@@ -75,7 +109,7 @@ class ProfileLibrary {
       final item = restored.add(entry['label'] as String, entry['config'] as String);
       if (entry['favorite'] == true) restored._favorites.add(item);
     }
-    if (restored.items.length != entries.length) {
+    if (restored._items.length != entries.length) {
       throw const FormatException('Duplicate stored profiles');
     }
     final selected = data['selected'];
@@ -83,9 +117,8 @@ class ProfileLibrary {
         selected is! int || selected < 0 || selected >= entries.length) {
       throw const FormatException('Invalid selected profile');
     }
-    _items..clear()..addAll(restored.items);
-    _favorites..clear()..addAll(restored._favorites);
-    _selected = selected is int ? _items[selected] : null;
+    restored._selected = selected is int ? restored._items[selected] : null;
+    replaceFrom(restored);
   }
 
   void select(LocalProfile item) {
@@ -94,8 +127,12 @@ class ProfileLibrary {
   }
 
   void removeSelected() {
-    _favorites.remove(_selected);
-    _items.remove(_selected);
+    final item = _selected;
+    if (item == null) return;
+    _favorites.remove(item);
+    _items.remove(item);
+    _byConfig.remove(item.config);
+    _bytes -= _entryBytes(item);
     _selected = _items.isEmpty ? null : _items.first;
   }
 }
