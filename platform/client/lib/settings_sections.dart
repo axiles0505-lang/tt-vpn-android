@@ -16,7 +16,7 @@ class SettingsSections extends StatelessWidget {
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
-    required this.coreVersion, this.appVersion = '0.11.2 DEV', this.appRouting});
+    required this.coreVersion, this.appVersion = '0.11.3 DEV', this.appRouting});
 
   Widget _group(String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
