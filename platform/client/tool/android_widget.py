@@ -15,6 +15,7 @@ def install_widget(target):
         raise SystemExit("Unexpected Flutter activity template")
     package = match.group(1)
     activity.write_text("package " + package + "\n" + """
+import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -32,6 +33,21 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "selectProfile" -> TTWidgetRuntime.select(call.arguments as? String) {
                         result.success(it)
+                    }
+                    "listApps" -> {
+                        try {
+                            val pm = packageManager
+                            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                            val apps = pm.queryIntentActivities(launcher, 0)
+                                .distinctBy { it.activityInfo.packageName }
+                                .filter { it.activityInfo.packageName != packageName }
+                                .map { mapOf("package" to it.activityInfo.packageName,
+                                    "label" to it.loadLabel(pm).toString()) }
+                                .sortedBy { it["label"]?.lowercase() }
+                            result.success(apps)
+                        } catch (_: Exception) {
+                            result.error("app_list", "App list unavailable", null)
+                        }
                     }
                     "loadProfiles" -> TTProfileStore.load(applicationContext, result)
                     "saveProfiles" -> TTProfileStore.save(applicationContext, call.arguments as? String, result)
@@ -262,6 +278,16 @@ class TTCompactWidget : AppWidgetProvider() {
     xml = manifest.read_text(encoding="utf-8")
     if xml.count("</application>") != 1:
         raise SystemExit("Unexpected Android manifest")
+    # Query launchable apps only; do not request QUERY_ALL_PACKAGES.
+    if "<queries>" in xml:
+        xml = xml.replace("<queries>", """<queries>
+        <intent><action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent>""", 1)
+    else:
+        xml = xml.replace("</manifest>", """<queries>
+        <intent><action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent>
+    </queries></manifest>""", 1)
     xml = xml.replace("</application>", f"""
         <receiver android:name="{package}.TTWidget" android:exported="false"
             android:label="TT VPN — управление">
