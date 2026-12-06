@@ -316,9 +316,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [const Text('0.9 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
-          IconButton(onPressed: () => setState(() => _tab = 2),
-            tooltip: 'Настройки', icon: const Icon(Icons.settings_outlined))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.9 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
