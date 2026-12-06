@@ -4,6 +4,23 @@ import 'package:tt_vpn/profile_library.dart';
 String fixture(String tag) => '{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"vless","tag":"$tag"}]}';
 
 void main() {
+  test('snapshot restores names and selected profile', () {
+    final library = ProfileLibrary();
+    final a = library.add('🇳🇱 Netherlands', fixture('a'));
+    library.add('B', fixture('b'));
+    library.select(a);
+    final restored = ProfileLibrary()..restore(library.snapshot());
+    expect(restored.selected!.label, a.label);
+    expect(restored.selected!.config, a.config);
+    expect(restored.items.length, 2);
+  });
+  test('invalid snapshot does not replace existing profiles', () {
+    final library = ProfileLibrary();
+    final a = library.add('A', fixture('a'));
+    final invalid = library.snapshot()..['selected'] = 99;
+    expect(() => library.restore(invalid), throwsFormatException);
+    expect(library.selected, a);
+  });
   test('select multiple local profiles and remove selected', () {
     final library = ProfileLibrary();
     final a = library.add('A', fixture('a'));
