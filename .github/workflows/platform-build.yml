@@ -63,6 +63,9 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      - name: Integrate Android widget runtime
+        if: matrix.platform == 'android'
+        run: python tool/patch_widget_runtime.py
       - name: Android native core
         if: matrix.platform == 'android'
         run: dart run sing_box_flutter build --target android --android-abis arm64-v8a
