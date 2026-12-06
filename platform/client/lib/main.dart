@@ -841,7 +841,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       setState(() {
         if (added > 0) {
           _profiles.replaceFrom(staged);
-          _smartHistory.clear();
         }
         _savedSubscription = attempted.succeeded(DateTime.now().toUtc());
         _message = tt('Обновлено: новых $added, пропущено $skipped. Старые серверы сохранены.',
