@@ -387,7 +387,9 @@ class _HomeState extends State<Home> {
         'Expected an object': 'Нужен один JSON-профиль сервера, а не список.',
         'Missing outbounds': 'В JSON отсутствует список исходящих подключений.',
         'Expected one remote server': 'Нужен профиль с одним VPN-сервером.',
-        'Only Hysteria 2 conversion is supported': 'Этот протокол пока не поддерживается. Выберите Нидерланды #2 (Hysteria 2).',
+        'Unsupported Xray protocol': 'Поддерживаются Hysteria 2 и VLESS TCP / REALITY.',
+        'Unsupported VLESS settings': 'Дополнительные параметры VLESS не поддерживаются.',
+        'Unsupported REALITY settings': 'Неподдерживаемые параметры REALITY.',
         'Unsupported Hysteria or TLS configuration': 'Неподдерживаемые параметры Hysteria 2 или TLS.',
         'Additional TLS settings not supported': 'Дополнительные параметры TLS не поддерживаются.',
         'Unsupported QUIC options': 'Дополнительные параметры QUIC не поддерживаются.',
@@ -399,7 +401,7 @@ class _HomeState extends State<Home> {
         'Profile is too large': 'Размер JSON превышает 1 МБ.',
       };
       if (mounted) setState(() => _message = messages[error.message] ??
-        'Неподдерживаемая структура JSON. Выберите один профиль Hysteria 2.');
+        'Неподдерживаемая структура JSON. Выберите один профиль Hysteria 2 или VLESS TCP / REALITY.');
       return;
     } catch (_) {
       if (mounted) setState(() => _message = 'Не удалось прочитать профиль.');
@@ -409,8 +411,8 @@ class _HomeState extends State<Home> {
       builder: (context) => AlertDialog(
         title: const Text('Импорт JSON'),
         content: Text(parsed.converted
-          ? 'Обнаружен Xray Hysteria 2. Создать тестовый профиль? '
-            'Будет новая маршрутизация через один сервер, без исходных исключений, списка DNS-серверов и отпечатка Xray. Поддерживаемые параметры QUIC и DNS-стратегия IPv4 сохраняются. '
+          ? 'Обнаружен совместимый профиль Xray. Создать тестовый профиль? '
+            'Будет новая маршрутизация через один сервер, без исходных исключений и списка DNS-серверов. Поддерживаемые параметры подключения сохраняются; реализация TLS и транспорта отличается от Xray. '
             'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
             'Импортируйте только разрешённый поставщиком профиль.'
           : 'Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
@@ -510,7 +512,7 @@ class _HomeState extends State<Home> {
             }),
           ListTile(leading: const Icon(Icons.content_paste),
             title: const Text('Вставить JSON из буфера'),
-            subtitle: const Text('sing-box / Xray Hysteria 2'),
+            subtitle: const Text('sing-box / Xray Hysteria 2 / VLESS'),
             onTap: () {
               Navigator.pop(sheetContext);
               if (mounted && _idle) unawaited(_run(_pasteJson));
