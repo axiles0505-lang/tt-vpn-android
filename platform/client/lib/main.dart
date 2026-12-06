@@ -58,6 +58,54 @@ class _HomeState extends State<Home> {
   String _probeMessage = '';
   bool _probing = false;
   int _probeEpoch = 0;
+  int? _autoProbeEpoch;
+  bool _autoProbe = false;
+  bool _storeLoaded = false;
+  bool _storeFailed = false;
+  bool get _android => defaultTargetPlatform == TargetPlatform.android;
+  bool get _verified => _ready && _connected && _probe != null;
+
+  Future<void> _restoreProfiles() async {
+    if (!_android || _storeLoaded) return;
+    try {
+      final raw = await _widgetChannel.invokeMethod<String>('loadProfiles');
+      if (raw != null) {
+        final data = jsonDecode(raw);
+        if (data is! Map || data['autoProbe'] is! bool) {
+          throw const FormatException('Invalid profile storage');
+        }
+        _profiles.restore(data['library']);
+        _autoProbe = data['autoProbe'] as bool;
+      }
+    } catch (_) {
+      _storeFailed = true;
+      _message = 'Не удалось прочитать защищённое хранилище. Сбросьте его в настройках при необходимости.';
+    } finally {
+      _storeLoaded = true;
+    }
+  }
+
+  Future<void> _saveProfiles({bool reset = false}) async {
+    if (!_android || !_storeLoaded || (_storeFailed && !reset)) return;
+    try {
+      await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
+        'library': _profiles.snapshot(), 'autoProbe': _autoProbe,
+      }));
+      if (mounted && reset) setState(() => _storeFailed = false);
+    } catch (_) {
+      if (mounted) setState(() {
+        _message = 'Не удалось сохранить профили в защищённом хранилище.';
+      });
+    }
+  }
+
+  void _maybeAutoProbe() {
+    if (!mounted || !_autoProbe || !_ready || !_connected ||
+        _busy || _probing || _autoProbeEpoch == _probeEpoch) return;
+    _autoProbeEpoch = _probeEpoch;
+    unawaited(_checkInternet());
+  }
+
   Timer? _timer;
   final Stopwatch _elapsed = Stopwatch();
   bool get _connected => _status.state == VpnConnectionState.connected;
@@ -84,6 +132,7 @@ class _HomeState extends State<Home> {
       }
       _status = value;
     });
+    _maybeAutoProbe();
   }
 
   String get _duration {
@@ -129,7 +178,7 @@ class _HomeState extends State<Home> {
 
   Future<void> _run(Future<void> Function() task) async {
     if (_busy || !mounted) return;
-    setState(() { _busy = true; _message = ''; _probeEpoch++; _probe = null; _probeMessage = ''; });
+    setState(() { _busy = true; _message = ''; });
     try {
       await task();
     } catch (_) {
@@ -140,6 +189,7 @@ class _HomeState extends State<Home> {
       if (mounted) {
         setState(() => _busy = false);
         unawaited(_syncWidgetProfile());
+        _maybeAutoProbe();
       }
     }
   }
@@ -172,6 +222,7 @@ class _HomeState extends State<Home> {
       });
       unawaited(_syncWidgetProfile());
     });
+    await _restoreProfiles();
     final core = await _vpn.getVersion();
     final status = await _vpn.getStatus();
     _applyStatus(status);
@@ -196,6 +247,7 @@ class _HomeState extends State<Home> {
       _profiles.add(file.name, value);
       _message = 'Профиль проверен движком. Доступность сервера ещё не проверена.';
     });
+    await _saveProfiles();
   }
 
   Future<void> _pasteJson() async {
@@ -252,9 +304,10 @@ class _HomeState extends State<Home> {
     if (confirmed != true || !mounted || !_idle) return;
     await _vpn.checkConfig(parsed.config);
     if (mounted && _idle) setState(() {
-      _profiles.add(parsed.converted ? 'Hysteria 2 · импорт Xray' : 'Импорт JSON', parsed.config);
+      _profiles.add(parsed.label, parsed.config);
       _message = 'Профиль добавлен. Проверьте подключение вручную.';
     });
+    await _saveProfiles();
   }
 
   Future<void> _importSubscription() async {
@@ -304,6 +357,7 @@ class _HomeState extends State<Home> {
       _profiles.add(uri.host, value);
       _message = 'Профиль загружен и проверен движком. Подключение выполняется вручную.';
     });
+    await _saveProfiles();
   }
 
   Future<void> _chooseProfile() async {
@@ -316,7 +370,7 @@ class _HomeState extends State<Home> {
         child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
           const Text('VPN-профили', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          const Text('Локальные профили хранятся только в памяти приложения.'),
+          Text(_android ? 'Профили сохраняются в защищённом хранилище Android.' : 'Профили хранятся только в памяти приложения.'),
           const SizedBox(height: 8),
           for (final item in items)
             ListTile(
@@ -326,6 +380,7 @@ class _HomeState extends State<Home> {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
                   setState(() => _profiles.select(item));
+                  unawaited(_saveProfiles());
                   unawaited(_syncWidgetProfile());
                 }
               }),
@@ -358,7 +413,7 @@ class _HomeState extends State<Home> {
     if (_busy || !_idle) return;
     final confirm = await showDialog<bool>(context: context,
       builder: (context) => AlertDialog(title: const Text('Сбросить профили?'),
-        content: const Text('Все локальные конфигурации будут удалены из памяти. Подписка не изменится.'),
+        content: const Text('Все локальные конфигурации будут удалены из приложения и его хранилища. Подписка не изменится.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')),
           TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Удалить')),
@@ -370,6 +425,7 @@ class _HomeState extends State<Home> {
       _probe = null;
       _probeMessage = '';
     });
+    await _saveProfiles(reset: true);
     unawaited(_syncWidgetProfile());
   }
 
@@ -385,7 +441,10 @@ class _HomeState extends State<Home> {
         _probeMessage = 'Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.';
       });
     } finally {
-      if (mounted) setState(() => _probing = false);
+      if (mounted) {
+        setState(() => _probing = false);
+        _maybeAutoProbe();
+      }
     }
   }
 
@@ -434,9 +493,9 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext context) {
     const red = Color(0xffe53935);
     // Green is reserved for verified traffic, not a native tunnel state.
-    final color = !_ready || _active ? Colors.orangeAccent : red;
+    final color = _verified ? const Color(0xff35c780) : !_ready || _active ? Colors.orangeAccent : red;
     final title = !_ready ? 'Статус неизвестен' :
-      _connected ? 'Туннель запущен' :
+      _verified ? 'Интернет доступен' : _connected ? 'Туннель запущен' :
       _status.state == VpnConnectionState.connecting ? 'Подключение' :
       _status.state == VpnConnectionState.error ? 'Ошибка подключения' :
       _idle ? 'VPN отключён' : 'Изменение состояния';
@@ -460,7 +519,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.2 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.3 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -491,8 +550,14 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
-            if (_connected) const Text('Трафик не проверен',
-              textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12)),
+            if (_connected) Text(_verified
+              ? 'HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}'
+              : _probing ? 'Проверяем интернет…'
+              : _probeMessage.isNotEmpty ? 'Проверка интернета не пройдена' : 'Трафик не проверен',
+              textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+            if (_connected && !_verified && !_probing)
+              Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
+                child: const Text('Проверить интернет'))),
             const SizedBox(height: 20),
             InkWell(borderRadius: BorderRadius.circular(20),
               onTap: _ready && !_busy && _idle ? _chooseProfile : null,
@@ -522,18 +587,19 @@ class _HomeState extends State<Home> {
               onCompact: (value) => setState(() => _compact = value),
               showAdvanced: _showAdvanced,
               onAdvanced: (value) => setState(() => _showAdvanced = value),
-              canReset: !_busy && _idle && _profiles.selected != null,
+              canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
-              Text('Профилей в памяти: ${_profiles.items.length}'),
+              Text('Профилей: ${_profiles.items.length}'),
               const Text('Добавление и выбор профилей — в разделе VPN.'),
               if (_profile != null) TextButton(
                 onPressed: !_busy && _idle ? () {
                   setState(_profiles.removeSelected);
+                  unawaited(_saveProfiles());
                   unawaited(_syncWidgetProfile());
                 } : null,
                 child: const Text('Удалить выбранный профиль')),
@@ -546,7 +612,16 @@ class _HomeState extends State<Home> {
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ДИАГНОСТИКА СЕТИ', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              const Text('По нажатию отправляется один HTTPS-запрос в ipify.org. Сервис увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.',
+              SwitchListTile(contentPadding: EdgeInsets.zero,
+                title: const Text('Автопроверка при подключении'),
+                subtitle: const Text('Один HTTPS-запрос в ipify.org после запуска туннеля.'),
+                value: _autoProbe,
+                onChanged: (value) {
+                  setState(() => _autoProbe = value);
+                  unawaited(_saveProfiles());
+                  _maybeAutoProbe();
+                }),
+              const Text('При проверке сервис ipify.org увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.',
                 style: TextStyle(fontSize: 12, color: Colors.white70)),
               OutlinedButton(onPressed: !_busy && !_probing && _ready && (_idle || _connected)
                 ? _checkInternet : null,
