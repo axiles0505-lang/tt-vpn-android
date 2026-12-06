@@ -78,7 +78,7 @@ class SettingsSections extends StatelessWidget {
       ]),
       _group(context, 'ДОПОЛНИТЕЛЬНО', [
         if (showAdvanced) ...[
-          _info(context, 'LAN', 'Управление локальными подключениями не подключено'),
+          if (networkOptions == null) _info(context, 'LAN', 'Определяется профилем'),
           _info(context, 'Автозапуск', 'Не реализован'),
           _info(context, 'Статистика', 'На Android счётчики ядра доступны на главном экране и в диагностике'),
         ],
