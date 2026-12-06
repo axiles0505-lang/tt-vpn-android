@@ -1,0 +1,104 @@
+import 'package:flutter/material.dart';
+import 'app_routing.dart';
+
+class InstalledApp {
+  final String packageId;
+  final String label;
+  const InstalledApp(this.packageId, this.label);
+}
+
+class AppRoutingChoice {
+  final AppRoutingMode mode;
+  final Set<String> packages;
+  AppRoutingChoice(this.mode, Set<String> packages)
+      : packages = Set.unmodifiable(packages);
+}
+
+class AppRoutingPage extends StatefulWidget {
+  final List<InstalledApp> apps;
+  final AppRoutingChoice? initial;
+  const AppRoutingPage({super.key, required this.apps, this.initial});
+
+  @override
+  State<AppRoutingPage> createState() => _AppRoutingPageState();
+}
+
+class _AppRoutingPageState extends State<AppRoutingPage> {
+  late AppRoutingMode mode = widget.initial?.mode ?? AppRoutingMode.selected;
+  late Set<String> selected = widget.initial?.packages.toSet() ??
+      widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages);
+  String search = '';
+
+  bool get canSave => mode != AppRoutingMode.selected ||
+      widget.apps.any((app) => selected.contains(app.packageId));
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = widget.apps.where((app) =>
+      app.label.toLowerCase().contains(search) ||
+      app.packageId.toLowerCase().contains(search)).toList();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Маршрутизация приложений')),
+      body: SafeArea(child: Column(children: [
+        Padding(padding: const EdgeInsets.all(16), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          DropdownButtonFormField<AppRoutingMode>(
+            initialValue: mode,
+            decoration: const InputDecoration(labelText: 'Режим VPN'),
+            items: const [
+              DropdownMenuItem(value: AppRoutingMode.all, child: Text('Все приложения')),
+              DropdownMenuItem(value: AppRoutingMode.selected, child: Text('Только выбранные')),
+              DropdownMenuItem(value: AppRoutingMode.except, child: Text('Кроме выбранных')),
+            ],
+            onChanged: (value) {
+              if (value == null || value == mode) return;
+              setState(() {
+                mode = value;
+                selected = value == AppRoutingMode.selected
+                  ? widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages)
+                  : <String>{};
+              });
+            }),
+          const SizedBox(height: 8),
+          Text(switch (mode) {
+            AppRoutingMode.all => 'Все приложения направляются в туннель. Правила самого профиля сохраняются.',
+            AppRoutingMode.selected => 'Выбранные приложения используют VPN. Остальные работают напрямую. TT VPN остаётся в туннеле для диагностики.',
+            AppRoutingMode.except => 'Выбранные приложения работают напрямую. Остальные используют VPN.',
+          }),
+          const SizedBox(height: 8),
+          const Text('Настройка заменяет списки приложений импортированного профиля. При системной блокировке соединений без VPN исключённые приложения могут потерять доступ.',
+            style: TextStyle(fontSize: 12, color: Colors.white60)),
+          if (mode != AppRoutingMode.all) ...[
+            TextField(
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Найти приложение'),
+              onChanged: (value) => setState(() => search = value.trim().toLowerCase())),
+            if (mode == AppRoutingMode.selected)
+              TextButton(onPressed: () => setState(() {
+                selected = widget.apps.map((app) => app.packageId).toSet().intersection(recommendedPackages);
+              }), child: const Text('Выбрать рекомендованные')),
+          ],
+        ])),
+        Expanded(child: mode == AppRoutingMode.all
+          ? const Center(child: Text('Ограничения по приложениям отключены'))
+          : ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
+              final app = visible[index];
+              return CheckboxListTile(
+                value: selected.contains(app.packageId),
+                title: Text(app.label),
+                subtitle: Text(app.packageId, maxLines: 1, overflow: TextOverflow.ellipsis),
+                onChanged: (value) => setState(() {
+                  if (value == true) { selected.add(app.packageId); }
+                  else { selected.remove(app.packageId); }
+                }));
+            })),
+        Padding(padding: const EdgeInsets.all(16), child: SizedBox(width: double.infinity,
+          child: FilledButton(onPressed: canSave ? () {
+            Navigator.pop(context, AppRoutingChoice(mode,
+              mode == AppRoutingMode.all ? <String>{} :
+              selected.intersection(widget.apps.map((app) => app.packageId).toSet())));
+          } : null, child: Text(mode == AppRoutingMode.all
+            ? 'Сохранить' : 'Сохранить (${selected.length})')))),
+      ])),
+    );
+  }
+}
