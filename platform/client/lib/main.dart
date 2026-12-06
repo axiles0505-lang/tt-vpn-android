@@ -19,6 +19,7 @@ import 'app_routing.dart';
 import 'app_routing_page.dart';
 import 'diagnostic_journal.dart';
 import 'appearance.dart';
+import 'smart_connect.dart';
 
 void main() => runApp(const TTApp());
 
@@ -71,6 +72,7 @@ class _HomeState extends State<Home> {
   bool _busy = false;
   int _tab = 0;
   final _journal = DiagnosticJournal();
+  final _smartHistory = SmartConnectHistory();
   bool _compact = false;
   bool _showAdvanced = false;
   ProbeResult? _probe;
@@ -129,6 +131,7 @@ class _HomeState extends State<Home> {
       if (!mounted || !_idle) return;
       setState(() {
         _routing = choice;
+        _smartHistory.clear();
         _routingInvalid = false;
         _routingRevision++;
         _message = 'Маршрутизация сохранена. Подключитесь для применения.';
@@ -555,6 +558,7 @@ class _HomeState extends State<Home> {
   Future<void> _chooseProfile() async {
     if (!_ready || _busy || !_idle) return;
     final items = _profiles.items;
+    final recommended = _smartHistory.recommend(items);
     await showModalBottomSheet<void>(context: context,
       showDragHandle: true, isScrollControlled: true,
       builder: (sheetContext) => SafeArea(child: ConstrainedBox(
@@ -564,10 +568,30 @@ class _HomeState extends State<Home> {
           const SizedBox(height: 8),
           Text(_android ? 'Профили сохраняются в защищённом хранилище Android.' : 'Профили хранятся только в памяти приложения.'),
           const SizedBox(height: 8),
+          if (recommended != null)
+            ListTile(
+              leading: const Icon(Icons.bolt),
+              title: const Text('Smart Connect'),
+              subtitle: Text('Рекомендуем: ${recommended.label} · HTTPS ${_smartHistory.median(recommended)?.inMilliseconds ?? 0} мс'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                if (mounted && !_busy && _idle) {
+                  setState(() => _profiles.select(recommended));
+                  unawaited(_run(() async {
+                    await _saveProfiles();
+                    await _connect();
+                  }));
+                }
+              }),
+          if (recommended == null && items.isNotEmpty)
+            const ListTile(leading: Icon(Icons.bolt_outlined),
+              title: Text('Smart Connect'),
+              subtitle: Text('Подключитесь к серверам для накопления результатов проверки.')),
           for (final item in items)
             ListTile(
               leading: Icon(identical(item, _profiles.selected) ? Icons.check_circle : Icons.public),
               title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text(_smartHistory.median(item) == null ? 'Нет свежей успешной проверки' : 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс'),
               onTap: () {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
@@ -634,6 +658,7 @@ class _HomeState extends State<Home> {
   Future<void> _checkInternet({bool automatic = false}) async {
     if (_busy || _probing || !_ready || !(_connected || _idle)) return;
     final epoch = _probeEpoch;
+    final measured = _connected ? _profiles.selected : null;
     setState(() { _probing = true; _probe = null; _probeMessage = ''; });
     try {
       final result = automatic
@@ -641,11 +666,17 @@ class _HomeState extends State<Home> {
         : await probeConnectivity();
       if (result != null && mounted && epoch == _probeEpoch) setState(() {
         _probe = result;
+        if (measured != null && _connected && identical(measured, _profiles.selected)) {
+          _smartHistory.record(measured, result.responseTime);
+        }
         _journal.add(DiagnosticKind.httpsPassed,
           responseMs: result.responseTime.inMilliseconds);
       });
     } catch (_) {
       if (mounted && epoch == _probeEpoch) setState(() {
+        if (measured != null && _connected && identical(measured, _profiles.selected)) {
+          _smartHistory.record(measured, null);
+        }
         _journal.add(DiagnosticKind.httpsFailed);
         _probeMessage = 'Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.';
       });
@@ -822,7 +853,7 @@ class _HomeState extends State<Home> {
                 child: const Text('Удалить выбранный профиль')),
               if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
-              Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
+              Text('Не передавайте ключи в чат. Smart Connect использует свежие результаты HTTPS-проверок, а не скорость загрузки.',
                 style: TextStyle(color: ttMuted(context), fontSize: 12)),
             ])),
             const SizedBox(height: 12),
