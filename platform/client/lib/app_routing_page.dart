@@ -7,6 +7,23 @@ class InstalledApp {
   const InstalledApp(this.packageId, this.label);
 }
 
+/// Filter and sort a copy: marked apps first, then labels and package IDs.
+List<InstalledApp> orderedApps(List<InstalledApp> apps, Set<String> selected,
+    AppRoutingMode mode, String search) {
+  final query = search.trim().toLowerCase();
+  return apps.where((app) => app.label.toLowerCase().contains(query) ||
+      app.packageId.toLowerCase().contains(query)).toList()
+    ..sort((a, b) {
+      if (mode == AppRoutingMode.selected) {
+        final priority = (selected.contains(b.packageId) ? 1 : 0)
+            .compareTo(selected.contains(a.packageId) ? 1 : 0);
+        if (priority != 0) return priority;
+      }
+      final byName = a.label.toLowerCase().compareTo(b.label.toLowerCase());
+      return byName != 0 ? byName : a.packageId.compareTo(b.packageId);
+    });
+}
+
 class AppRoutingChoice {
   final AppRoutingMode mode;
   final Set<String> packages;
@@ -37,9 +54,7 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
 
   @override
   Widget build(BuildContext context) {
-    final visible = widget.apps.where((app) =>
-      app.label.toLowerCase().contains(search) ||
-      app.packageId.toLowerCase().contains(search)).toList();
+    final visible = orderedApps(widget.apps, selected, mode, search);
     final content = SafeArea(child: Column(children: [
         Padding(padding: const EdgeInsets.all(16), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -86,6 +101,7 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
           : ListView.builder(itemCount: visible.length, itemBuilder: (context, index) {
               final app = visible[index];
               return CheckboxListTile(
+                key: ValueKey(app.packageId),
                 value: selected.contains(app.packageId),
                 title: Text(app.label),
                 subtitle: Text(app.packageId, maxLines: 1, overflow: TextOverflow.ellipsis),
