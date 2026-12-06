@@ -84,16 +84,17 @@ if args.platform == "android":
         android:width="108dp" android:height="108dp"
         android:viewportWidth="108" android:viewportHeight="108">
         <path android:fillColor="#FFFFFF"
-            android:pathData="M25,37 H52 V45 H43 V71 H34 V45 H25 Z M56,37 H83 V45 H74 V71 H65 V45 H56 Z"/>
+            android:pathData="M35,35 H59 L55,44 H47 L36,73 H26 L37,44 H31 Z"/>
+        <path android:fillColor="#E53935" android:pathData="M59,35 H80 L76,44 H69 L58,73 H48 L59,44 H55 Z"/>
     </vector>"""
     (drawable / "tt_launcher_foreground.xml").write_text(vector, encoding="utf-8")
     legacy = vector.replace('<path android:fillColor="#FFFFFF"',
-        '<path android:fillColor="#E53935" android:pathData="M0,0 H108 V108 H0 Z"/> <path android:fillColor="#FFFFFF"')
+        '<path android:fillColor="#101114" android:pathData="M0,0 H108 V108 H0 Z"/> <path android:fillColor="#FFFFFF"')
     (drawable / "tt_launcher.xml").write_text(legacy, encoding="utf-8")
     (adaptive / "tt_launcher.xml").write_text("""<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
         <background android:drawable="@color/tt_launcher_background"/>
         <foreground android:drawable="@drawable/tt_launcher_foreground"/>
     </adaptive-icon>""", encoding="utf-8")
     (values / "tt_launcher_colors.xml").write_text(
-        '<resources><color name="tt_launcher_background">#E53935</color></resources>', encoding="utf-8")
+        '<resources><color name="tt_launcher_background">#101114</color></resources>', encoding="utf-8")
 print("Prepared " + args.platform + " host without replacing app sources")
