@@ -101,7 +101,7 @@ import javax.crypto.spec.GCMParameterSpec
 // App-private, excluded from Android backup. No plaintext profile files.
 internal object TTProfileStore {
     private const val ALIAS = "tt-vpn-profiles-v1"
-    private const val MAX_BYTES = 24 * 1024 * 1024
+    private const val MAX_BYTES = 32 * 1024 * 1024
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private fun file(context: Context) =
