@@ -33,6 +33,8 @@ class MainActivity : FlutterActivity() {
                     "selectProfile" -> TTWidgetRuntime.select(call.arguments as? String) {
                         result.success(it)
                     }
+                    "loadProfiles" -> TTProfileStore.load(applicationContext, result)
+                    "saveProfiles" -> TTProfileStore.save(applicationContext, call.arguments as? String, result)
                     else -> result.notImplemented()
                 }
             }
@@ -43,6 +45,89 @@ class MainActivity : FlutterActivity() {
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+}
+""", encoding="utf-8")
+    (activity.parent / "TTProfileStore.kt").write_text("package " + package + "\\n" + """
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+// App-private, excluded from Android backup. No plaintext profile files.
+internal object TTProfileStore {
+    private const val ALIAS = "tt-vpn-profiles-v1"
+    private const val MAX_BYTES = 24 * 1024 * 1024
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private fun file(context: Context) =
+        AtomicFile(File(context.noBackupFilesDir, "profiles-v1.enc"))
+    private fun key(create: Boolean): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        check(create) { "Profile storage key missing" }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).build())
+        }.generateKey()
+    }
+    private fun complete(result: MethodChannel.Result, block: () -> Any?) {
+        worker.execute {
+            try {
+                val value = block()
+                main.post { result.success(value) }
+            } catch (_: Exception) {
+                main.post { result.error("profile_storage", "Profile storage unavailable", null) }
+            }
+        }
+    }
+    fun load(context: Context, result: MethodChannel.Result) = complete(result) {
+        val encrypted = file(context)
+        if (!encrypted.baseFile.exists() &&
+            !File(encrypted.baseFile.path + ".bak").exists()) null
+        else {
+            val data = encrypted.openRead().use {
+                check(it.channel.size() in 29L..(MAX_BYTES + 29L))
+                it.readBytes()
+            }
+            check(data[0] == 1.toByte())
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(false),
+                GCMParameterSpec(128, data.copyOfRange(1, 13)))
+            cipher.doFinal(data.copyOfRange(13, data.size)).toString(Charsets.UTF_8)
+        }
+    }
+    fun save(context: Context, value: String?, result: MethodChannel.Result) = complete(result) {
+        val bytes = requireNotNull(value).toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_BYTES)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(true))
+        check(cipher.iv.size == 12)
+        val data = byteArrayOf(1) + cipher.iv + cipher.doFinal(bytes)
+        val encrypted = file(context)
+        val stream = encrypted.startWrite()
+        try {
+            stream.write(data)
+            encrypted.finishWrite(stream)
+        } catch (e: Exception) {
+            encrypted.failWrite(stream)
+            throw e
+        }
+        true
     }
 }
 """, encoding="utf-8")
