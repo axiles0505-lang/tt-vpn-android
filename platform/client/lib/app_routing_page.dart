@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'app_routing.dart';
+import 'appearance.dart';
 
 class InstalledApp {
   final String packageId;
@@ -76,16 +77,16 @@ class _AppRoutingPageState extends State<AppRoutingPage> {
               });
             }),
           const SizedBox(height: 8),
-          if (!widget.editable) const Padding(padding: EdgeInsets.only(bottom: 8),
-            child: Text('Отключите VPN для изменения маршрутизации.', style: TextStyle(color: Colors.orangeAccent))),
+          if (!widget.editable) Padding(padding: const EdgeInsets.only(bottom: 8),
+            child: Text('Отключите VPN для изменения маршрутизации.', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.orangeAccent : const Color(0xff9a5500)))),
           Text(switch (mode) {
             AppRoutingMode.all => 'Все приложения направляются в туннель. Правила самого профиля сохраняются.',
             AppRoutingMode.selected => 'Выбранные приложения используют VPN. Остальные работают напрямую. TT VPN остаётся в туннеле для диагностики.',
             AppRoutingMode.except => 'Выбранные приложения работают напрямую. Остальные используют VPN.',
           }),
           const SizedBox(height: 8),
-          const Text('Настройка заменяет списки приложений импортированного профиля. При системной блокировке соединений без VPN исключённые приложения могут потерять доступ.',
-            style: TextStyle(fontSize: 12, color: Colors.white60)),
+          Text('Настройка заменяет списки приложений импортированного профиля. При системной блокировке соединений без VPN исключённые приложения могут потерять доступ.',
+            style: TextStyle(fontSize: 12, color: ttMuted(context))),
           if (mode != AppRoutingMode.all) ...[
             TextField(
               decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Найти приложение'),
