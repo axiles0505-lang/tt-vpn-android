@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'profile.dart';
+import 'subscription_batch.dart';
 
 /// User-provided subscription address. Treat the full URI as a credential.
 Uri validateSubscriptionUrl(String input) {
@@ -18,16 +19,16 @@ Uri validateSubscriptionUrl(String input) {
   return uri;
 }
 
-/// Initial support for complete sing-box JSON configurations only.
+/// Fetch a bounded subscription response from the user-approved HTTPS origin.
 /// No background refresh, redirect following, credential logging or auto-connect.
-Future<String> fetchSubscriptionProfile(Uri uri) async {
+Future<String> _fetchSubscriptionBody(Uri uri) async {
   validateSubscriptionUrl(uri.toString());
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   try {
     return await (() async {
       final request = await client.getUrl(uri);
       request.followRedirects = false;
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json, text/plain, */*');
       final response = await request.close();
       if (response.statusCode != 200) throw const HttpException('Import failed');
       final bytes = <int>[];
@@ -37,9 +38,15 @@ Future<String> fetchSubscriptionProfile(Uri uri) async {
         }
         bytes.addAll(chunk);
       }
-      return validateLocalProfile(utf8.decode(bytes));
+      return utf8.decode(bytes);
     })().timeout(const Duration(seconds: 25));
   } finally {
     client.close(force: true);
   }
 }
+
+Future<String> fetchSubscriptionProfile(Uri uri) async =>
+    validateLocalProfile(await _fetchSubscriptionBody(uri));
+
+Future<SubscriptionBatch> fetchSubscriptionBatch(Uri uri) async =>
+    parseSubscriptionBatch(await _fetchSubscriptionBody(uri));
