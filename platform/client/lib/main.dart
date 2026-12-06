@@ -21,6 +21,7 @@ import 'diagnostic_journal.dart';
 import 'appearance.dart';
 import 'smart_connect.dart';
 import 'recovery_policy.dart';
+import 'traffic_stats.dart';
 
 void main() => runApp(const TTApp());
 
@@ -75,6 +76,66 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _journal = DiagnosticJournal();
   final _smartHistory = SmartConnectHistory();
   final _recovery = RecoveryPolicy();
+  TrafficSample? _traffic;
+  TrafficRate? _trafficRate;
+  bool _trafficPending = false;
+  int _trafficGeneration = 0;
+
+  void _stopTraffic() {
+    _trafficGeneration++;
+    _traffic = null;
+    _trafficRate = null;
+    if (_android) {
+      unawaited(_widgetChannel.invokeMethod<bool>('stopTraffic').then<void>((_) {}, onError: (Object _) {}));
+    }
+  }
+
+  Future<void> _pollTraffic() async {
+    if (!_android || !_foreground || !_connected || !_ready || _trafficPending || !mounted) return;
+    _trafficPending = true;
+    final generation = _trafficGeneration;
+    TrafficSample? sample;
+    try {
+      final raw = await _widgetChannel.invokeMapMethod<Object?, Object?>('readTraffic');
+      if (raw != null) sample = TrafficSample.fromMap(raw);
+    } catch (_) {
+      // Unavailable is distinct from a measured zero.
+    } finally {
+      _trafficPending = false;
+    }
+    if (!mounted || generation != _trafficGeneration || !_connected || !_foreground) return;
+    setState(() {
+      if (sample == null) {
+        _traffic = null;
+        _trafficRate = null;
+      } else if (_traffic?.monotonicMs != sample.monotonicMs || _traffic?.session != sample.session) {
+        _trafficRate = trafficRate(_traffic, sample);
+        _traffic = sample;
+      }
+    });
+  }
+
+  Widget _trafficPanel() => _panel(Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('ТРАФИК VPN', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 10),
+      if (_traffic == null) Text(_connected ? 'Ожидаем данные ядра…' : 'Подключитесь для просмотра статистики.')
+      else Row(children: [
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('↓ Получено'),
+          Text(formatTraffic(_traffic!.downloaded), style: const TextStyle(fontSize: 20)),
+          Text(_trafficRate == null ? '—' : '${formatTraffic(_trafficRate!.downloadBytesPerSecond)}/с'),
+        ])),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('↑ Отправлено'),
+          Text(formatTraffic(_traffic!.uploaded), style: const TextStyle(fontSize: 20)),
+          Text(_trafficRate == null ? '—' : '${formatTraffic(_trafficRate!.uploadBytesPerSecond)}/с'),
+        ])),
+      ]),
+      const SizedBox(height: 8),
+      Text('Счётчики ядра за сеанс, не общий расход телефона и не остаток подписки.',
+        style: TextStyle(fontSize: 12, color: ttMuted(context))),
+    ]));
   bool? _systemAlwaysOn;
   bool? _systemLockdown;
   int _protectionRequest = 0;
@@ -156,6 +217,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) { if (mounted) setState(_stopTraffic); }
+    else { unawaited(_pollTraffic()); }
     if (!_foreground && _retryTimer != null) {
       _retryTimer?.cancel();
       if (mounted) setState(() => _retryTimer = null);
@@ -334,6 +397,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } else { _elapsed.stop(); _elapsed.reset(); }
     setState(() {
       if (_status.state != value.state) {
+        _stopTraffic();
         _journal.add(switch (value.state) {
           VpnConnectionState.disconnected => DiagnosticKind.disconnected,
           VpnConnectionState.connecting => DiagnosticKind.connecting,
@@ -393,7 +457,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _foreground = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _connected) setState(() {});
+      if (mounted && _connected) {
+        setState(() {});
+        unawaited(_pollTraffic());
+      }
     });
     unawaited(_run(_initialize));
   }
@@ -823,6 +890,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopTraffic();
     _cancelRecovery();
     _timer?.cancel();
     _elapsed.stop();
@@ -918,6 +986,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
                 child: const Text('Проверить интернет'))),
             const SizedBox(height: 20),
+            if (_android && _connected) ...[_trafficPanel(), const SizedBox(height: 12)],
             InkWell(borderRadius: BorderRadius.circular(20),
               onTap: _ready && !_busy && _idle ? _chooseProfile : null,
               child: _panel(Row(children: [
@@ -1020,6 +1089,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Text('Тест не измеряет скорость и не доказывает, что весь трафик проходит через VPN.',
                 style: TextStyle(fontSize: 12, color: ttMuted(context))),
             ])),
+            if (_android) ...[const SizedBox(height: 12), _trafficPanel()],
             const SizedBox(height: 12),
             _panel(ExpansionTile(
               tilePadding: EdgeInsets.zero,
