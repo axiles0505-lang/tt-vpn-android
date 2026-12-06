@@ -24,6 +24,30 @@ import dev.idy.sing_box_flutter.TTTrafficReader
 
 class MainActivity : FlutterActivity() {
     private var widgetChannel: MethodChannel? = null
+    private var pendingExport: Pair<String, MethodChannel.Result>? = null
+
+    @Deprecated("Android document picker callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 7041) return
+        val pending = pendingExport ?: return
+        pendingExport = null
+        val uri = data?.data
+        if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
+            pending.second.success(false)
+            return
+        }
+        Thread {
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use {
+                    it.write(pending.first.toByteArray(Charsets.UTF_8))
+                } ?: error("No document stream")
+                runOnUiThread { pending.second.success(true) }
+            } catch (_: Exception) {
+                runOnUiThread { pending.second.error("export_failed", "Could not save JSON", null) }
+            }
+        }.start()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -66,6 +90,40 @@ class MainActivity : FlutterActivity() {
                             result.error("app_list", "App list unavailable", null)
                         }
                     }
+                    "copySensitive" -> {
+                        try {
+                            val value = requireNotNull(call.arguments as? String)
+                            require(value.toByteArray(Charsets.UTF_8).size <= 1024 * 1024)
+                            val clip = android.content.ClipData.newPlainText("TT VPN", value)
+                            if (android.os.Build.VERSION.SDK_INT >= 24) {
+                                clip.description.extras = android.os.PersistableBundle().apply {
+                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                }
+                            }
+                            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.error("copy_failed", "Could not copy data", null)
+                        }
+                    }
+                    "exportJson" -> {
+                        try {
+                            check(pendingExport == null)
+                            val name = requireNotNull(call.argument<String>("name"))
+                            val value = requireNotNull(call.argument<String>("data"))
+                            require(name == "tt-vpn-server.json" || name == "tt-vpn-servers.json")
+                            require(value.toByteArray(Charsets.UTF_8).size <= 25 * 1024 * 1024)
+                            pendingExport = Pair(value, result)
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_TITLE, name)
+                            }, 7041)
+                        } catch (_: Exception) {
+                            if (pendingExport?.second === result) pendingExport = null
+                            result.error("export_failed", "Could not open document picker", null)
+                        }
+                    }
                     "loadProfiles" -> TTProfileStore.load(applicationContext, result)
                     "saveProfiles" -> TTProfileStore.save(applicationContext, call.arguments as? String, result)
                     else -> result.notImplemented()
@@ -76,6 +134,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         TTTrafficReader.stop()
+        pendingExport?.second?.success(false)
+        pendingExport = null
         widgetChannel?.setMethodCallHandler(null)
         widgetChannel = null
         super.cleanUpFlutterEngine(flutterEngine)

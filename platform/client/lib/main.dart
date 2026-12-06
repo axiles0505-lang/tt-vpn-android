@@ -15,6 +15,7 @@ import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
 import 'qr_import.dart';
+import 'profile_export.dart';
 import 'qr_scanner_page.dart';
 import 'subscription_batch.dart';
 import 'saved_subscription.dart';
@@ -614,16 +615,73 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         uniformTypeIdentifiers: ['public.json']),
     ]);
     if (file == null) return;
-    if (await file.length() > 1024 * 1024) {
+    if (await file.length() > ProfileLibrary.maxLibraryBytes) {
       throw const FormatException('Profile is too large');
     }
-    final value = validateLocalProfile(await file.readAsString());
+    final raw = await file.readAsString();
+    if (!mounted || !_idle) return;
+    final backup = decodeLibraryExport(raw);
+    if (backup != null) {
+      await _acceptBatch(backup);
+      return;
+    }
+    final value = validateLocalProfile(raw);
     await _vpn.checkConfig(value);
     if (mounted) setState(() {
       _profiles.add(file.name, value);
       _message = tt('Профиль проверен движком. Доступность сервера ещё не проверена.', 'Profile validated by the core. Server availability has not been tested.');
     });
     await _saveProfiles();
+  }
+
+  Future<bool> _confirmExport() async => (await showDialog<bool>(
+    context: context, builder: (context) => AlertDialog(
+      title: Text(tt('Экспорт данных доступа', 'Export access credentials')),
+      content: Text(tt('JSON и ссылки могут содержать пароли и токены. Экспорт не шифруется. Передавайте только доверенным получателям, если поставщик разрешает экспорт.',
+        'JSON and URLs may contain passwords and tokens. Exports are not encrypted. Share only with trusted recipients when your provider permits export.')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Продолжить', 'Continue'))),
+      ],
+    ))) == true;
+
+  Future<void> _copyExport(String value) async {
+    if (!mounted || _storeFailed || !await _confirmExport() || !mounted) return;
+    if (_android) {
+      await _widgetChannel.invokeMethod<bool>('copySensitive', value);
+    } else {
+      await Clipboard.setData(ClipboardData(text: value));
+    }
+    if (mounted) setState(() => _message = tt('Скопировано. Удалите секретные данные из буфера после использования.',
+      'Copied. Clear credentials from the clipboard after use.'));
+  }
+
+  Future<void> _saveExport(String data, String name) async {
+    if (!_android || !mounted || _storeFailed || !await _confirmExport() || !mounted) return;
+    final saved = await _widgetChannel.invokeMethod<bool>('exportJson', {'name': name, 'data': data});
+    if (saved == true && mounted) setState(() => _message = tt('Файл экспорта сохранён.', 'Export file saved.'));
+  }
+
+  Future<void> _manualProfile() async {
+    if (!mounted || !_ready || !_idle) return;
+    String entered = '';
+    final raw = await showDialog<String>(context: context, builder: (context) => AlertDialog(
+      title: Text(tt('Ручной ввод', 'Manual input')),
+      content: TextField(obscureText: true, autocorrect: false, enableSuggestions: false,
+        maxLength: 8192, onChanged: (value) => entered = value,
+        decoration: const InputDecoration(labelText: 'HTTPS / VLESS / Hysteria 2')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(tt('Отмена', 'Cancel'))),
+        FilledButton(onPressed: () => Navigator.pop(context, entered), child: Text(tt('Далее', 'Next'))),
+      ]));
+    entered = '';
+    if (raw == null || !mounted || !_idle) return;
+    final parsed = parseQrImport(raw);
+    if (parsed.url != null) {
+      await _importSubscriptionUrl(parsed.url!);
+    } else {
+      await _acceptBatch(parsed.batch!);
+    }
   }
 
   Future<void> _pasteJson() async {
@@ -756,8 +814,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       setState(() => _message = tt('Буфер обмена пуст.', 'Clipboard is empty.'));
       return;
     }
+    if (input.trim().toLowerCase().startsWith('https:')) {
+      await _importSubscriptionUrl(validateSubscriptionUrl(input));
+      return;
+    }
     final SubscriptionBatch batch;
-    try { batch = parseSubscriptionBatch(input); }
+    try { batch = decodeLibraryExport(input) ?? parseSubscriptionBatch(input); }
     catch (_) {
       if (mounted) setState(() => _message = tt('Формат списка серверов не поддерживается.', 'Unsupported server list format.'));
       return;
@@ -924,6 +986,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           }),
         OutlinedButton(onPressed: _canRefreshSubscription ? () => _run(_refreshSavedSubscription) : null,
           child: Text(tt('Обновить серверы', 'Refresh servers'))),
+        OutlinedButton.icon(onPressed: _busy || _storeFailed ? null : () =>
+          _run(() => _copyExport(source.uri.toString())),
+          icon: const Icon(Icons.copy), label: Text(tt('Копировать ссылку подписки', 'Copy subscription URL'))),
         TextButton(onPressed: _busy || _storeFailed ? null : () {
           setState(() => _savedSubscription = null);
           unawaited(_saveProfiles());
@@ -1212,7 +1277,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.13.1 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
+        actions: [
+          if (_tab == 0) PopupMenuButton<String>(
+            icon: const Icon(Icons.add, size: 30),
+            tooltip: tt('Импорт и экспорт', 'Import and export'),
+            enabled: _ready && !_busy && !_storeFailed,
+            onSelected: (action) {
+              final selected = _profiles.selected;
+              switch (action) {
+                case 'subscription': if (_idle) unawaited(_run(_importSubscription)); break;
+                case 'paste': if (_idle) unawaited(_run(_pasteSubscription)); break;
+                case 'qr': if (_idle) unawaited(_run(_scanQr)); break;
+                case 'manual': if (_idle) unawaited(_run(_manualProfile)); break;
+                case 'json': if (_idle) unawaited(_run(_pasteJson)); break;
+                case 'file': if (_idle) unawaited(_run(_import)); break;
+                case 'copy': if (selected != null) unawaited(_run(() => _copyExport(selected.config))); break;
+                case 'save': if (selected != null) unawaited(_run(() => _saveExport(selected.config, 'tt-vpn-server.json'))); break;
+                case 'library': if (_profiles.items.isNotEmpty) unawaited(_run(() => _saveExport(encodeLibraryExport(_profiles.items), 'tt-vpn-servers.json'))); break;
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 'subscription', enabled: _idle, child: Text(tt('Добавить подписку', 'Add subscription'))),
+              PopupMenuItem(value: 'paste', enabled: _idle, child: Text(tt('Вставить из буфера обмена', 'Paste from clipboard'))),
+              if (_android) PopupMenuItem(value: 'qr', enabled: _idle, child: Text(tt('QR-код', 'QR code'))),
+              PopupMenuItem(value: 'manual', enabled: _idle, child: Text(tt('Ручной ввод', 'Manual input'))),
+              PopupMenuItem(value: 'json', enabled: _idle, child: Text(tt('Вставить JSON', 'Paste JSON'))),
+              PopupMenuItem(value: 'file', enabled: _idle, child: Text(tt('Импорт файла', 'Import file'))),
+              const PopupMenuDivider(),
+              PopupMenuItem(value: 'copy', enabled: _profile != null, child: Text(tt('Копировать JSON', 'Copy JSON'))),
+              if (_android) PopupMenuItem(value: 'save', enabled: _profile != null, child: Text(tt('Сохранить JSON сервера', 'Save server JSON'))),
+              if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
+            ],
+          ),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.2 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+        ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -1318,7 +1416,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.13.1 DEV'),
+              appVersion: '0.13.2 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
