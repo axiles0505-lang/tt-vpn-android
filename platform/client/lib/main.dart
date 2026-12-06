@@ -907,7 +907,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ]));
     if (remember != true || !mounted || !_idle) return;
     final now = DateTime.now().toUtc();
-    setState(() => _savedSubscription = SavedSubscription(uri, lastAttempt: now, lastSuccess: now));
+    setState(() => _savedSubscription = SavedSubscription(uri, lastAttempt: now, lastSuccess: now, usage: batch.usage));
     await _saveProfiles();
   }
 
@@ -952,7 +952,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (added > 0) {
           _profiles.replaceFrom(staged);
         }
-        _savedSubscription = attempted.succeeded(DateTime.now().toUtc());
+        _savedSubscription = attempted.succeeded(DateTime.now().toUtc(), usage: batch.usage);
         _message = tt('Обновлено: новых $added, пропущено $skipped. Старые серверы сохранены.',
           'Refreshed: $added new, $skipped skipped. Existing servers retained.');
       });
@@ -961,6 +961,56 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
         'Subscription refresh failed. Existing servers retained; check source availability and library capacity.'));
     }
+  }
+
+  Future<void> _editSubscription() async {
+    final source = _savedSubscription;
+    if (!mounted || source == null || _storeFailed || !_idle) return;
+    var title = source.title;
+    var replacement = '';
+    var hours = source.refreshHours;
+    var auto = source.autoRefresh;
+    final edited = await showModalBottomSheet<SavedSubscription>(context: context,
+      isScrollControlled: true, showDragHandle: true,
+      builder: (context) => StatefulBuilder(builder: (context, update) => SafeArea(
+        child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: SingleChildScrollView(padding: const EdgeInsets.all(20), child: Column(
+            mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(tt('Редактирование подписки', 'Edit subscription'),
+                style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 16),
+              TextFormField(initialValue: source.title, maxLength: 60,
+                decoration: InputDecoration(labelText: tt('Название', 'Title'), hintText: source.uri.host),
+                onChanged: (v) => title = v),
+              TextFormField(obscureText: true, autocorrect: false, enableSuggestions: false,
+                maxLength: 4096,
+                decoration: InputDecoration(labelText: tt('Новый URL (необязательно)', 'New URL (optional)'),
+                  helperText: tt('Пусто — сохранить адрес', 'Blank keeps current URL')),
+                onChanged: (v) => replacement = v),
+              SwitchListTile(contentPadding: EdgeInsets.zero, title: Text(tt('Автообновление', 'Auto-refresh')),
+                value: auto, onChanged: (v) => update(() => auto = v)),
+              DropdownButton<int>(value: hours, isExpanded: true,
+                items: SavedSubscription.supportedHours.map((h) => DropdownMenuItem(
+                  value: h, child: Text(tt('Каждые $h ч.', 'Every $h h')))).toList(),
+                onChanged: (v) { if (v != null) update(() => hours = v); }),
+              Text(tt('Только HTTPS. Замена адреса отключает автообновление, сбрасывает статистику и сохраняет старые серверы.',
+                'HTTPS only. Changing the URL turns off auto-refresh, resets usage and keeps old servers.')),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: () {
+                try {
+                  final uri = replacement.trim().isEmpty ? source.uri : validateSubscriptionUrl(replacement);
+                  Navigator.pop(context, source.edited(uri: uri, title: title, hours: hours, autoRefresh: auto));
+                } catch (_) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tt('Проверьте название и HTTPS-адрес.', 'Check the title and HTTPS URL.'))));
+                }
+              }, child: Text(tt('Сохранить', 'Save'))),
+            ],
+          )),
+        ),
+      )));
+    if (!mounted || !_idle || edited == null || !identical(source, _savedSubscription)) return;
+    setState(() => _savedSubscription = edited);
+    await _saveProfiles();
   }
 
   Widget _subscriptionSourcePanel() {
@@ -972,13 +1022,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         Text(tt('Импортируйте HTTPS-подписку в разделе VPN и разрешите сохранение ссылки.',
           'Import an HTTPS subscription in the VPN tab and allow the URL to be saved.'))
       else ...[
-        Text(source.uri.host, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ListTile(contentPadding: EdgeInsets.zero,
+          title: Text(source.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(source.uri.host, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: IconButton(icon: const Icon(Icons.edit_outlined),
+            tooltip: tt('Редактировать подписку', 'Edit subscription'),
+            onPressed: _busy || _storeFailed || !_idle ? null : () => _run(_editSubscription))),
+        if (source.usage != null) ...[
+          Text(tt('Трафик по данным поставщика', 'Provider-reported usage')),
+          Text('${source.usage!.used == null ? "—" : formatTraffic(source.usage!.used!)} / ${source.usage!.total == null ? "—" : source.usage!.total == 0 ? "∞" : formatTraffic(source.usage!.total!)}'),
+          if (source.usage!.used != null && (source.usage!.total ?? 0) > 0)
+            LinearProgressIndicator(value: (source.usage!.used! / source.usage!.total!).clamp(0.0, 1.0).toDouble()),
+          Text(tt('Истекает: ', 'Expires: ') + (source.usage!.expiry?.toLocal().toString().substring(0, 10) ?? '—')),
+        ] else Text(tt('Поставщик не передал срок действия и лимиты трафика.', 'Provider did not supply expiration and traffic limits.')),
         Text(tt('Последнее успешное обновление: ', 'Last successful refresh: ') +
           (source.lastSuccess?.toLocal().toString().substring(0, 16) ?? '—')),
         SwitchListTile(contentPadding: EdgeInsets.zero,
           title: Text(tt('Автообновление', 'Auto-refresh')),
-          subtitle: Text(tt('При открытии приложения, если прошло 24 часа с последней попытки. Только при отключённом VPN.',
-            'On app open or resume, 24 hours after the last attempt. Only while VPN is disconnected.')),
+          subtitle: Text(tt('При открытии приложения, если прошло ${source.refreshHours} ч. с последней попытки. Только при отключённом VPN.',
+            'On app open or resume, ${source.refreshHours} h after the last attempt. Only while VPN is disconnected.')),
           value: source.autoRefresh,
           onChanged: _busy || _storeFailed ? null : (value) {
             setState(() => _savedSubscription = source.withAutoRefresh(value));
@@ -1309,7 +1371,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.2 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.3 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1416,7 +1478,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.13.2 DEV'),
+              appVersion: '0.13.3 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'profile.dart';
 import 'subscription_batch.dart';
+import 'subscription_usage.dart';
 
 /// User-provided subscription address. Treat the full URI as a credential.
 Uri validateSubscriptionUrl(String input) {
@@ -21,7 +22,7 @@ Uri validateSubscriptionUrl(String input) {
 
 /// Fetch a bounded subscription response from the user-approved HTTPS origin.
 /// No background refresh, redirect following, credential logging or auto-connect.
-Future<String> _fetchSubscriptionBody(Uri uri) async {
+Future<({String body, SubscriptionUsage? usage})> _fetchSubscriptionBody(Uri uri) async {
   validateSubscriptionUrl(uri.toString());
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   try {
@@ -38,7 +39,9 @@ Future<String> _fetchSubscriptionBody(Uri uri) async {
         }
         bytes.addAll(chunk);
       }
-      return utf8.decode(bytes);
+      final headers = response.headers['subscription-userinfo'];
+      final usage = SubscriptionUsage.parseHeader(headers?.length == 1 ? headers!.single : null);
+      return (body: utf8.decode(bytes), usage: usage);
     })().timeout(const Duration(seconds: 25));
   } finally {
     client.close(force: true);
@@ -46,7 +49,10 @@ Future<String> _fetchSubscriptionBody(Uri uri) async {
 }
 
 Future<String> fetchSubscriptionProfile(Uri uri) async =>
-    validateLocalProfile(await _fetchSubscriptionBody(uri));
+    validateLocalProfile((await _fetchSubscriptionBody(uri)).body);
 
-Future<SubscriptionBatch> fetchSubscriptionBatch(Uri uri) async =>
-    parseSubscriptionBatch(await _fetchSubscriptionBody(uri));
+Future<SubscriptionBatch> fetchSubscriptionBatch(Uri uri) async {
+  final response = await _fetchSubscriptionBody(uri);
+  final batch = parseSubscriptionBatch(response.body);
+  return SubscriptionBatch(batch.profiles, batch.skipped, usage: response.usage);
+}

@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'clipboard_profile.dart';
+import 'subscription_usage.dart';
 
 class SubscriptionBatch {
   final List<ClipboardProfile> profiles;
   final int skipped;
-  const SubscriptionBatch(this.profiles, this.skipped);
+  final SubscriptionUsage? usage;
+  const SubscriptionBatch(this.profiles, this.skipped, {this.usage});
 }
 
 /// Supports plain JSON, arrays of full profiles, and newline-separated
