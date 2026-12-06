@@ -22,6 +22,8 @@ import 'appearance.dart';
 import 'smart_connect.dart';
 import 'recovery_policy.dart';
 import 'traffic_stats.dart';
+import 'network_options.dart';
+import 'network_options_page.dart';
 
 void main() => runApp(const TTApp());
 
@@ -76,6 +78,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _journal = DiagnosticJournal();
   final _smartHistory = SmartConnectHistory();
   final _recovery = RecoveryPolicy();
+  NetworkOptions _networkOptions = const NetworkOptions();
   TrafficSample? _traffic;
   TrafficRate? _trafficRate;
   bool _trafficPending = false;
@@ -254,13 +257,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final raw = _profile;
     if (raw == null || !_android) return raw;
     if (_routingInvalid || _storeFailed) throw StateError('Routing storage unavailable');
+    final configured = applyNetworkOptions(raw, _networkOptions);
     final routing = _routing;
-    if (routing == null) return raw;
+    if (routing == null) return configured;
     final installed = routing.mode == AppRoutingMode.all
       ? <String>{}
       : (await _installedApps()).map((app) => app.packageId).toSet();
-    return withAppRouting(raw, routing.mode, routing.packages, installed,
+    return withAppRouting(configured, routing.mode, routing.packages, installed,
       ownPackage: 'com.ttvpn.platform');
+  }
+
+  Future<void> _editNetworkOptions() async {
+    if (!_android || !_ready || _busy || !_idle || _storeFailed || _profile == null) return;
+    final choice = await Navigator.of(context).push<NetworkOptions>(
+      MaterialPageRoute(builder: (_) => NetworkOptionsPage(initial: _networkOptions)));
+    if (choice == null || !mounted || !_idle || _busy) return;
+    await _run(() async {
+      final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
+      if (cleared != true || !mounted || !_idle) return;
+      final previous = _networkOptions;
+      _networkOptions = choice;
+      try {
+        final effective = await _effectiveProfile();
+        if (effective == null) throw StateError('Missing profile');
+        await _vpn.checkConfig(effective);
+        _applyStatus(await _vpn.getStatus());
+        if (!mounted || !_idle) {
+          _networkOptions = previous;
+          return;
+        }
+      } catch (_) {
+        _networkOptions = previous;
+        if (mounted) setState(() => _message = 'Движок не принял параметры. Сохранены прежние настройки.');
+        return;
+      }
+      setState(() {
+        _smartHistory.clear();
+        _message = 'Сетевые параметры проверены. Применятся при следующем подключении.';
+      });
+      await _saveProfiles();
+    });
   }
 
   Future<void> _loadRoutingApps() async {
@@ -319,6 +355,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           throw const FormatException('Invalid profile storage');
         }
         _profiles.restore(data['library']);
+        _networkOptions = NetworkOptions.fromJson(data['networkOptions']);
         _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
         if (mounted) widget.themePreference.value = parseThemePreference(data['theme']);
@@ -352,6 +389,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
         'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
+        'networkOptions': _networkOptions.toJson(),
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
@@ -818,6 +856,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     setState(() {
       while (_profiles.selected != null) { _profiles.removeSelected(); }
       _routing = null;
+      _networkOptions = const NetworkOptions();
       _routingInvalid = false;
       _routingRevision++;
       _probeEpoch++;
@@ -1012,6 +1051,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
           _section([
             SettingsSections(
+              networkOptions: _android ? ListTile(
+                leading: const Icon(Icons.settings_ethernet),
+                title: const Text('DNS · MTU · QUIC'),
+                subtitle: Text(_networkOptions.isDefault ? 'Параметры исходного профиля' : 'Пользовательские настройки'),
+                enabled: _ready && !_busy && _idle && !_storeFailed && _profile != null,
+                onTap: _ready && !_busy && _idle && !_storeFailed && _profile != null ? _editNetworkOptions : null,
+              ) : null,
               protection: _android ? Column(children: [
                 ListTile(leading: const Icon(Icons.shield_outlined),
                   title: const Text('Kill Switch · системная защита'),
