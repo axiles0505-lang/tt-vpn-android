@@ -648,6 +648,34 @@ class _HomeState extends State<Home> {
               ])),
               const Icon(Icons.chevron_right),
             ]))),
+            if (_android) ...[
+              const SizedBox(height: 12),
+              InkWell(borderRadius: BorderRadius.circular(20),
+                onTap: _ready && !_busy ? () async {
+                  if (_idle) {
+                    await _editRouting();
+                  } else {
+                    await showDialog<void>(context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('Выбор приложений'),
+                        content: Text('Текущий режим: $_routingLabel.\n\nОтключите VPN перед изменением списка приложений.'),
+                        actions: [TextButton(onPressed: () => Navigator.pop(context),
+                          child: const Text('Понятно'))]));
+                  }
+                } : null,
+                child: _panel(Row(children: [
+                  Container(width: 46, height: 46, decoration: BoxDecoration(
+                    color: const Color(0xff272a32), borderRadius: BorderRadius.circular(13)),
+                    child: const Icon(Icons.apps, color: Colors.white70)),
+                  const SizedBox(width: 12),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('ПРИЛОЖЕНИЯ', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
+                    const Text('Выбрать приложения', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                    Text(_routingLabel, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                  ])),
+                  const Icon(Icons.chevron_right),
+                ]))),
+            ],
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
               child: const Text('Проверить движок')),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
@@ -664,14 +692,7 @@ class _HomeState extends State<Home> {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.11.1 DEV',
-              appRouting: _android ? ListTile(
-                leading: const Icon(Icons.apps),
-                title: const Text('Маршрутизация приложений'),
-                subtitle: Text(_routingLabel + (_idle ? '' : '\nОтключите VPN для изменения')),
-                trailing: const Icon(Icons.chevron_right),
-                enabled: _ready && !_busy && _idle,
-                onTap: _ready && !_busy && _idle ? _editRouting : null) : null),
+              appVersion: '0.11.1 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
