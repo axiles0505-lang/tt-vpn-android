@@ -16,6 +16,7 @@ import 'connectivity_probe.dart';
 import 'settings_sections.dart';
 import 'subscription_import.dart';
 import 'subscription_batch.dart';
+import 'saved_subscription.dart';
 import 'clipboard_profile.dart';
 import 'app_routing.dart';
 import 'app_routing_page.dart';
@@ -86,6 +87,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _smartHistory = SmartConnectHistory();
   final _recovery = RecoveryPolicy();
   NetworkOptions _networkOptions = const NetworkOptions();
+  SavedSubscription? _savedSubscription;
   TrafficSample? _traffic;
   TrafficRate? _trafficRate;
   bool _trafficPending = false;
@@ -233,7 +235,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _retryTimer?.cancel();
       if (mounted) setState(() => _retryTimer = null);
     }
-    if (_foreground) { _maybeRecover(); unawaited(_refreshProtection()); }
+    if (_foreground) { _maybeRecover(); unawaited(_refreshProtection()); _maybeRefreshSubscription(); }
   }
   bool _compact = false;
   bool _showAdvanced = false;
@@ -363,6 +365,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
         _profiles.restore(data['library']);
         appLanguage.value = parseLanguage(data['language']);
+        if (data['savedSubscription'] != null) {
+          _savedSubscription = SavedSubscription.fromJson(data['savedSubscription']);
+        }
         _networkOptions = NetworkOptions.fromJson(data['networkOptions']);
         _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
@@ -399,6 +404,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'theme': widget.themePreference.value.name,
         'language': appLanguage.value.name,
         'networkOptions': _networkOptions.toJson(),
+        if (_savedSubscription != null) 'savedSubscription': _savedSubscription!.toJson(),
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
@@ -509,7 +515,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         unawaited(_pollTraffic());
       }
     });
-    unawaited(_run(_initialize));
+    unawaited(_run(_initialize).then((_) { if (mounted) _maybeRefreshSubscription(); }));
   }
 
   Future<void> _run(Future<void> Function() task, {bool recovering = false}) async {
@@ -654,16 +660,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     await _saveProfiles();
   }
 
-  Future<void> _acceptBatch(SubscriptionBatch batch) async {
-    if (!mounted || !_idle) return;
+  Future<bool> _acceptBatch(SubscriptionBatch batch) async {
+    if (!mounted || !_idle) return false;
     if (batch.profiles.isEmpty) {
       setState(() => _message = tt('Совместимые серверы не найдены.', 'No compatible servers found.'));
-      return;
+      return false;
     }
     final accepted = <LocalProfile>[];
     var skipped = batch.skipped;
     for (final profile in batch.profiles) {
-      if (!mounted || !_idle) return;
+      if (!mounted || !_idle) return false;
       try {
         await _vpn.checkConfig(profile.config);
         accepted.add(LocalProfile(profile.label, profile.config));
@@ -671,10 +677,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         skipped++;
       }
     }
-    if (!mounted || !_idle) return;
+    if (!mounted || !_idle) return false;
     if (accepted.isEmpty) {
       setState(() => _message = tt('Движок не принял ни один профиль.', 'The core rejected all profiles.'));
-      return;
+      return false;
     }
     final staged = ProfileLibrary()..restore(_profiles.snapshot());
     final int added;
@@ -682,11 +688,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       added = staged.addBatch(accepted);
     } on StateError {
       setState(() => _message = tt('В библиотеке максимум 20 уникальных профилей. Освободите место.', 'The library holds at most 20 unique profiles. Free up space.'));
-      return;
+      return false;
     }
     if (added == 0) {
       setState(() => _message = tt('Все совместимые профили уже добавлены. Пропущено: $skipped.', 'All compatible profiles are already added. Skipped: $skipped.'));
-      return;
+      return true;
     }
     final confirmed = await showDialog<bool>(context: context,
       builder: (context) => AlertDialog(
@@ -704,12 +710,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
         ]));
-    if (confirmed != true || !mounted || !_idle) return;
+    if (confirmed != true || !mounted || !_idle) return false;
     setState(() {
       _profiles.restore(staged.snapshot());
       _message = tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.');
     });
     await _saveProfiles();
+    return true;
   }
 
   Future<void> _pasteSubscription() async {
@@ -772,7 +779,108 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (confirmed != true || !mounted || !_idle) return;
     final batch = await fetchSubscriptionBatch(uri);
     if (!mounted || !_idle) return;
-    await _acceptBatch(batch);
+    final imported = await _acceptBatch(batch);
+    if (!imported || !mounted || !_android || _storeFailed || !_idle) return;
+    final remember = await showDialog<bool>(context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tt('Сохранить источник подписки?', 'Save subscription source?')),
+        content: Text(tt('Ссылка будет храниться в защищённом хранилище. Сохранение заменит ранее сохранённый источник, но не удалит серверы. Автообновление по умолчанию выключено.',
+          'The URL will be kept in encrypted storage. Saving replaces the previous saved source, but does not delete servers. Auto-refresh is off by default.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Нет', 'No'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Сохранить', 'Save'))),
+        ]));
+    if (remember != true || !mounted || !_idle) return;
+    final now = DateTime.now().toUtc();
+    setState(() => _savedSubscription = SavedSubscription(uri, lastAttempt: now, lastSuccess: now));
+    await _saveProfiles();
+  }
+
+  bool get _canRefreshSubscription => mounted && _android && _ready &&
+      !_storeFailed && _foreground && _idle && !_busy && !_recovery.armed;
+
+  void _maybeRefreshSubscription() {
+    final source = _savedSubscription;
+    if (!_canRefreshSubscription || source == null || !source.due(DateTime.now().toUtc())) return;
+    // Do not change the library behind an open picker or dialog.
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    unawaited(_run(_refreshSavedSubscription));
+  }
+
+  Future<void> _refreshSavedSubscription() async {
+    final source = _savedSubscription;
+    if (source == null || !_foreground || !_idle || !_ready || _storeFailed) return;
+    final attempted = source.attempted(DateTime.now().toUtc());
+    setState(() => _savedSubscription = attempted);
+    await _saveProfiles();
+    try {
+      final batch = await fetchSubscriptionBatch(source.uri);
+      if (!mounted || !_foreground || !_idle || !identical(_savedSubscription, attempted)) return;
+      final accepted = <LocalProfile>[];
+      var skipped = batch.skipped;
+      for (final profile in batch.profiles) {
+        if (!mounted || !_foreground || !_idle) return;
+        try {
+          await _vpn.checkConfig(profile.config);
+          accepted.add(LocalProfile(profile.label, profile.config));
+        } catch (_) { skipped++; }
+      }
+      if (!mounted || !_foreground || !_idle || accepted.isEmpty) throw StateError('No validated profiles');
+      final staged = ProfileLibrary()..restore(_profiles.snapshot());
+      final added = staged.addBatch(accepted);
+      // Disable the widget's staged connection before any library commit.
+      final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
+      if (!mounted || cleared != true || !_foreground || !_idle) return;
+      _applyStatus(await _vpn.getStatus());
+      if (!mounted || !_foreground || !_idle || !identical(_savedSubscription, attempted)) return;
+      setState(() {
+        if (added > 0) {
+          _profiles.restore(staged.snapshot());
+          _smartHistory.clear();
+        }
+        _savedSubscription = attempted.succeeded(DateTime.now().toUtc());
+        _message = tt('Обновлено: новых $added, пропущено $skipped. Старые серверы сохранены.',
+          'Refreshed: $added new, $skipped skipped. Existing servers retained.');
+      });
+      await _saveProfiles();
+    } catch (_) {
+      if (mounted) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
+        'Subscription refresh failed. Existing servers retained; check source availability and library capacity.'));
+    }
+  }
+
+  Widget _subscriptionSourcePanel() {
+    final source = _savedSubscription;
+    return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(tt('ИСТОЧНИК ПОДПИСКИ', 'SUBSCRIPTION SOURCE'), style: const TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      if (source == null)
+        Text(tt('Импортируйте HTTPS-подписку в разделе VPN и разрешите сохранение ссылки.',
+          'Import an HTTPS subscription in the VPN tab and allow the URL to be saved.'))
+      else ...[
+        Text(source.uri.host, maxLines: 1, overflow: TextOverflow.ellipsis),
+        Text(tt('Последнее успешное обновление: ', 'Last successful refresh: ') +
+          (source.lastSuccess?.toLocal().toString().substring(0, 16) ?? '—')),
+        SwitchListTile(contentPadding: EdgeInsets.zero,
+          title: Text(tt('Автообновление', 'Auto-refresh')),
+          subtitle: Text(tt('При открытии приложения, если прошло 24 часа с последней попытки. Только при отключённом VPN.',
+            'On app open or resume, 24 hours after the last attempt. Only while VPN is disconnected.')),
+          value: source.autoRefresh,
+          onChanged: _busy || _storeFailed ? null : (value) {
+            setState(() => _savedSubscription = source.withAutoRefresh(value));
+            unawaited(_saveProfiles());
+          }),
+        OutlinedButton(onPressed: _canRefreshSubscription ? () => _run(_refreshSavedSubscription) : null,
+          child: Text(tt('Обновить серверы', 'Refresh servers'))),
+        TextButton(onPressed: _busy || _storeFailed ? null : () {
+          setState(() => _savedSubscription = null);
+          unawaited(_saveProfiles());
+        }, child: Text(tt('Забыть ссылку', 'Forget URL'))),
+        Text(tt('Добавляются только новые конфигурации. Устаревшие и вручную добавленные серверы не удаляются. Удалённый вручную сервер может появиться снова после обновления.',
+          'Only new configurations are added. Old and manually added servers are retained. Manually deleted servers may reappear after refresh.')),
+      ],
+      if (_message.isNotEmpty) Text(_message),
+    ]));
   }
 
   Future<void> _chooseProfile() async {
@@ -866,6 +974,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       while (_profiles.selected != null) { _profiles.removeSelected(); }
       _routing = null;
       _networkOptions = const NetworkOptions();
+      _savedSubscription = null;
       _routingInvalid = false;
       _routingRevision++;
       _probeEpoch++;
@@ -1056,6 +1165,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ]),
           _appsTab(),
           _section([const AccountPanel(),
+            if (_android) ...[const SizedBox(height: 12), _subscriptionSourcePanel()],
             const SizedBox(height: 14),
             _panel(Text(tt('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.', 'SBP payments and email recovery require the independent server to be deployed.')))]),
           _section([
