@@ -1,0 +1,106 @@
+name: TT Android optimized test APK
+on:
+  push:
+    branches: [android-size-optimization]
+    paths:
+      - 'platform/client/**'
+      - '.github/workflows/android-optimized.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tt-android-optimized-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: platform/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "$(dirname "$sdkmanager")" >> "$GITHUB_PATH"
+          "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "ndk;28.0.13004108" "ndk;28.2.13676358"
+      - name: Generate native host
+        run: python tool/prepare_host.py ${{ matrix.platform }}
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - name: Integrate Android widget runtime
+        if: matrix.platform == 'android'
+        run: python tool/patch_widget_runtime.py
+      - name: Android native core
+        if: matrix.platform == 'android'
+        run: dart run sing_box_flutter build --target android --android-abis arm64-v8a
+      - name: Android optimized release-mode development APK
+        run: flutter build apk --release --target-platform android-arm64
+      - name: Verify APK contents and size
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          p = Path("build/app/outputs/flutter-apk/app-release.apk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None, "APK ZIP integrity failed"
+              names = set(z.namelist())
+              for required in ("AndroidManifest.xml", "lib/arm64-v8a/libbox.so",
+                               "lib/arm64-v8a/libflutter.so", "lib/arm64-v8a/libapp.so"):
+                  assert required in names, f"Required entry missing: {required}"
+              assert not any(n.endswith(("kernel_blob.bin", "isolate_snapshot_data",
+                                        "libVkLayer_khronos_validation.so")) for n in names), "Debug-only files remain"
+              assert all(n.split("/")[1] == "arm64-v8a" for n in names
+                         if n.startswith("lib/") and n.endswith(".so")), "Unexpected ABI"
+              baseline = 105880977
+              actual = p.stat().st_size
+              total = sum(i.file_size for i in z.infolist())
+              summary = [
+                  f"APK size: {actual / 1e6:.2f} MB",
+                  f"Uncompressed entries: {total / 1e6:.2f} MB",
+                  f"Reduction vs 0.10.0 debug APK: {(1 - actual / baseline) * 100:.1f}%",
+                  "Release-mode development artifact; not production signing.",
+                  "Top 15 entries:",
+              ]
+              for i in sorted(z.infolist(), key=lambda i: -i.file_size)[:15]:
+                  summary.append(f"{i.filename}: {i.file_size / 1e6:.2f} MB")
+              report = "\n".join(summary) + "\n"
+              print(report)
+              Path("apk-size-report.txt").write_text(report)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tt-vpn-android-arm64-optimized-dev
+          path: |
+            platform/client/build/app/outputs/flutter-apk/app-release.apk
+            platform/client/apk-size-report.txt
+          if-no-files-found: error
