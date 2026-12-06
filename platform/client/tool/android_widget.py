@@ -234,11 +234,11 @@ internal object CompactWidgetState {
         "error" -> "TT VPN: ошибка"
         else -> "TT VPN: состояние неизвестно или профиль не выбран"
     }
-    private fun color(): Int = when (state) {
-        "connected" -> 0xFF35C780.toInt()
-        "connecting", "disconnecting" -> 0xFFFFB74D.toInt()
-        "disconnected", "error" -> 0xFFE53935.toInt()
-        else -> 0xFF757B85.toInt()
+    private fun powerIcon(): Int = when (state) {
+        "connected" -> R.drawable.tt_power_connected
+        "connecting", "disconnecting" -> R.drawable.tt_power_pending
+        "disconnected", "error" -> R.drawable.tt_power_off
+        else -> R.drawable.tt_power_unknown
     }
 
     fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -260,7 +260,7 @@ internal object CompactWidgetState {
                 PendingIntent.getActivity(context, id, open,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             views.setOnClickPendingIntent(R.id.tt_widget_toggle, WidgetToggleReceiver.pendingIntent(context, id))
-            views.setTextColor(R.id.tt_widget_toggle, color())
+            views.setImageViewResource(R.id.tt_widget_toggle, powerIcon())
             views.setContentDescription(R.id.tt_widget_toggle, description())
             manager.updateAppWidget(id, views)
         }
@@ -317,10 +317,10 @@ class TTCompactWidget : AppWidgetProvider() {
     <ImageView android:id="@+id/tt_widget_logo" android:layout_width="56dp"
         android:layout_height="56dp" android:src="@drawable/tt_launcher_art"
         android:scaleType="fitCenter" android:contentDescription="Открыть TT VPN"/>
-    <TextView android:id="@+id/tt_widget_toggle" android:layout_width="0dp"
+    <ImageView android:id="@+id/tt_widget_toggle" android:layout_width="0dp"
         android:layout_weight="1" android:layout_height="match_parent" android:minHeight="44dp"
-        android:gravity="center" android:text="&#x23FB;" android:textColor="#757B85"
-        android:textSize="32sp" android:textStyle="bold"
+        android:src="@drawable/tt_power_unknown" android:scaleType="centerInside"
+        android:padding="6dp"
         android:contentDescription="Управление VPN: включить или отключить"/>
 </LinearLayout>""", encoding="utf-8")
     (res / "xml/tt_widget_info.xml").write_text("""<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -332,6 +332,13 @@ class TTCompactWidget : AppWidgetProvider() {
 
     for name, color in (("connected", "#35C780"), ("pending", "#FFB74D"),
                         ("off", "#E53935"), ("unknown", "#757B85")):
+        (res / f"drawable/tt_power_{name}.xml").write_text(f"""<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="36dp" android:height="36dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="{color}"
+        android:strokeWidth="2.4" android:strokeLineCap="round"
+        android:pathData="M12,2.5 L12,11 M6.2,5.7 A9,9 0,1 0,17.8 5.7"/>
+</vector>""", encoding="utf-8")
         (res / f"drawable/tt_compact_{name}.xml").write_text(f"""<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="#101114"/>
     <stroke android:width="3dp" android:color="{color}"/>
