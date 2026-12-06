@@ -24,8 +24,11 @@ class WidgetGeneratorTests(unittest.TestCase):
             install_widget(target)
             ns = "{http://schemas.android.com/apk/res/android}"
             application = ET.parse(manifest).getroot().find("application")
-            receiver = application.find("receiver")
-            self.assertEqual(receiver.get(ns + "exported"), "false")
+            receivers = application.findall("receiver")
+            self.assertEqual(len(receivers), 2)
+            for receiver in receivers:
+                self.assertEqual(receiver.get(ns + "exported"), "false")
+            self.assertTrue(receivers[1].get(ns + "name").endswith(".TTCompactWidget"))
             private = application.findall("activity")[1]
             self.assertEqual(private.get(ns + "exported"), "false")
             self.assertEqual(private.get(ns + "name"), "com.ttvpn.tt_vpn.WidgetToggleActivity")
@@ -35,7 +38,18 @@ class WidgetGeneratorTests(unittest.TestCase):
             self.assertEqual(info.get(ns + "updatePeriodMillis"), "0")
             layout = ET.parse(main / "res/layout/tt_widget.xml").getroot()
             self.assertEqual(layout[0].get(ns + "src"), "@drawable/tt_launcher_art")
+            compact = ET.parse(main / "res/xml/tt_widget_compact_info.xml").getroot()
+            self.assertEqual(compact.get(ns + "targetCellWidth"), "1")
+            self.assertEqual(compact.get(ns + "targetCellHeight"), "1")
+            root = ET.parse(main / "res/layout/tt_widget_compact.xml").getroot()
+            self.assertEqual(root.get(ns + "background"), "@drawable/tt_compact_unknown")
+            self.assertEqual(len(root), 1)
+            self.assertEqual(root[0].get(ns + "src"), "@drawable/tt_launcher_art")
+            for name in ("connected", "pending", "off", "unknown"):
+                self.assertIsNotNone(ET.parse(main / f"res/drawable/tt_compact_{name}.xml").getroot().find("stroke"))
             kotlin = (activity.parent / "TTWidget.kt").read_text(encoding="utf-8")
+            self.assertIn('"connected" -> R.drawable.tt_compact_connected', kotlin)
+            self.assertIn('else -> R.drawable.tt_compact_unknown', kotlin)
             self.assertIn("FLAG_IMMUTABLE", kotlin)
             self.assertIn("WidgetAction.mark()", kotlin)
             self.assertIn("WidgetAction.take()", activity.read_text(encoding="utf-8"))
