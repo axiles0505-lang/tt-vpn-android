@@ -15,6 +15,7 @@ class TTApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'TT VPN',
+    debugShowCheckedModeBanner: false,
     theme: ThemeData.dark(useMaterial3: true).copyWith(
       colorScheme: ColorScheme.fromSeed(
         seedColor: const Color(0xffe53935), brightness: Brightness.dark),
