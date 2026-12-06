@@ -8,6 +8,11 @@ class ProbeResult {
   const ProbeResult(this.address, this.responseTime);
 }
 
+/// Reachability evidence is time-limited, not continuous VPN protection.
+const probeFreshnessWindow = Duration(minutes: 1);
+bool isFreshProbe(Duration? age) =>
+    age != null && !age.isNegative && age < probeFreshnessWindow;
+
 String parsePublicAddress(String body) {
   final decoded = jsonDecode(body);
   final value = decoded is Map<String, dynamic> ? decoded['ip'] : null;

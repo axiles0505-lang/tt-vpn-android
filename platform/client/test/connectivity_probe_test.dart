@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/connectivity_probe.dart';
 
 void main() {
+  test('probe evidence expires at one minute and cannot be unknown or negative', () {
+    expect(isFreshProbe(null), isFalse);
+    expect(isFreshProbe(const Duration(milliseconds: -1)), isFalse);
+    expect(isFreshProbe(Duration.zero), isTrue);
+    expect(isFreshProbe(const Duration(milliseconds: 59999)), isTrue);
+    expect(isFreshProbe(const Duration(minutes: 1)), isFalse);
+    expect(isFreshProbe(const Duration(minutes: 10)), isFalse);
+  });
+  test('cancelled automatic check sends no further requests', () async {
+    var foreground = true;
+    var calls = 0;
+    final result = await probeWithRetry(isCurrent: () => foreground,
+      wait: (_) async { foreground = false; },
+      attempt: () async { calls++; throw StateError('unexpected request'); });
+    expect(result, isNull);
+    expect(calls, 0);
+  });
   test('parse IPv4 and IPv6', () {
     expect(parsePublicAddress('{"ip":"203.0.113.10"}'), '203.0.113.10');
     expect(parsePublicAddress('{"ip":"2001:db8::1"}'), '2001:db8::1');

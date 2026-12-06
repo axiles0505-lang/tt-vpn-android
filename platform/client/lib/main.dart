@@ -235,9 +235,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = _foreground;
     _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground) { if (mounted) setState(_stopTraffic); }
-    else { unawaited(_pollTraffic()); }
+    if (!_foreground && wasForeground && mounted) {
+      setState(() {
+        _stopTraffic();
+        _probeEpoch++;
+        _probe = null;
+        _probeMessage = '';
+        _probeAge.stop();
+        _probeAge.reset();
+      });
+    } else if (_foreground && !wasForeground) {
+      unawaited(_pollTraffic());
+      _maybeAutoProbe();
+    }
     if (!_foreground && _retryTimer != null) {
       _retryTimer?.cancel();
       if (mounted) setState(() => _retryTimer = null);
@@ -247,6 +259,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _compact = false;
   bool _showAdvanced = false;
   ProbeResult? _probe;
+  final Stopwatch _probeAge = Stopwatch();
+  bool get _probeFresh => _probe != null && isFreshProbe(_probeAge.elapsed);
   String _probeMessage = '';
   bool _probing = false;
   int _probeEpoch = 0;
@@ -359,7 +373,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   bool _storeFailed = false;
   bool get _android => defaultTargetPlatform == TargetPlatform.android;
-  bool get _verified => _ready && _connected && _probe != null;
+  bool get _verified => _ready && _connected && _probeFresh;
 
   Future<void> _restoreProfiles() async {
     if (!_android || _storeLoaded) return;
@@ -430,7 +444,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void _maybeAutoProbe() {
-    if (!mounted || !_autoProbe || !_ready || !_connected ||
+    if (!mounted || !_foreground || !_autoProbe || !_ready || !_connected ||
         _busy || _probing || _autoProbeEpoch == _probeEpoch) return;
     _autoProbeEpoch = _probeEpoch;
     unawaited(_checkInternet(automatic: true));
@@ -1045,16 +1059,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _checkInternet({bool automatic = false}) async {
-    if (_busy || _probing || !_ready || !(_connected || _idle)) return;
+    if (_busy || _probing || !_ready || !(_connected || _idle) ||
+        (automatic && !_foreground)) return;
     final epoch = _probeEpoch;
     final measured = _connected ? _profiles.selected : null;
-    setState(() { _probing = true; _probe = null; _probeMessage = ''; });
+    setState(() {
+      _probing = true; _probe = null; _probeMessage = '';
+      _probeAge.stop(); _probeAge.reset();
+    });
     try {
       final result = automatic
-        ? await probeWithRetry(isCurrent: () => mounted && epoch == _probeEpoch && _connected && _autoProbe)
+        ? await probeWithRetry(isCurrent: () => mounted && _foreground && epoch == _probeEpoch && _connected && _autoProbe)
         : await probeConnectivity();
       if (result != null && mounted && epoch == _probeEpoch) setState(() {
         _probe = result;
+        _probeAge.reset(); _probeAge.start();
         if (measured != null && _connected && identical(measured, _profiles.selected)) {
           _smartHistory.record(measured, result.responseTime);
         }
@@ -1159,7 +1178,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.12.1 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
+        actions: [Padding(padding: const EdgeInsets.only(right: 20), child: Center(child: Text('0.13.0 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -1196,7 +1215,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             if (_connected) Text(_verified
               ? tt('HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}', 'HTTPS: ${_probe!.responseTime.inMilliseconds} ms · IP: ${_probe!.address}')
               : _probing ? tt('Проверяем интернет…', 'Checking internet…')
-              : _probeMessage.isNotEmpty ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
+              : _probe != null ? tt('Последняя проверка устарела', 'Last check is stale')
+               : _probeMessage.isNotEmpty ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
               textAlign: TextAlign.center, style: TextStyle(color: ttMuted(context), fontSize: 12)),
             if (_connected && !_verified && !_probing)
               Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
@@ -1264,7 +1284,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.12.1 DEV'),
+              appVersion: '0.13.0 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1297,8 +1317,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 }),
               const SizedBox(height: 8),
               SwitchListTile(contentPadding: EdgeInsets.zero,
-                title: Text(tt('Автопроверка при подключении', 'Automatic connection test')),
-                subtitle: Text(tt('До трёх HTTPS-проверок ipify.org при запуске. Можно отключить.', 'Up to three HTTPS checks against ipify.org at startup. Can be disabled.')),
+                title: Text(tt('Автопроверка соединения', 'Automatic connection test')),
+                subtitle: Text(tt('До трёх HTTPS-проверок ipify.org при подключении и возвращении в приложение. Результат актуален 1 минуту. Можно отключить.', 'Up to three HTTPS checks against ipify.org on connection and app resume. Results are fresh for 1 minute. Can be disabled.')),
                 value: _autoProbe,
                 onChanged: (value) {
                   setState(() { _autoProbe = value; if (value) _autoProbeEpoch = null; });
@@ -1311,7 +1331,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ? _checkInternet : null,
                 child: Text(_probing ? tt('Проверяем…', 'Checking…') : tt('Проверить интернет и IP', 'Check internet and IP'))),
               if (_probe != null) ...[
-                Text(tt('HTTPS-запрос выполнен', 'HTTPS request succeeded')),
+                Text(_probeFresh ? tt('HTTPS-запрос выполнен', 'HTTPS request succeeded') : tt('Последняя HTTPS-проверка устарела', 'Last HTTPS check is stale')),
                 SelectableText(tt('Внешний IP: ${_probe!.address}', 'Public IP: ${_probe!.address}')),
                 Text(tt('Время HTTPS-ответа: ${_probe!.responseTime.inMilliseconds} мс', 'HTTPS response time: ${_probe!.responseTime.inMilliseconds} ms')),
               ],
