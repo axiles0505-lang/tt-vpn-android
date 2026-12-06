@@ -39,9 +39,8 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> with WidgetsBindingObserver {
+class _HomeState extends State<Home> {
   static const _widgetChannel = MethodChannel('com.ttvpn.platform/widget');
-  bool _takingWidgetAction = false;
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
@@ -62,14 +61,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final Stopwatch _elapsed = Stopwatch();
   bool get _connected => _status.state == VpnConnectionState.connected;
 
-  Future<void> _publishWidgetState({bool unknown = false}) async {
+  Future<void> _syncWidgetProfile() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
-    final state = unknown || !_ready ||
-        (_idle && _profile == null) ? 'unknown' : _status.state.name;
     try {
-      await _widgetChannel.invokeMethod<void>('setState', state);
+      await _widgetChannel.invokeMethod<bool>('selectProfile', _ready ? _profile : null);
     } catch (_) {
-      // The widget bridge is optional on development hosts.
+      // Optional Android widget bridge is not required by desktop builds.
     }
   }
 
@@ -86,7 +83,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       _status = value;
     });
-    unawaited(_publishWidgetState());
   }
 
   String get _duration {
@@ -124,50 +120,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      WidgetsBinding.instance.addObserver(this);
-      _widgetChannel.setMethodCallHandler((call) async {
-        if (call.method == 'actionAvailable') await _consumeWidgetAction();
-      });
-    }
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _connected) setState(() {});
     });
-    unawaited(_run(_initialize).then((_) => _consumeWidgetAction()));
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_consumeWidgetAction());
-  }
-
-  Future<void> _consumeWidgetAction() async {
-    if (!mounted || !_ready || _takingWidgetAction ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-    _takingWidgetAction = true;
-    try {
-      final requested = await _widgetChannel.invokeMethod<bool>('takeAction') ?? false;
-      if (!requested || !mounted || _busy ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-      setState(() => _tab = 0);
-      await _run(() async {
-        final status = await _vpn.getStatus();
-        if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-        _applyStatus(status);
-        if (_active) {
-          await _disconnect();
-        } else if (_idle && _profile != null) {
-          await _connect();
-        } else if (_idle) {
-          setState(() => _message = 'Выберите профиль для подключения с виджета.');
-        }
-      });
-    } catch (_) {
-      // The widget is optional; its absence must not break normal operation.
-    } finally {
-      _takingWidgetAction = false;
-    }
+    unawaited(_run(_initialize));
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -182,7 +138,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } finally {
       if (mounted) {
         setState(() => _busy = false);
-        unawaited(_publishWidgetState());
+        unawaited(_syncWidgetProfile());
       }
     }
   }
@@ -213,14 +169,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _elapsed.stop();
         _message = 'Состояние VPN неизвестно. Повторите проверку.';
       });
-      unawaited(_publishWidgetState(unknown: true));
+      unawaited(_syncWidgetProfile());
     });
     final core = await _vpn.getVersion();
     final status = await _vpn.getStatus();
     _applyStatus(status);
     if (mounted) {
       setState(() { _core = core; _ready = true; });
-      unawaited(_publishWidgetState());
+      unawaited(_syncWidgetProfile());
     }
   }
 
@@ -310,7 +266,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
                   setState(() => _profiles.select(item));
-                  unawaited(_publishWidgetState());
+                  unawaited(_syncWidgetProfile());
                 }
               }),
           ListTile(leading: const Icon(Icons.add_circle_outline),
@@ -347,7 +303,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _probe = null;
       _probeMessage = '';
     });
-    unawaited(_publishWidgetState());
+    unawaited(_syncWidgetProfile());
   }
 
   Future<void> _checkInternet() async {
@@ -388,11 +344,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      unawaited(_publishWidgetState(unknown: true));
-      WidgetsBinding.instance.removeObserver(this);
-      _widgetChannel.setMethodCallHandler(null);
-    }
     _timer?.cancel();
     _elapsed.stop();
     unawaited(_events?.cancel());
@@ -516,7 +467,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_profile != null) TextButton(
                 onPressed: !_busy && _idle ? () {
                   setState(_profiles.removeSelected);
-                  unawaited(_publishWidgetState());
+                  unawaited(_syncWidgetProfile());
                 } : null,
                 child: const Text('Удалить выбранный профиль')),
               if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
