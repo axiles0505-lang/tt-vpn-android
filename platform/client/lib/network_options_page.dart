@@ -13,6 +13,7 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
   late int? mtu = widget.initial.mtu;
   late int? keepAlive = widget.initial.quicKeepAlive;
   late QuicPmtu pmtu = widget.initial.quicPmtu;
+  late bool allowLan = widget.initial.allowLan;
 
   Widget choice<T>({required String title, required T value,
     required List<DropdownMenuItem<T>> items, required ValueChanged<T?> onChanged}) =>
@@ -44,6 +45,12 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
           DropdownMenuItem(value: n, child: Text('$n байт')),
       ], onChanged: (v) => setState(() => mtu = v == 0 ? null : v)),
       const Divider(),
+      SwitchListTile(contentPadding: EdgeInsets.zero,
+        title: const Text('Доступ к локальной сети (LAN)'),
+        subtitle: const Text('Разрешить прямые подключения к частным IP-адресам'),
+        value: allowLan, onChanged: (v) => setState(() => allowLan = v)),
+      const Text('Используйте только в доверенной сети. Частные адреса могут находиться не только в домашней сети. Трафик к ним может идти вне VPN; правила профиля имеют приоритет. Автопоиск устройств не добавляется.'),
+      const Divider(),
       const Text('QUIC · только Hysteria 2', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 16),
       choice<int>(title: 'Keep-alive', value: keepAlive ?? 0, items: [
@@ -58,10 +65,10 @@ class _NetworkOptionsPageState extends State<NetworkOptionsPage> {
       const Text('Изменяйте параметры по одному и сравнивайте стабильность. Ускорение не гарантируется. VLESS не меняется настройками QUIC.'),
       const SizedBox(height: 16),
       OutlinedButton(onPressed: () => setState(() {
-        dns = DnsPreference.profile; mtu = null; keepAlive = null; pmtu = QuicPmtu.profile;
+        dns = DnsPreference.profile; mtu = null; keepAlive = null; pmtu = QuicPmtu.profile; allowLan = false;
       }), child: const Text('Восстановить исходные параметры')),
       FilledButton(onPressed: () => Navigator.pop(context, NetworkOptions(
-        dns: dns, mtu: mtu, quicKeepAlive: keepAlive, quicPmtu: pmtu)),
+        dns: dns, mtu: mtu, quicKeepAlive: keepAlive, quicPmtu: pmtu, allowLan: allowLan)),
         child: const Text('Проверить и сохранить')),
     ]),
   );
