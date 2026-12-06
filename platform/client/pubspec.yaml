@@ -8,6 +8,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
   sing_box_flutter:
     git:
       url: https://github.com/idy/sing-box-flutter.git
