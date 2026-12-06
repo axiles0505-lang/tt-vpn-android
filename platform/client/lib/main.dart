@@ -26,6 +26,7 @@ import 'app_routing_page.dart';
 import 'diagnostic_journal.dart';
 import 'appearance.dart';
 import 'smart_connect.dart';
+import 'tcp_probe_page.dart';
 import 'server_list.dart';
 import 'recovery_policy.dart';
 import 'traffic_stats.dart';
@@ -1062,6 +1063,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ]));
   }
 
+  Future<void> _openTcpTests(List<LocalProfile> profiles) async {
+    if (!mounted || !_ready || _busy || !_idle || !_foreground) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+      TcpProbePage(profiles: List.unmodifiable(profiles),
+        canTest: () => mounted && _ready && !_busy && _idle && _foreground)));
+  }
+
   Widget _subscriptionGroup(SavedSubscription source) {
     final members = _subscriptions.members(source, _profiles);
     final usage = source.usage;
@@ -1074,6 +1082,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       subtitle: Text(tt('${members.length} серверов · ${source.uri.host}', '${members.length} servers · ${source.uri.host}')),
       children: [
         Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          IconButton(icon: const Icon(Icons.speed), tooltip: tt('TCP-проверка серверов', 'Server TCP test'),
+            onPressed: _ready && !_busy && _idle && members.isNotEmpty ? () => _openTcpTests(members) : null),
           IconButton(icon: const Icon(Icons.refresh), tooltip: tt('Обновить', 'Refresh'),
             onPressed: _canRefreshSubscription ? () => _run(() => _refreshSavedSubscription(source)) : null),
           IconButton(icon: const Icon(Icons.edit_outlined), tooltip: tt('Редактировать', 'Edit'),
@@ -1434,7 +1444,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.5 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.6 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1543,7 +1553,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.13.5 DEV'),
+              appVersion: '0.13.6 DEV'),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1566,6 +1576,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 12),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ДИАГНОСТИКА СЕТИ', 'NETWORK DIAGNOSTICS'), style: TextStyle(fontWeight: FontWeight.bold)),
+              ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.speed),
+                title: Text(tt('TCP-проверка серверов', 'Server TCP test')),
+                subtitle: Text(tt('Отдельно от HTTPS-проверки VPN. Только при отключённом TT VPN.', 'Separate from the VPN HTTPS check. Only while TT VPN is disconnected.')),
+                onTap: _ready && !_busy && _idle && _profiles.items.isNotEmpty ?
+                  () => _openTcpTests(_profiles.items) : null),
               if (_android) SwitchListTile(contentPadding: EdgeInsets.zero,
                 title: Text(tt('Повтор подключения при ошибке', 'Retry on connection error')),
                 subtitle: Text(tt('До 3 попыток при ошибке запуска, только в открытом приложении. Не блокирует трафик при обрыве.', 'Up to 3 startup retries, only while the app is open. Does not block traffic on failure.')),
