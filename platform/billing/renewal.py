@@ -36,6 +36,7 @@ class VerifiedPayment:
 class Renewal:
     expires_at: datetime
     provisioning_pending: bool
+    revision: int = 1
 
 
 class RenewalLedger:
@@ -74,10 +75,34 @@ class RenewalLedger:
                 raise ValueError("Order already paid; reconcile duplicate charge")
             current = self._accounts.get(order.account_id)
             base = max(now, current.expires_at) if current else now
-            result = Renewal(base + timedelta(days=order.plan.days), True)
+            result = Renewal(base + timedelta(days=order.plan.days), True,
+                             current.revision + 1 if current else 1)
             self._accounts[order.account_id] = result
             self._payments[payment.provider_id] = payment
             self._paid_orders[order.id] = payment.provider_id
+            return result
+
+    def confirm_gateway_activation(self, account_id: str, revision: int,
+                                   observed_expiry: datetime, now: datetime):
+        """Trusted server-side test hook, never a public client endpoint.
+
+        Future gateway adapter must read back the enabled account and expiry
+        from the correct gateway identity before calling. Reject stale work
+        after a new payment and do not revive expired access.
+        """
+        for value in (observed_expiry, now):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError("Timezone-aware time required")
+        with self._lock:
+            current = self._accounts.get(account_id)
+            if (current is None or revision != current.revision
+                    or observed_expiry != current.expires_at
+                    or now >= current.expires_at):
+                raise ValueError("Gateway confirmation does not match current entitlement")
+            if not current.provisioning_pending:
+                return current
+            result = Renewal(current.expires_at, False, current.revision)
+            self._accounts[account_id] = result
             return result
 
     def account_state(self, account_id: str):
