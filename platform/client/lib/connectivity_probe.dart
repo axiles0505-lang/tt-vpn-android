@@ -50,3 +50,26 @@ Future<ProbeResult> probeConnectivity() async {
     elapsed.stop();
   }
 }
+
+/// A bounded startup check: the native tunnel can be ready before DNS or
+/// its first remote connection is ready. Stop retrying when the session changes.
+Future<ProbeResult?> probeWithRetry({
+  required bool Function() isCurrent,
+  Future<ProbeResult> Function()? attempt,
+  Future<void> Function(Duration)? wait,
+}) async {
+  final run = attempt ?? probeConnectivity;
+  final pause = wait ?? (duration) => Future<void>.delayed(duration);
+  for (var index = 0; index < 3; index++) {
+    await pause(Duration(milliseconds: [600, 1000, 2000][index]));
+    if (!isCurrent()) return null;
+    try {
+      final result = await run();
+      return isCurrent() ? result : null;
+    } catch (_) {
+      if (!isCurrent()) return null;
+      if (index == 2) throw const HttpException('Startup checks failed');
+    }
+  }
+  return null;
+}
