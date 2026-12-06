@@ -1,7 +1,7 @@
 name: TT Android Smart Routing test APK
 on:
   push:
-    branches: [client-appearance]
+    branches: [client-appearance, happ-feature-parity]
     paths:
       - '.github/workflows/android-smart-routing.yml'
       - 'platform/client/pubspec.yaml'

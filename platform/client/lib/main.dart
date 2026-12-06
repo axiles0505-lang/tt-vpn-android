@@ -32,6 +32,9 @@ import 'recovery_policy.dart';
 import 'traffic_stats.dart';
 import 'network_options.dart';
 import 'network_options_page.dart';
+import 'extra_network.dart';
+import 'extra_network_page.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 void main() => runApp(const TTApp());
 
@@ -100,6 +103,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _smartHistory = SmartConnectHistory();
   final _recovery = RecoveryPolicy();
   NetworkOptions _networkOptions = const NetworkOptions();
+  ExtraNetwork _extraNetwork = const ExtraNetwork();
   final _subscriptions = SubscriptionCatalog();
   static const _trafficSupported = bool.fromEnvironment('TT_VPN_TRAFFIC_AVAILABLE', defaultValue: true);
   TrafficSample? _traffic;
@@ -302,7 +306,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final raw = _profile;
     if (raw == null || !_android) return raw;
     if (_routingInvalid || _storeFailed) throw StateError('Routing storage unavailable');
-    final configured = applyNetworkOptions(raw, _networkOptions);
+    final configured = applyExtraNetwork(applyNetworkOptions(raw, _networkOptions), _extraNetwork);
     final routing = _routing;
     if (routing == null) return configured;
     final installed = routing.mode == AppRoutingMode.all
@@ -310,6 +314,33 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       : (await _installedApps()).map((app) => app.packageId).toSet();
     return withAppRouting(configured, routing.mode, routing.packages, installed,
       ownPackage: 'com.ttvpn.platform');
+  }
+
+  Future<void> _editExtraNetwork() async {
+    if (!_android || !_ready || _busy || !_idle || _storeFailed || _profile == null) return;
+    final choice = await Navigator.of(context).push<ExtraNetwork>(MaterialPageRoute(
+      builder: (_) => ExtraNetworkPage(initial: _extraNetwork)));
+    if (!mounted || choice == null || !_idle || _busy) return;
+    await _run(() async {
+      final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
+      if (cleared != true || !mounted || !_idle) return;
+      final old = _extraNetwork;
+      _extraNetwork = choice;
+      try {
+        final effective = await _effectiveProfile();
+        if (effective == null) throw StateError('Missing profile');
+        await _vpn.checkConfig(effective);
+        _applyStatus(await _vpn.getStatus());
+        if (!mounted || !_idle) { _extraNetwork = old; return; }
+      } catch (_) {
+        _extraNetwork = old;
+        if (mounted) setState(() => _message = tt('Движок не принял новые маршруты или прокси. Сохранены прежние параметры.',
+          'Core rejected routes or proxies. Previous settings retained.'));
+        return;
+      }
+      setState(() => _smartHistory.clear());
+      await _saveProfiles();
+    });
   }
 
   Future<void> _editNetworkOptions() async {
@@ -408,6 +439,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           _subscriptions.put(SavedSubscription.fromJson(data['savedSubscription']));
         }
         _networkOptions = NetworkOptions.fromJson(data['networkOptions']);
+        _extraNetwork = ExtraNetwork.fromJson(data['extraNetwork']);
         _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
         appFontSize.value = parseFontSize(data['fontSize']);
@@ -445,6 +477,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'fontSize': appFontSize.value.name,
         'language': appLanguage.value.name,
         'networkOptions': _networkOptions.toJson(),
+        'extraNetwork': _extraNetwork.toJson(),
         'subscriptions': _subscriptions.snapshot(_profiles),
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
@@ -671,6 +704,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     if (mounted) setState(() => _message = tt('Скопировано. Удалите секретные данные из буфера после использования.',
       'Copied. Clear credentials from the clipboard after use.'));
+  }
+
+  Future<void> _showExportQr(String value) async {
+    if (utf8.encode(value).length > 2200) {
+      if (mounted) setState(() => _message = tt('Конфигурация слишком большая для QR-кода. Используйте JSON.',
+        'Configuration too large for QR. Use JSON.'));
+      return;
+    }
+    if (!mounted || _storeFailed || !await _confirmExport() || !mounted) return;
+    await showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: Text(tt('QR-код для импорта', 'Import QR code')),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        QrImageView(data: value, size: 248, backgroundColor: Colors.white,
+          errorCorrectionLevel: QrErrorCorrectLevel.L,
+          errorStateBuilder: (context, error) => Text(tt('QR-код недоступен.', 'QR unavailable.'))),
+        Text(tt('Содержит секретные данные. Не публикуйте.', 'Contains credentials. Do not publish.')),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(tt('Закрыть', 'Close')))],
+    ));
+  }
+
+  Future<void> _shareExport(String value) async {
+    if (!_android || !mounted || _storeFailed || !await _confirmExport() || !mounted) return;
+    await _widgetChannel.invokeMethod<bool>('shareSensitive', value);
   }
 
   Future<void> _saveExport(String data, String name) async {
@@ -1088,6 +1145,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             onPressed: _canRefreshSubscription ? () => _run(() => _refreshSavedSubscription(source)) : null),
           IconButton(icon: const Icon(Icons.edit_outlined), tooltip: tt('Редактировать', 'Edit'),
             onPressed: _busy || _storeFailed || !_idle ? null : () => _run(() => _editSubscription(source))),
+          IconButton(icon: const Icon(Icons.qr_code), tooltip: tt('QR подписки', 'Subscription QR'),
+            onPressed: _busy || _storeFailed ? null : () => _run(() => _showExportQr(source.uri.toString()))),
           IconButton(icon: const Icon(Icons.copy), tooltip: tt('Копировать ссылку', 'Copy URL'),
             onPressed: _busy || _storeFailed ? null : () => _run(() => _copyExport(source.uri.toString()))),
         ]),
@@ -1281,6 +1340,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       while (_profiles.selected != null) { _profiles.removeSelected(); }
       _routing = null;
       _networkOptions = const NetworkOptions();
+      _extraNetwork = const ExtraNetwork();
       _subscriptions.clear();
       _routingInvalid = false;
       _routingRevision++;
@@ -1427,6 +1487,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 case 'json': if (_idle) unawaited(_run(_pasteJson)); break;
                 case 'file': if (_idle) unawaited(_run(_import)); break;
                 case 'copy': if (selected != null) unawaited(_run(() => _copyExport(selected.config))); break;
+                case 'exportQr': if (selected != null) unawaited(_run(() => _showExportQr(selected.config))); break;
+                case 'share': if (selected != null) unawaited(_run(() => _shareExport(selected.config))); break;
                 case 'save': if (selected != null) unawaited(_run(() => _saveExport(selected.config, 'tt-vpn-server.json'))); break;
                 case 'library': if (_profiles.items.isNotEmpty) unawaited(_run(() => _saveExport(encodeLibraryExport(_profiles.items), 'tt-vpn-servers.json'))); break;
               }
@@ -1440,11 +1502,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               PopupMenuItem(value: 'file', enabled: _idle, child: Text(tt('Импорт файла', 'Import file'))),
               const PopupMenuDivider(),
               PopupMenuItem(value: 'copy', enabled: _profile != null, child: Text(tt('Копировать JSON', 'Copy JSON'))),
+              PopupMenuItem(value: 'exportQr', enabled: _profile != null, child: Text(tt('Показать QR сервера', 'Show server QR'))),
+              if (_android) PopupMenuItem(value: 'share', enabled: _profile != null, child: Text(tt('Поделиться JSON', 'Share JSON'))),
               if (_android) PopupMenuItem(value: 'save', enabled: _profile != null, child: Text(tt('Сохранить JSON сервера', 'Save server JSON'))),
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.13.6 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.0 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1553,7 +1617,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.13.6 DEV'),
+              appVersion: '0.14.0 DEV'),
+            if (_android) _panel(Column(children: [
+              ListTile(leading: const Icon(Icons.route),
+                title: Text(tt('Proxy / Direct / Block · Inbounds', 'Proxy / Direct / Block · Inbounds')),
+                subtitle: Text(tt('Домены, CIDR, SOCKS5 и HTTP', 'Domains, CIDR, SOCKS5 and HTTP')),
+                onTap: _ready && !_busy && _idle && !_storeFailed && _profile != null ? _editExtraNetwork : null),
+              ListTile(leading: const Icon(Icons.battery_charging_full),
+                title: Text(tt('Фоновая активность', 'Background activity')),
+                subtitle: Text(tt('Открыть системные настройки приложения', 'Open Android app settings')),
+                onTap: () => _run(() async { await _widgetChannel.invokeMethod<bool>('openAppSettings'); })),
+            ])),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),

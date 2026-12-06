@@ -67,6 +67,28 @@ class MainActivity : FlutterActivity() {
                     "vpnProtectionStatus" -> TTWidgetRuntime.protectionStatus {
                         result.success(it)
                     }
+                    "openAppSettings" -> {
+                        try {
+                            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + packageName)))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.error("app_settings", "App settings unavailable", null)
+                        }
+                    }
+                    "shareSensitive" -> {
+                        try {
+                            val value = requireNotNull(call.arguments as? String)
+                            require(value.toByteArray(Charsets.UTF_8).size <= 512 * 1024)
+                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, value)
+                            }, "TT VPN"))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.error("share_failed", "Could not open share chooser", null)
+                        }
+                    }
                     "openVpnSettings" -> {
                         try {
                             startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
