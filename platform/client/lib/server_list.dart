@@ -40,7 +40,11 @@ List<LocalProfile> visibleServers(ProfileLibrary library, SmartConnectHistory hi
         if (result != 0) return result;
       }
     }
-    final result = a.label.toLowerCase().compareTo(b.label.toLowerCase());
+    String name(LocalProfile item) {
+      final flag = profileCountryFlag(item.label);
+      return (flag == null ? item.label : item.label.replaceFirst(flag, '')).trim().toLowerCase();
+    }
+    final result = name(a).compareTo(name(b));
     // Use library order, not confidential configuration text, for exact ties.
     return result != 0 ? result : order[a]!.compareTo(order[b]!);
   });
