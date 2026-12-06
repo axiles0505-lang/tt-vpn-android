@@ -10,11 +10,13 @@ class SettingsSections extends StatelessWidget {
   final bool canReset;
   final VoidCallback onReset;
   final String? coreVersion;
+  final String appVersion;
+  final Widget? appRouting;
 
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
-    required this.coreVersion});
+    required this.coreVersion, this.appVersion = '0.11.1 DEV', this.appRouting});
 
   Widget _group(String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -45,8 +47,7 @@ class SettingsSections extends StatelessWidget {
           value: showAdvanced, onChanged: onAdvanced),
       ]),
       _group('НАСТРОЙКИ ТУННЕЛЯ', [
-        _info('Маршрутизация', 'По импортированной конфигурации sing-box', icon: Icons.alt_route),
-        _info('Прокси для выбранных приложений', 'Отдельный редактор не подключён', icon: Icons.apps),
+        if (appRouting != null) appRouting!,
         _info('Защита при обрыве', 'Встроенное управление ещё не реализовано', icon: Icons.shield_outlined),
         if (showAdvanced) ...[
           _info('Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
@@ -63,11 +64,11 @@ class SettingsSections extends StatelessWidget {
         ],
         ListTile(leading: const Icon(Icons.delete_outline, color: Color(0xffe57373)),
           title: const Text('Сброс локальных профилей'),
-          subtitle: const Text('Удаление конфигураций из памяти приложения'),
+          subtitle: const Text('Удаление локальных конфигураций и настроек'),
           enabled: canReset, onTap: canReset ? onReset : null),
       ]),
       _group('ИНФОРМАЦИЯ', [
-        _info('TT VPN', '0.10.1 DEV · sing-box ${coreVersion ?? "не инициализирован"}',
+        _info('TT VPN', '$appVersion · sing-box ${coreVersion ?? "не инициализирован"}',
           icon: Icons.info_outline),
         const ExpansionTile(title: Text('FAQ'), children: [
           Padding(padding: EdgeInsets.all(16), child: Text(
