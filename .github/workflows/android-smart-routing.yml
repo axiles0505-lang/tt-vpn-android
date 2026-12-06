@@ -1,5 +1,9 @@
 name: TT Android Smart Routing test APK
 on:
+  push:
+    branches: [client-appearance]
+    paths:
+      - '.github/workflows/android-smart-routing.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -53,6 +57,7 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      - run: python tool/patch_widget_runtime.py --check-always-on
       - name: Integrate Android widget runtime
         if: matrix.platform == 'android'
         run: python tool/patch_widget_runtime.py
@@ -94,6 +99,12 @@ jobs:
               print(report)
               Path("apk-size-report.txt").write_text(report)
           PY
+      - name: Verify development APK signature
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          apksigner="$(find "$sdk_root/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$apksigner"
+          "$apksigner" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: tt-vpn-android-arm64-routing-dev
