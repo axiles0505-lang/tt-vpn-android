@@ -6,6 +6,7 @@ Implemented foundation:
 - Read Android API 29+ VpnService.isAlwaysOn and isLockdownEnabled on the active service; unknown if there is no active service or no supported API.
 - System VPN settings entry point. No privileged settings writes.
 - Staged AlwaysOnConfigStore (AES-GCM, Android Keystore, atomic no-backup file, after unlock only); not currently called or copied into the SDK.
+- Staged native lifecycle transformation: exact live configuration captured on successful start, system-only restoration requires OS Always-on and an existing encrypted profile, and explicit stop/revocation attempt to invalidate restart storage. CI checks the patch anchors against the pinned SDK without installing it. This is not compiled or activated; consent wiring, robust invalidation and error handling are still required.
 
 Required integration before opt-in:
 1. Persist the exact effective configuration only after explicit restart consent and validated native start, preserving per-app routing. Never restart a different or stale profile. Invalidate before changing routing, deleting profiles, reset or permission revocation.
