@@ -17,6 +17,27 @@ Map<String, dynamic> example() => {
   ]
 };
 void main() {
+  test('accepts known Happ Hysteria 2 tuning and single-item JSON array', () {
+    final x = example();
+    final stream = x['outbounds'][0]['streamSettings'];
+    stream['tlsSettings']['enableSessionResumption'] = false;
+    stream['tlsSettings']['fingerprint'] = 'hellofirefox_120';
+    stream['finalmask'] = {'quicParams': {
+      'debug': false, 'congestion': 'bbr', 'keepAlivePeriod': 30,
+      'disablePathMTUDiscovery': true,
+    }};
+    final parsed = parseClipboardProfile(jsonEncode([x]));
+    expect(parsed.converted, true);
+    expect(jsonDecode(parsed.config)['outbounds'][0]['tls']['insecure'], false);
+  });
+  test('rejects unknown masks and non-BBR congestion', () {
+    final x = example();
+    final stream = x['outbounds'][0]['streamSettings'];
+    stream['finalmask'] = {'udp': [{'type': 'unknown'}]};
+    expect(() => parseClipboardProfile(jsonEncode(x)), throwsFormatException);
+    stream['finalmask'] = {'quicParams': {'congestion': 'brutal'}};
+    expect(() => parseClipboardProfile(jsonEncode(x)), throwsFormatException);
+  });
   test('converts only the remote server and uses strict TLS and tunneled DNS', () {
     final parsed = parseClipboardProfile(jsonEncode(example()));
     expect(parsed.converted, true);
