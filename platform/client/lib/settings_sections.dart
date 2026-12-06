@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'language.dart';
 import 'appearance.dart';
 
 /// Settings presentation only. Tunnel options are not written unless supported
@@ -17,12 +18,13 @@ class SettingsSections extends StatelessWidget {
   final Widget? appRouting;
   final Widget? protection;
   final Widget? networkOptions;
+  final ValueChanged<AppLanguage>? onLanguage;
 
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
     required this.coreVersion, this.appVersion = '0.11.5 DEV', this.appRouting,
-    this.themeMode = ThemeMode.dark, this.onTheme, this.protection, this.networkOptions});
+    this.themeMode = ThemeMode.dark, this.onTheme, this.protection, this.networkOptions, this.onLanguage});
 
   Widget _group(BuildContext context, String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -42,63 +44,74 @@ class SettingsSections extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _group(context, 'ИНТЕРФЕЙС', [
-        _info(context, 'Язык', 'Русский · другие языки пока недоступны', icon: Icons.language),
+      _group(context, tt('ИНТЕРФЕЙС', 'INTERFACE'), [
+        ListTile(leading: const Icon(Icons.language),
+          title: Text(tt('Язык', 'Language')),
+          trailing: DropdownButton<AppLanguage>(
+            value: appLanguage.value,
+            items: const [
+              DropdownMenuItem(value: AppLanguage.ru, child: Text('Русский')),
+              DropdownMenuItem(value: AppLanguage.en, child: Text('English')),
+            ],
+            onChanged: onLanguage == null ? null : (value) {
+              if (value != null) onLanguage!(value);
+            },
+          )),
         ListTile(leading: const Icon(Icons.dark_mode_outlined),
-          title: const Text('Тема оформления'),
+          title: Text(tt('Тема оформления', 'Theme')),
           trailing: DropdownButton<ThemeMode>(
             value: themeMode,
-            items: const [
-              DropdownMenuItem(value: ThemeMode.dark, child: Text('Тёмная')),
-              DropdownMenuItem(value: ThemeMode.light, child: Text('Светлая')),
-              DropdownMenuItem(value: ThemeMode.system, child: Text('Системная')),
+            items: [
+              DropdownMenuItem(value: ThemeMode.dark, child: Text(tt('Тёмная', 'Dark'))),
+              DropdownMenuItem(value: ThemeMode.light, child: Text(tt('Светлая', 'Light'))),
+              DropdownMenuItem(value: ThemeMode.system, child: Text(tt('Системная', 'System'))),
             ],
             onChanged: onTheme == null ? null : (value) {
               if (value != null) onTheme!(value);
             },
           )),
-        SwitchListTile(title: const Text('Компактный главный экран'),
-          subtitle: const Text('Уменьшить кнопку подключения и отступы'),
+        SwitchListTile(title: Text(tt('Компактный главный экран', 'Compact home screen')),
+          subtitle: Text(tt('Уменьшить кнопку подключения и отступы', 'Reduce the connection button and spacing')),
           value: compact, onChanged: onCompact),
-        SwitchListTile(title: const Text('Расширенные настройки'),
-          subtitle: const Text('Показывать технические параметры и ограничения'),
+        SwitchListTile(title: Text(tt('Расширенные настройки', 'Advanced settings')),
+          subtitle: Text(tt('Показывать технические параметры и ограничения', 'Show technical options and limitations')),
           value: showAdvanced, onChanged: onAdvanced),
       ]),
-      _group(context, 'НАСТРОЙКИ ТУННЕЛЯ', [
+      _group(context, tt('НАСТРОЙКИ ТУННЕЛЯ', 'TUNNEL SETTINGS'), [
         if (appRouting != null) appRouting!,
         if (protection != null) protection!
-        else _info(context, 'Защита при обрыве', 'Системная защита для этой платформы ещё не подключена', icon: Icons.shield_outlined),
+        else _info(context, tt('Защита при обрыве', 'Connection loss protection'), tt('Системная защита для этой платформы ещё не подключена', 'System protection is not yet available on this platform'), icon: Icons.shield_outlined),
         if (showAdvanced) ...[
-          if (networkOptions == null) _info(context, 'Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
-          if (networkOptions == null) _info(context, 'Mux · TCP · XUDP', 'Определяются профилем'),
+          if (networkOptions == null) _info(context, tt('Фрагментация / шумы', 'Fragmentation / noise'), tt('Параметры Xray не переносятся автоматически в sing-box', 'Xray settings are not automatically transferred to sing-box')),
+          if (networkOptions == null) _info(context, 'Mux · TCP · XUDP', tt('Определяются профилем', 'Set by the profile')),
           if (networkOptions != null) networkOptions!
-          else _info(context, 'QUIC / тип IP / Inbounds', 'Определяются профилем'),
-          _info(context, 'TUN', 'Используется текущим движком; состояние зависит от VPN-службы'),
+          else _info(context, tt('QUIC / тип IP / Inbounds', 'QUIC / IP type / Inbounds'), tt('Определяются профилем', 'Set by the profile')),
+          _info(context, 'TUN', tt('Используется текущим движком; состояние зависит от VPN-службы', 'Used by the current core; status depends on the VPN service')),
         ],
       ]),
-      _group(context, 'ДОПОЛНИТЕЛЬНО', [
+      _group(context, tt('ДОПОЛНИТЕЛЬНО', 'ADDITIONAL'), [
         if (showAdvanced) ...[
-          if (networkOptions == null) _info(context, 'LAN', 'Определяется профилем'),
-          _info(context, 'Автозапуск', 'Не реализован'),
-          _info(context, 'Статистика', 'На Android счётчики ядра доступны на главном экране и в диагностике'),
+          if (networkOptions == null) _info(context, 'LAN', tt('Определяется профилем', 'Set by the profile')),
+          _info(context, tt('Автозапуск', 'Automatic startup'), tt('Не реализован', 'Not implemented')),
+          _info(context, tt('Статистика', 'Statistics'), tt('На Android счётчики ядра доступны на главном экране и в диагностике', 'Android core counters are available on the home screen and in diagnostics')),
         ],
         ListTile(leading: Icon(Icons.delete_outline, color: ttAccent(context)),
-          title: const Text('Сброс локальных профилей'),
-          subtitle: const Text('Удаление локальных конфигураций и настроек'),
+          title: Text(tt('Сброс локальных профилей', 'Reset local profiles')),
+          subtitle: Text(tt('Удаление локальных конфигураций и настроек', 'Delete local configurations and settings')),
           enabled: canReset, onTap: canReset ? onReset : null),
       ]),
-      _group(context, 'ИНФОРМАЦИЯ', [
-        _info(context, 'TT VPN', '$appVersion · sing-box ${coreVersion ?? "не инициализирован"}',
+      _group(context, tt('ИНФОРМАЦИЯ', 'INFORMATION'), [
+        _info(context, 'TT VPN', tt('$appVersion · sing-box ${coreVersion ?? "не инициализирован"}', '$appVersion · sing-box ${coreVersion ?? "not initialized"}'),
           icon: Icons.info_outline),
-        const ExpansionTile(title: Text('FAQ'), children: [
+        ExpansionTile(title: Text('FAQ'), children: [
           Padding(padding: EdgeInsets.all(16), child: Text(
-            'Добавьте принадлежащий вам sing-box JSON и выберите профиль. '
+            tt('Добавьте принадлежащий вам sing-box JSON и выберите профиль. '
             'Разрешите VPN при подключении. Запуск туннеля не гарантирует '
             'доступность сервера. Для проверки используйте диагностику сети. '
-            'Ключи не отправляйте в чат.')),
+            'Ключи не отправляйте в чат.', 'Add your own sing-box JSON and select a profile. Grant VPN permission when connecting. Starting the tunnel does not guarantee server availability. Use network diagnostics to check connectivity. Do not share keys in chat.'))),
         ]),
         if (showAdvanced)
-          _info(context, 'Схемы URL-адресов', 'HTTPS-импорт полного sing-box JSON; другие форматы пока не поддерживаются'),
+          _info(context, tt('Схемы URL-адресов', 'URL schemes'), tt('HTTPS-импорт JSON, VLESS и Hysteria 2; поддерживаются списки и Base64', 'HTTPS import of JSON, VLESS and Hysteria 2; lists and Base64 supported')),
       ]),
     ]);
 }
