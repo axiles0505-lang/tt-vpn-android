@@ -1,51 +1,158 @@
 package com.ttvpn.app
 
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.Config
+import java.io.BufferedReader
+import java.io.StringReader
+import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
 
-private val Background = Color(0xFF101114)
+private val Bg = Color(0xFF101114)
 private val Panel = Color(0xFF1B1D22)
-private val Accent = Color(0xFFE53935)
-private val Muted = Color(0xFF92959E)
+private val Red = Color(0xFFE53935)
+private val Green = Color(0xFF39C781)
+private val Muted = Color(0xFFADB0B9)
 private val White = Color(0xFFF7F7F8)
 
+// Test profiles live only in process memory; never log or persist private keys.
+private object Session {
+    private lateinit var controller: WireGuardController
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var profile: String? = null
+    var hasProfile by mutableStateOf(false)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var up by mutableStateOf(false)
+        private set
+    var message by mutableStateOf("")
+        private set
+
+    fun init(context: Context) {
+        if (!::controller.isInitialized) controller = WireGuardController(context.applicationContext)
+    }
+
+    fun refresh() { up = controller.state() == Tunnel.State.UP }
+
+    fun importProfile(context: Context, uri: Uri) {
+        if (busy || up) return
+        busy = true
+        message = ""
+        val resolver = context.applicationContext.contentResolver
+        worker.execute {
+            try {
+                val bytes = resolver.openInputStream(uri)?.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(4096)
+                    while (true) {
+                        val n = stream.read(buffer)
+                        if (n < 0) break
+                        require(out.size() + n <= 65536)
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: error("No file")
+                val value = bytes.toString(Charsets.UTF_8)
+                val parsed = Config.parse(BufferedReader(StringReader(value)))
+                require(parsed.peers.isNotEmpty())
+                main.post {
+                    profile = value
+                    hasProfile = true
+                    busy = false
+                    message = "Профиль загружен. Можно подключиться."
+                }
+            } catch (_: Exception) {
+                main.post { busy = false; message = "Не удалось прочитать профиль WireGuard." }
+            }
+        }
+    }
+
+    fun requestConsent() = controller.prepareVpnPermission()
+
+    fun denied() { message = "Разрешение VPN не предоставлено." }
+
+    fun toggle() {
+        if (busy) return
+        refresh()
+        val disconnect = up
+        val value = profile
+        if (!disconnect && value == null) return
+        busy = true
+        message = ""
+        worker.execute {
+            try {
+                if (disconnect) controller.disconnect() else controller.connect(requireNotNull(value))
+                main.post {
+                    refresh()
+                    busy = false
+                    message = if (up) "Туннель запущен. Доступ к серверу ещё не проверен." else "VPN отключён."
+                }
+            } catch (_: Exception) {
+                main.post {
+                    refresh()
+                    busy = false
+                    message = "Не удалось изменить состояние VPN. Проверьте профиль и сеть."
+                }
+            }
+        }
+    }
+
+    fun clear() {
+        if (busy || up) return
+        profile = null
+        hasProfile = false
+        message = "Профиль удалён из памяти."
+    }
+}
+
 class MainActivity : ComponentActivity() {
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) Session.importProfile(this, uri)
+    }
+    private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) Session.toggle() else Session.denied()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Session.init(this)
         setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Background
-                ) {
-                    HomeScreen()
+            MaterialTheme(colorScheme = darkColorScheme(primary = Red, surface = Panel, background = Bg)) {
+                Surface(color = Bg, modifier = Modifier.fillMaxSize()) {
+                    HomeScreen(
+                        onImport = { picker.launch(arrayOf("*/*")) },
+                        onToggle = {
+                            Session.refresh()
+                            if (Session.up) Session.toggle()
+                            else {
+                                val intent = Session.requestConsent()
+                                if (intent == null) Session.toggle() else consent.launch(intent)
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -53,128 +160,69 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun HomeScreen() {
+private fun HomeScreen(onImport: () -> Unit, onToggle: () -> Unit) {
+    LaunchedEffect(Unit) {
+        while (true) { Session.refresh(); delay(1000) }
+    }
+    val color = if (Session.up) Green else Red
+    val enabled = !Session.busy && (Session.up || Session.hasProfile)
+    val action = if (Session.up) "ОТКЛЮЧИТЬСЯ" else "ПОДКЛЮЧИТЬСЯ"
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Background)
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(Accent, RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(42.dp).background(Red, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                 Text("TT", color = White, fontWeight = FontWeight.Black, fontSize = 17.sp)
             }
-            Text(
-                text = "  VPN",
-                color = White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp
-            )
+            Text("  VPN", color = White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
             Spacer(Modifier.weight(1f))
-            Text("FREE", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("BETA 0.3", color = Muted, fontSize = 12.sp)
         }
-
-        Spacer(Modifier.height(52.dp))
-
         Text("ВАШЕ СОЕДИНЕНИЕ", color = Muted, fontSize = 12.sp, letterSpacing = 2.sp)
-        Spacer(Modifier.height(22.dp))
-
-        Box(
-            modifier = Modifier
-                .size(190.dp)
-                .border(1.dp, Accent.copy(alpha = 0.65f), CircleShape)
-                .padding(12.dp)
-                .border(1.dp, Accent.copy(alpha = 0.25f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("TT", color = Accent, fontSize = 46.sp, fontWeight = FontWeight.Black)
-                Text("VPN", color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-            }
-        }
-
-        Spacer(Modifier.height(26.dp))
-        Text("Защита ещё не включена", color = White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Сначала необходимо настроить VPN-сервер",
-            color = Muted,
-            fontSize = 14.sp
-        )
-
-        Spacer(Modifier.height(26.dp))
-        Button(
-            onClick = { /* Enabled only after a real server profile is available. */ },
-            enabled = false,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                disabledContainerColor = Accent.copy(alpha = 0.30f),
-                disabledContentColor = White.copy(alpha = 0.75f)
-            )
-        ) {
-            Text("ПОДКЛЮЧИТЬСЯ", fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Подключение станет доступно после выдачи серверного профиля",
-            color = Muted,
-            fontSize = 11.sp
-        )
-
-        Spacer(Modifier.height(28.dp))
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Panel,
-            shape = RoundedCornerShape(18.dp)
+            onClick = onToggle, enabled = enabled, shape = CircleShape,
+            color = color.copy(alpha = 0.09f),
+            border = BorderStroke(2.dp, color.copy(alpha = if (enabled) 1f else 0.45f)),
+            modifier = Modifier.size(148.dp)
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("ЛОКАЦИЯ", color = Muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("◎", color = Accent, fontSize = 22.sp)
-                    Text("  Автоматический выбор", color = White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    Text("›", color = Muted, fontSize = 24.sp)
+            Box(contentAlignment = Alignment.Center) {
+                if (Session.busy) CircularProgressIndicator(color = color, modifier = Modifier.size(36.dp))
+                else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("TT", color = color, fontSize = 40.sp, fontWeight = FontWeight.Black)
+                    Text("VPN", color = White, fontSize = 14.sp, letterSpacing = 3.sp)
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Accent.copy(alpha = 0.12f),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("TT VPN Premium", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "Серверные локации и дополнительные возможности появятся после настройки защищённой серверной инфраструктуры.",
-                    color = Muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp
-                )
+        Text(if (Session.up) "Туннель запущен" else "VPN отключён", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text(
+            if (Session.up) "Доступ к серверу не проверен" else if (Session.hasProfile) "Профиль готов к подключению" else "Импортируйте профиль WireGuard (.conf)",
+            color = Muted, textAlign = TextAlign.Center, fontSize = 14.sp
+        )
+        Button(onClick = onToggle, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.Black),
+            shape = RoundedCornerShape(14.dp)) { Text(action, fontWeight = FontWeight.Bold) }
+        if (Session.message.isNotEmpty()) Text(Session.message, color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("СЕРВЕР / ПРОФИЛЬ", color = Muted, fontSize = 12.sp)
+                Text(if (Session.hasProfile) "Пользовательский WireGuard" else "Сервер не настроен", color = White, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = onImport, enabled = !Session.busy && !Session.up, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (Session.hasProfile) "Заменить профиль" else "Импортировать .conf", color = White)
+                }
+                if (Session.hasProfile) TextButton(onClick = { Session.clear() }, enabled = !Session.busy && !Session.up) {
+                    Text("Удалить профиль", color = Muted)
+                }
+                Text("Ключи хранятся только в памяти приложения. После перезапуска процесса импорт потребуется снова.", color = Muted, fontSize = 12.sp)
             }
         }
-
-        Spacer(Modifier.weight(1f))
-        Text(
-            "WireGuard подключён к приложению. Реальный VPN-трафик пока не защищён.",
-            color = Muted,
-            fontSize = 10.sp
-        )
+        Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("TT VPN Premium", color = White, fontWeight = FontWeight.Bold)
+                Text("Выбор стран и дополнительные возможности появятся после подключения серверной инфраструктуры.", color = Muted, fontSize = 13.sp)
+            }
+        }
+        Text("WireGuard • Тестовая версия • 0.3.0", color = Muted, fontSize = 11.sp)
     }
 }
