@@ -415,7 +415,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     const red = Color(0xffe53935);
-    const green = Color(0xff35c780);
     // Green is reserved for verified traffic, not a native tunnel state.
     final color = !_ready || _active ? Colors.orangeAccent : red;
     final title = !_ready ? 'Статус неизвестен' :
@@ -426,8 +425,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final canConnect = !_busy && _ready && _idle && _profile != null;
     final canStop = !_busy && _active;
     final action = canStop ? () => _run(_disconnect) :
-      canConnect ? () => _run(_connect) :
-      !_busy && _ready && _idle ? _chooseProfile : null;
+      canConnect ? () => _run(_connect) : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -444,19 +442,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
+        actions: const [Padding(padding: EdgeInsets.only(right: 20), child: Center(child: Text('0.10.1 DEV', style: TextStyle(color: Colors.white54, fontSize: 12))))],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: IndexedStack(index: _tab, children: [
           _section([
-            const Center(child: Text('ВАШЕ СОЕДИНЕНИЕ',
-              style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11))),
-            const SizedBox(height: 22),
+            SizedBox(height: _compact ? 8 : 26),
             Center(child: Semantics(button: true, enabled: action != null,
-              label: _active ? 'Отключиться' : _profile == null ? 'Выбрать профиль' : 'Подключиться',
+              label: _active ? 'Отключиться' : 'Подключиться',
               child: InkWell(onTap: action, customBorder: const CircleBorder(),
-                child: Container(width: 184, height: 184,
+                child: Container(width: _compact ? 144 : 184, height: _compact ? 144 : 184,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(shape: BoxShape.circle,
                     border: Border.all(color: color.withValues(alpha: .28), width: 2)),
@@ -477,10 +473,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
-            Text(_connected ? 'Трафик не проверен'
-              : _profile == null ? 'Нажмите, чтобы выбрать профиль'
-              : 'Нажмите, чтобы подключиться',
-              textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+            if (_connected) const Text('Трафик не проверен',
+              textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12)),
             const SizedBox(height: 20),
             InkWell(borderRadius: BorderRadius.circular(20),
               onTap: _ready && !_busy && _idle ? _chooseProfile : null,
@@ -493,22 +487,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 const Text('СЕРВЕР', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
                 Text(_profiles.selected?.label ?? 'Выберите профиль', maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                Text(_protocol, style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                if (_profile != null) Text(_protocol, style: const TextStyle(fontSize: 12, color: Colors.white60)),
               ])),
               const Icon(Icons.chevron_right),
             ]))),
-            const SizedBox(height: 12),
-            if (!_compact) _panel(Column(children: [
-              _plannedSwitch(Icons.shield_outlined, 'Защита при обрыве', 'Не реализована в этой версии'),
-              const Divider(height: 20, color: Color(0xff30323b)),
-              _plannedSwitch(Icons.alt_route_rounded, 'Умная маршрутизация', 'Настройка появится после интеграции'),
-            ])),
-            const SizedBox(height: 12),
-            _panel(ListTile(contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.account_circle_outlined, color: green),
-              title: const Text('Моя подписка'), subtitle: const Text('Независимый личный кабинет'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => setState(() => _tab = 1))),
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
               child: const Text('Проверить движок')),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
@@ -524,26 +506,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               onAdvanced: (value) => setState(() => _showAdvanced = value),
               canReset: !_busy && _idle && _profiles.selected != null,
               onReset: () => unawaited(_resetProfiles()),
-              coreVersion: _core,
-              onSubscription: () => setState(() => _tab = 1)),
+              coreVersion: _core),
             const SizedBox(height: 16),
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
-              Text(_protocol),
               Text('Профилей в памяти: ${_profiles.items.length}'),
-              OutlinedButton(onPressed: _ready && !_busy && _idle ? _chooseProfile : null,
-                child: const Text('Выбрать профиль')),
-              if (_core != null) Text('Движок: $_core'),
-              OutlinedButton(onPressed: _ready && !_busy && _idle ? () => _run(_import) : null,
-                child: const Text('Импортировать sing-box JSON')),
+              const Text('Добавление и выбор профилей — в разделе VPN.'),
               if (_profile != null) TextButton(
                 onPressed: !_busy && _idle ? () {
                   setState(_profiles.removeSelected);
                   unawaited(_publishWidgetState());
                 } : null,
                 child: const Text('Удалить выбранный профиль')),
-              OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
+              if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
               const Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
                 style: TextStyle(color: Colors.white60, fontSize: 12)),
@@ -580,16 +556,4 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Widget _plannedSwitch(IconData icon, String title, String subtitle) => Row(
-    children: [
-      Icon(icon, color: Colors.white54), const SizedBox(width: 12),
-      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        Text(subtitle, style: const TextStyle(color: Colors.white54, fontSize: 11)),
-      ])),
-      const Switch(value: false, onChanged: null),
-    ],
-  );
 }
-
-
