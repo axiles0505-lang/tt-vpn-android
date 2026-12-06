@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'appearance.dart';
 
 /// Settings presentation only. Tunnel options are not written unless supported
 /// by the native engine. Never expose imported credentials in this view.
 class SettingsSections extends StatelessWidget {
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode>? onTheme;
   final bool compact;
   final ValueChanged<bool> onCompact;
   final bool showAdvanced;
@@ -16,29 +19,42 @@ class SettingsSections extends StatelessWidget {
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
-    required this.coreVersion, this.appVersion = '0.11.4 DEV', this.appRouting});
+    required this.coreVersion, this.appVersion = '0.11.5 DEV', this.appRouting,
+    this.themeMode = ThemeMode.dark, this.onTheme});
 
-  Widget _group(String title, List<Widget> children) => Column(
+  Widget _group(BuildContext context, String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
-        child: Text(title, style: const TextStyle(
-          color: Color(0xffe57373), fontWeight: FontWeight.w700, fontSize: 13))),
+        child: Text(title, style: TextStyle(
+          color: ttAccent(context), fontWeight: FontWeight.w700, fontSize: 13))),
       Card(child: Column(children: children)),
     ]);
 
-  Widget _info(String title, String detail, {IconData? icon}) => ListTile(
+  Widget _info(BuildContext context, String title, String detail, {IconData? icon}) => ListTile(
     leading: icon == null ? null : Icon(icon),
     title: Text(title), subtitle: Text(detail,
-      style: const TextStyle(color: Colors.white60, fontSize: 12)),
+      style: TextStyle(color: ttMuted(context), fontSize: 12)),
     dense: true,
   );
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _group('ИНТЕРФЕЙС', [
-        _info('Язык', 'Русский · другие языки пока недоступны', icon: Icons.language),
-        _info('Тема оформления', 'Фирменная тёмная', icon: Icons.dark_mode_outlined),
+      _group(context, 'ИНТЕРФЕЙС', [
+        _info(context, 'Язык', 'Русский · другие языки пока недоступны', icon: Icons.language),
+        ListTile(leading: const Icon(Icons.dark_mode_outlined),
+          title: const Text('Тема оформления'),
+          trailing: DropdownButton<ThemeMode>(
+            value: themeMode,
+            items: const [
+              DropdownMenuItem(value: ThemeMode.dark, child: Text('Тёмная')),
+              DropdownMenuItem(value: ThemeMode.light, child: Text('Светлая')),
+              DropdownMenuItem(value: ThemeMode.system, child: Text('Системная')),
+            ],
+            onChanged: onTheme == null ? null : (value) {
+              if (value != null) onTheme!(value);
+            },
+          )),
         SwitchListTile(title: const Text('Компактный главный экран'),
           subtitle: const Text('Уменьшить кнопку подключения и отступы'),
           value: compact, onChanged: onCompact),
@@ -46,29 +62,29 @@ class SettingsSections extends StatelessWidget {
           subtitle: const Text('Показывать технические параметры и ограничения'),
           value: showAdvanced, onChanged: onAdvanced),
       ]),
-      _group('НАСТРОЙКИ ТУННЕЛЯ', [
+      _group(context, 'НАСТРОЙКИ ТУННЕЛЯ', [
         if (appRouting != null) appRouting!,
-        _info('Защита при обрыве', 'Встроенное управление ещё не реализовано', icon: Icons.shield_outlined),
+        _info(context, 'Защита при обрыве', 'Встроенное управление ещё не реализовано', icon: Icons.shield_outlined),
         if (showAdvanced) ...[
-          _info('Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
-          _info('Mux · TCP · XUDP', 'Редактор параметров пока не реализован'),
-          _info('QUIC / тип IP / Inbounds', 'Определяются профилем; ручной редактор не подключён'),
-          _info('TUN', 'Используется текущим движком; состояние зависит от VPN-службы'),
+          _info(context, 'Фрагментация / шумы', 'Параметры Xray не переносятся автоматически в sing-box'),
+          _info(context, 'Mux · TCP · XUDP', 'Редактор параметров пока не реализован'),
+          _info(context, 'QUIC / тип IP / Inbounds', 'Определяются профилем; ручной редактор не подключён'),
+          _info(context, 'TUN', 'Используется текущим движком; состояние зависит от VPN-службы'),
         ],
       ]),
-      _group('ДОПОЛНИТЕЛЬНО', [
+      _group(context, 'ДОПОЛНИТЕЛЬНО', [
         if (showAdvanced) ...[
-          _info('LAN', 'Управление локальными подключениями не подключено'),
-          _info('Автозапуск', 'Не реализован'),
-          _info('Статистика', 'Счётчики трафика пока не подключены; журнал подключения доступен ниже'),
+          _info(context, 'LAN', 'Управление локальными подключениями не подключено'),
+          _info(context, 'Автозапуск', 'Не реализован'),
+          _info(context, 'Статистика', 'Счётчики трафика пока не подключены; журнал подключения доступен ниже'),
         ],
-        ListTile(leading: const Icon(Icons.delete_outline, color: Color(0xffe57373)),
+        ListTile(leading: Icon(Icons.delete_outline, color: ttAccent(context)),
           title: const Text('Сброс локальных профилей'),
           subtitle: const Text('Удаление локальных конфигураций и настроек'),
           enabled: canReset, onTap: canReset ? onReset : null),
       ]),
-      _group('ИНФОРМАЦИЯ', [
-        _info('TT VPN', '$appVersion · sing-box ${coreVersion ?? "не инициализирован"}',
+      _group(context, 'ИНФОРМАЦИЯ', [
+        _info(context, 'TT VPN', '$appVersion · sing-box ${coreVersion ?? "не инициализирован"}',
           icon: Icons.info_outline),
         const ExpansionTile(title: Text('FAQ'), children: [
           Padding(padding: EdgeInsets.all(16), child: Text(
@@ -78,7 +94,7 @@ class SettingsSections extends StatelessWidget {
             'Ключи не отправляйте в чат.')),
         ]),
         if (showAdvanced)
-          _info('Схемы URL-адресов', 'HTTPS-импорт полного sing-box JSON; другие форматы пока не поддерживаются'),
+          _info(context, 'Схемы URL-адресов', 'HTTPS-импорт полного sing-box JSON; другие форматы пока не поддерживаются'),
       ]),
     ]);
 }
