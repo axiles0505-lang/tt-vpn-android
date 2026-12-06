@@ -29,6 +29,38 @@ class ProfileLibrary {
     return item;
   }
 
+  Map<String, Object?> snapshot() => {
+    'version': 1,
+    'items': _items.map((item) => {'label': item.label, 'config': item.config}).toList(),
+    'selected': _selected == null ? null : _items.indexOf(_selected!),
+  };
+
+  /// Restore atomically after validating the entire stored snapshot.
+  void restore(Object? data) {
+    if (data is! Map || data['version'] != 1 || data['items'] is! List) {
+      throw const FormatException('Invalid profile storage');
+    }
+    final entries = data['items'] as List;
+    if (entries.length > 20) throw const FormatException('Too many stored profiles');
+    final restored = ProfileLibrary();
+    for (final entry in entries) {
+      if (entry is! Map || entry['label'] is! String || entry['config'] is! String) {
+        throw const FormatException('Invalid stored profile');
+      }
+      restored.add(entry['label'] as String, entry['config'] as String);
+    }
+    if (restored.items.length != entries.length) {
+      throw const FormatException('Duplicate stored profiles');
+    }
+    final selected = data['selected'];
+    if (entries.isEmpty ? selected != null :
+        selected is! int || selected < 0 || selected >= entries.length) {
+      throw const FormatException('Invalid selected profile');
+    }
+    _items..clear()..addAll(restored.items);
+    _selected = selected is int ? _items[selected] : null;
+  }
+
   void select(LocalProfile item) {
     if (!_items.contains(item)) throw ArgumentError('Unknown profile');
     _selected = item;
