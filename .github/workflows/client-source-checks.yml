@@ -28,5 +28,6 @@ jobs:
           channel: stable
       - run: python tool/test_android_widget.py
       - run: flutter pub get
+      - run: python tool/patch_widget_runtime.py --check-always-on
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
