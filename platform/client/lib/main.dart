@@ -62,6 +62,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final Stopwatch _elapsed = Stopwatch();
   bool get _connected => _status.state == VpnConnectionState.connected;
 
+  Future<void> _publishWidgetState({bool unknown = false}) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final state = unknown || !_ready ||
+        (_idle && _profile == null) ? 'unknown' : _status.state.name;
+    try {
+      await _widgetChannel.invokeMethod<void>('setState', state);
+    } catch (_) {
+      // The widget bridge is optional on development hosts.
+    }
+  }
+
   void _applyStatus(VpnStatus value) {
     if (!mounted) return;
     if (value.state == VpnConnectionState.connected) {
@@ -75,6 +86,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       _status = value;
     });
+    unawaited(_publishWidgetState());
   }
 
   String get _duration {
@@ -168,7 +180,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _message = 'Операция не выполнена. Проверьте разрешения, профиль и сборку.';
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        unawaited(_publishWidgetState());
+      }
     }
   }
 
@@ -198,11 +213,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _elapsed.stop();
         _message = 'Состояние VPN неизвестно. Повторите проверку.';
       });
+      unawaited(_publishWidgetState(unknown: true));
     });
     final core = await _vpn.getVersion();
     final status = await _vpn.getStatus();
     _applyStatus(status);
-    if (mounted) setState(() { _core = core; _ready = true; });
+    if (mounted) {
+      setState(() { _core = core; _ready = true; });
+      unawaited(_publishWidgetState());
+    }
   }
 
   Future<void> _import() async {
@@ -289,7 +308,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
               onTap: () {
                 Navigator.pop(sheetContext);
-                if (mounted && !_busy && _idle) setState(() => _profiles.select(item));
+                if (mounted && !_busy && _idle) {
+                  setState(() => _profiles.select(item));
+                  unawaited(_publishWidgetState());
+                }
               }),
           ListTile(leading: const Icon(Icons.add_circle_outline),
             title: const Text('Добавить профиль JSON'),
@@ -325,6 +347,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _probe = null;
       _probeMessage = '';
     });
+    unawaited(_publishWidgetState());
   }
 
   Future<void> _checkInternet() async {
@@ -366,6 +389,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     if (defaultTargetPlatform == TargetPlatform.android) {
+      unawaited(_publishWidgetState(unknown: true));
       WidgetsBinding.instance.removeObserver(this);
       _widgetChannel.setMethodCallHandler(null);
     }
@@ -514,7 +538,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               OutlinedButton(onPressed: _ready && !_busy && _idle ? () => _run(_import) : null,
                 child: const Text('Импортировать sing-box JSON')),
               if (_profile != null) TextButton(
-                onPressed: !_busy && _idle ? () => setState(_profiles.removeSelected) : null,
+                onPressed: !_busy && _idle ? () {
+                  setState(_profiles.removeSelected);
+                  unawaited(_publishWidgetState());
+                } : null,
                 child: const Text('Удалить выбранный профиль')),
               OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
