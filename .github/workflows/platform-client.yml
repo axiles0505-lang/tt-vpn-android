@@ -1,7 +1,7 @@
 name: TT Platform client smoke test
 on:
   push:
-    branches: [platform-integration, subscription-client, connectivity-diagnostics]
+    branches: [platform-integration, subscription-client, connectivity-diagnostics, subscription-import]
     paths:
       - 'platform/client/**'
       - '.github/workflows/platform-client.yml'
