@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'language.dart';
 import 'subscription.dart';
 
 /// Separate from native VPN lifecycle: account operations remain available
@@ -25,9 +26,9 @@ class _AccountPanelState extends State<AccountPanel> {
       final result = await SubscriptionApi(Uri.parse(_origin)).fetch(token);
       if (mounted) setState(() => _snapshot = result);
     } on SubscriptionUnauthorized {
-      if (mounted) setState(() => _message = 'Сессия истекла. Войдите в аккаунт заново.');
+      if (mounted) setState(() => _message = tt('Сессия истекла. Войдите в аккаунт заново.', 'Session expired. Sign in again.'));
     } catch (_) {
-      if (mounted) setState(() => _message = 'Не удалось проверить подписку. Проверьте доступность сайта и сетевые настройки.');
+      if (mounted) setState(() => _message = tt('Не удалось проверить подписку. Проверьте доступность сайта и сетевые настройки.', 'Could not check the subscription. Check site availability and network settings.'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -38,32 +39,33 @@ class _AccountPanelState extends State<AccountPanel> {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context); // Rebuild when language changes.
     final snapshot = _snapshot;
     final state = switch (snapshot?.state) {
-      SubscriptionState.none => 'Нет подписки',
-      SubscriptionState.expired => 'Подписка закончилась',
-      SubscriptionState.pendingActivation => 'Ожидается активация',
-      SubscriptionState.active => 'Подписка активна',
-      null => 'Статус не проверен',
+      SubscriptionState.none => tt('Нет подписки', 'No subscription'),
+      SubscriptionState.expired => tt('Подписка закончилась', 'Subscription expired'),
+      SubscriptionState.pendingActivation => tt('Ожидается активация', 'Activation pending'),
+      SubscriptionState.active => tt('Подписка активна', 'Subscription active'),
+      null => tt('Статус не проверен', 'Status unchecked'),
     };
     return Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('МОЯ ПОДПИСКА', style: Theme.of(context).textTheme.titleMedium),
+        Text(tt('МОЯ ПОДПИСКА', 'MY SUBSCRIPTION'), style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         Text(state),
         if (snapshot?.expiresAt != null)
-          Text('Действует до: ${snapshot!.expiresAt!.toLocal().toString().substring(0, 16)}'),
-        if (snapshot != null) const Text('Данные на момент проверки; не подтверждают связь с VPN-сервером.'),
-        if (snapshot?.canRenew == true) const Text('Продление возможно через независимый кабинет после его запуска.'),
-        const Text('Проверка аккаунта не требует активного VPN или Telegram. Системная блокировка прямого трафика может ограничить доступ.'),
+          Text(tt('Действует до: ${snapshot!.expiresAt!.toLocal().toString().substring(0, 16)}', 'Valid until: ${snapshot!.expiresAt!.toLocal().toString().substring(0, 16)}')),
+        if (snapshot != null) Text(tt('Данные на момент проверки; не подтверждают связь с VPN-сервером.', 'Data as of the last check; it does not confirm VPN server connectivity.')),
+        if (snapshot?.canRenew == true) Text(tt('Продление возможно через независимый кабинет после его запуска.', 'Renewal will be available through the independent account portal once launched.')),
+        Text(tt('Проверка аккаунта не требует активного VPN или Telegram. Системная блокировка прямого трафика может ограничить доступ.', 'Account checks do not require an active VPN or Telegram. System lockdown may restrict access.')),
         if (_origin.isEmpty)
-          const Text('Тестовый сервер аккаунтов не настроен.')
+          Text(tt('Тестовый сервер аккаунтов не настроен.', 'The test account server is not configured.'))
         else ...[
           TextField(controller: _token, obscureText: true,
             autocorrect: false, enableSuggestions: false, enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Тестовый токен сессии')),
+            decoration: InputDecoration(labelText: tt('Тестовый токен сессии', 'Test session token'))),
           OutlinedButton(onPressed: _busy ? null : _refresh,
-            child: Text(_busy ? 'Проверяем…' : 'Проверить подписку')),
+            child: Text(_busy ? tt('Проверяем…', 'Checking…') : tt('Проверить подписку', 'Check subscription'))),
         ],
         if (_message.isNotEmpty) Text(_message),
       ],
