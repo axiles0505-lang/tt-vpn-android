@@ -220,13 +220,14 @@ class _HomeState extends State<Home> {
         title: Row(children: [
           Container(width: 42, height: 42,
             alignment: Alignment.center,
-            decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
-            child: const Text('TT', style: TextStyle(color: Colors.white,
-              fontSize: 21, fontWeight: FontWeight.w900))),
+            decoration: BoxDecoration(color: const Color(0xff101114),
+              border: Border.all(color: const Color(0xff30323b)),
+              borderRadius: BorderRadius.circular(12)),
+            child: const SizedBox.expand(child: CustomPaint(painter: _TTMark()))),
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [const Text('0.7 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
+        actions: [const Text('0.7.1 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
           IconButton(onPressed: () => setState(() => _tab = 2),
             tooltip: 'Настройки', icon: const Icon(Icons.settings_outlined))],
       ),
@@ -344,4 +345,26 @@ class _HomeState extends State<Home> {
       const Switch(value: false, onChanged: null),
     ],
   );
+}
+
+
+class _TTMark extends CustomPainter {
+  const _TTMark();
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 108, size.height / 108);
+    final first = Path()..moveTo(35,35)..lineTo(59,35)..lineTo(55,44)
+      ..lineTo(47,44)..lineTo(36,73)..lineTo(26,73)..lineTo(37,44)
+      ..lineTo(31,44)..close();
+    final second = Path()..moveTo(59,35)..lineTo(80,35)..lineTo(76,44)
+      ..lineTo(69,44)..lineTo(58,73)..lineTo(48,73)..lineTo(59,44)
+      ..lineTo(55,44)..close();
+    canvas.drawPath(first, Paint()..color = Colors.white);
+    canvas.drawPath(second, Paint()..color = const Color(0xffe53935));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _TTMark oldDelegate) => false;
 }
