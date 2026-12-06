@@ -68,5 +68,32 @@ if args.platform == "android":
     s = re.sub(r'android:label="[^"]+"', 'android:label="TT VPN"', s, count=1)
     if 'android.permission.INTERNET' not in s:
         s = s.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
+    # Use TT VPN brand resources instead of the default Flutter launcher.
+    s, count = re.subn(r'android:icon="[^"]+"', 'android:icon="@drawable/tt_launcher"', s, count=1)
+    if count != 1:
+        raise SystemExit("Unexpected Android launcher icon template")
+    s = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@drawable/tt_launcher"', s)
     manifest.write_text(s, encoding="utf-8")
+    res = target / "app/src/main/res"
+    drawable = res / "drawable"
+    adaptive = res / "drawable-v26"
+    values = res / "values"
+    for folder in (drawable, adaptive, values):
+        folder.mkdir(exist_ok=True)
+    vector = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="108dp" android:height="108dp"
+        android:viewportWidth="108" android:viewportHeight="108">
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M25,37 H52 V45 H43 V71 H34 V45 H25 Z M56,37 H83 V45 H74 V71 H65 V45 H56 Z"/>
+    </vector>"""
+    (drawable / "tt_launcher_foreground.xml").write_text(vector, encoding="utf-8")
+    legacy = vector.replace('<path android:fillColor="#FFFFFF"',
+        '<path android:fillColor="#E53935" android:pathData="M0,0 H108 V108 H0 Z"/> <path android:fillColor="#FFFFFF"')
+    (drawable / "tt_launcher.xml").write_text(legacy, encoding="utf-8")
+    (adaptive / "tt_launcher.xml").write_text("""<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+        <background android:drawable="@color/tt_launcher_background"/>
+        <foreground android:drawable="@drawable/tt_launcher_foreground"/>
+    </adaptive-icon>""", encoding="utf-8")
+    (values / "tt_launcher_colors.xml").write_text(
+        '<resources><color name="tt_launcher_background">#E53935</color></resources>', encoding="utf-8")
 print("Prepared " + args.platform + " host without replacing app sources")
