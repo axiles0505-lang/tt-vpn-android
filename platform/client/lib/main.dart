@@ -398,7 +398,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _saveProfiles({bool reset = false}) async {
     if (!_android || !_storeLoaded || (_storeFailed && !reset)) return;
     try {
-      await _widgetChannel.invokeMethod<bool>('saveProfiles', jsonEncode({
+      final encoded = jsonEncode({
         'library': _profiles.snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 2,
         'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
@@ -408,7 +408,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
-      }));
+      });
+      if (utf8.encode(encoded).length > ProfileLibrary.maxSnapshotBytes) {
+        throw StateError('Encrypted snapshot budget exceeded');
+      }
+      final saved = await _widgetChannel.invokeMethod<bool>('saveProfiles', encoded);
+      if (saved != true) throw StateError('Profile storage unavailable');
       if (mounted && reset) setState(() => _storeFailed = false);
     } catch (_) {
       if (mounted) setState(() {
@@ -682,12 +687,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       setState(() => _message = tt('Движок не принял ни один профиль.', 'The core rejected all profiles.'));
       return false;
     }
-    final staged = ProfileLibrary()..restore(_profiles.snapshot());
+    final staged = _profiles.fork();
     final int added;
     try {
       added = staged.addBatch(accepted);
     } on StateError {
-      setState(() => _message = tt('В библиотеке максимум 20 уникальных профилей. Освободите место.', 'The library holds at most 20 unique profiles. Free up space.'));
+      setState(() => _message = tt('Достигнут лимит библиотеки: до 200 профилей или 25 МиБ. Освободите место.', 'Library limit reached: up to 200 profiles or 25 MiB. Free up space.'));
       return false;
     }
     if (added == 0) {
@@ -712,7 +717,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ]));
     if (confirmed != true || !mounted || !_idle) return false;
     setState(() {
-      _profiles.restore(staged.snapshot());
+      _profiles.replaceFrom(staged);
       _message = tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.');
     });
     await _saveProfiles();
@@ -826,7 +831,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         } catch (_) { skipped++; }
       }
       if (!mounted || !_foreground || !_idle || accepted.isEmpty) throw StateError('No validated profiles');
-      final staged = ProfileLibrary()..restore(_profiles.snapshot());
+      final staged = _profiles.fork();
       final added = staged.addBatch(accepted);
       // Disable the widget's staged connection before any library commit.
       final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
@@ -835,7 +840,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!mounted || !_foreground || !_idle || !identical(_savedSubscription, attempted)) return;
       setState(() {
         if (added > 0) {
-          _profiles.restore(staged.snapshot());
+          _profiles.replaceFrom(staged);
           _smartHistory.clear();
         }
         _savedSubscription = attempted.succeeded(DateTime.now().toUtc());
@@ -1258,7 +1263,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(tt('ПРОФИЛЬ И ДВИЖОК', 'PROFILE AND CORE'), style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
-              Text(tt('Профилей: ${_profiles.items.length}', 'Profiles: ${_profiles.items.length}')),
+              Text(tt('Профилей: ${_profiles.items.length}/${ProfileLibrary.maxProfiles}', 'Profiles: ${_profiles.items.length}/${ProfileLibrary.maxProfiles}')),
+              Text(tt('Библиотека: ${formatTraffic(_profiles.estimatedStorageBytes)} / 25 МиБ (оценка)', 'Library: ${formatTraffic(_profiles.estimatedStorageBytes)} / 25 MiB (estimate)')),
               Text(tt('Добавление и выбор профилей — в разделе VPN.', 'Add and select profiles in the VPN tab.')),
               if (_profile != null) TextButton(
                 onPressed: !_busy && _idle ? () {
