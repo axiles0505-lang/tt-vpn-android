@@ -1,0 +1,27 @@
+name: TT Platform client smoke test
+on:
+  push:
+    branches: [platform-integration]
+    paths:
+      - 'platform/client/**'
+      - '.github/workflows/platform-client.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  flutter-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: platform/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: dart run sing_box_flutter build --target android --dry-run
