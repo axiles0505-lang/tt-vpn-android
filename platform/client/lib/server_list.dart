@@ -20,7 +20,9 @@ List<LocalProfile> visibleServers(ProfileLibrary library, SmartConnectHistory hi
     String? flag, DateTime? now}) {
   final query = search.trim().toLowerCase();
   final time = now ?? DateTime.now();
-  final items = library.items.where((item) =>
+  final all = library.items;
+  final order = {for (var i = 0; i < all.length; i++) all[i]: i};
+  final items = all.where((item) =>
     item.label.toLowerCase().contains(query) &&
     (!favoritesOnly || library.isFavorite(item)) &&
     (flag == null || profileCountryFlag(item.label) == flag)).toList();
@@ -40,7 +42,7 @@ List<LocalProfile> visibleServers(ProfileLibrary library, SmartConnectHistory hi
     }
     final result = a.label.toLowerCase().compareTo(b.label.toLowerCase());
     // Use library order, not confidential configuration text, for exact ties.
-    return result != 0 ? result : library.items.indexOf(a).compareTo(library.items.indexOf(b));
+    return result != 0 ? result : order[a]!.compareTo(order[b]!);
   });
   return items;
 }
