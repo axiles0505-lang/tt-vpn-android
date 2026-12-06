@@ -16,6 +16,15 @@ class _AccountPanelState extends State<AccountPanel> {
   SubscriptionSnapshot? _snapshot;
   String _message = '';
   bool _busy = false;
+  Locale? _lastLocale;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final locale = Localizations.localeOf(context);
+    if (_lastLocale != null && locale != _lastLocale) _message = '';
+    _lastLocale = locale;
+  }
 
   Future<void> _refresh() async {
     if (_busy || _origin.isEmpty) return;
