@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Integration candidate for the pinned idy/sing-box-flutter Android module.
+// Must be compiled in that module: NativeRuntime is Kotlin-internal.
+// No Flutter activity, Intent credentials, reflection or persistent secret storage.
+package dev.idy.sing_box_flutter
+
+import android.content.Context
+import android.net.VpnService
+
+object TTWidgetRuntime {
+    // All selection and toggle operations are serialized on the existing worker.
+    private var selectedConfig: String? = null
+    private var listener: ((Map<String, String>) -> Unit)? = null
+
+    fun select(config: String?, completed: (Boolean) -> Unit) {
+        NativeRuntime.worker.execute {
+            try {
+                if (config != null) {
+                    require(config.toByteArray(Charsets.UTF_8).size <= 1024 * 1024)
+                    NativeRuntime.requireInitialized()
+                    NativeRuntime.checkConfig(config)
+                }
+                selectedConfig = config
+                NativeRuntime.main.post { completed(true) }
+            } catch (_: Exception) {
+                selectedConfig = null
+                NativeRuntime.main.post { completed(false) }
+            } catch (_: LinkageError) {
+                selectedConfig = null
+                NativeRuntime.main.post { completed(false) }
+            }
+        }
+    }
+
+    // Only a private, explicitly user-triggered widget receiver may call toggle.
+    // No permission dialog or activity launch happens here.
+    fun toggle(context: Context, completed: (String) -> Unit) {
+        val app = context.applicationContext
+        NativeRuntime.worker.execute {
+            fun finish(outcome: String) {
+                NativeRuntime.main.post { completed(outcome) }
+            }
+            try {
+                when (NativeRuntime.snapshot()["state"]) {
+                    "connected" -> NativeRuntime.stop { finish("stopped") }
+                    "connecting", "disconnecting" -> finish("busy")
+                    "disconnected", "error" -> {
+                        val config = selectedConfig
+                        if (config == null || !NativeRuntime.initialized) {
+                            finish("profile_required")
+                        } else if (VpnService.prepare(app) != null) {
+                            finish("permission_required")
+                        } else {
+                            NativeRuntime.start(app, config, "TT VPN")
+                            finish("start_requested")
+                        }
+                    }
+                    else -> finish("unknown")
+                }
+            } catch (_: Exception) {
+                finish("error")
+            } catch (_: LinkageError) {
+                finish("error")
+            }
+        }
+    }
+
+    // Native status events are delivered on main; callbacks must not retain an Activity.
+    fun observe(callback: (String) -> Unit) {
+        NativeRuntime.worker.execute {
+            listener?.let { NativeRuntime.unsubscribe(it) }
+            val next: (Map<String, String>) -> Unit = { event ->
+                callback(event["state"] ?: "unknown")
+            }
+            listener = next
+            NativeRuntime.subscribe(next)
+        }
+    }
+}
