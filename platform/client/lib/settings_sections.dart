@@ -10,12 +10,11 @@ class SettingsSections extends StatelessWidget {
   final bool canReset;
   final VoidCallback onReset;
   final String? coreVersion;
-  final VoidCallback onSubscription;
 
   const SettingsSections({super.key, required this.compact,
     required this.onCompact, required this.showAdvanced,
     required this.onAdvanced, required this.canReset, required this.onReset,
-    required this.coreVersion, required this.onSubscription});
+    required this.coreVersion});
 
   Widget _group(String title, List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -39,7 +38,7 @@ class SettingsSections extends StatelessWidget {
         _info('Язык', 'Русский · другие языки пока недоступны', icon: Icons.language),
         _info('Тема оформления', 'Фирменная тёмная', icon: Icons.dark_mode_outlined),
         SwitchListTile(title: const Text('Компактный главный экран'),
-          subtitle: const Text('Скрыть блок будущих функций'),
+          subtitle: const Text('Уменьшить кнопку подключения и отступы'),
           value: compact, onChanged: onCompact),
         SwitchListTile(title: const Text('Расширенные настройки'),
           subtitle: const Text('Показывать технические параметры и ограничения'),
@@ -57,9 +56,6 @@ class SettingsSections extends StatelessWidget {
         ],
       ]),
       _group('ДОПОЛНИТЕЛЬНО', [
-        ListTile(leading: const Icon(Icons.account_circle_outlined),
-          title: const Text('Подписки'), trailing: const Icon(Icons.chevron_right),
-          onTap: onSubscription),
         if (showAdvanced) ...[
           _info('LAN', 'Управление локальными подключениями не подключено'),
           _info('Автозапуск', 'Не реализован'),
@@ -71,7 +67,7 @@ class SettingsSections extends StatelessWidget {
           enabled: canReset, onTap: canReset ? onReset : null),
       ]),
       _group('ИНФОРМАЦИЯ', [
-        _info('TT VPN', '0.10.0 DEV · sing-box ${coreVersion ?? "не инициализирован"}',
+        _info('TT VPN', '0.10.1 DEV · sing-box ${coreVersion ?? "не инициализирован"}',
           icon: Icons.info_outline),
         const ExpansionTile(title: Text('FAQ'), children: [
           Padding(padding: EdgeInsets.all(16), child: Text(
