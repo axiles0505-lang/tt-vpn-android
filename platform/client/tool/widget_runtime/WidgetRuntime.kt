@@ -9,8 +9,17 @@ import android.net.VpnService
 
 object TTWidgetRuntime {
     // All selection and toggle operations are serialized on the existing worker.
-    private var selectedConfig: String? = null
+    @Volatile private var selectedConfig: String? = null
     private var listener: ((Map<String, String>) -> Unit)? = null
+
+    private fun displayState(state: String): String =
+        if ((state == "disconnected" || state == "error") && selectedConfig == null) "unknown" else state
+
+    private fun refresh() {
+        val current = NativeRuntime.snapshot()
+        val callback = listener
+        if (callback != null) NativeRuntime.main.post { callback(current) }
+    }
 
     fun select(config: String?, completed: (Boolean) -> Unit) {
         NativeRuntime.worker.execute {
@@ -21,12 +30,15 @@ object TTWidgetRuntime {
                     NativeRuntime.checkConfig(config)
                 }
                 selectedConfig = config
+                refresh()
                 NativeRuntime.main.post { completed(true) }
             } catch (_: Exception) {
                 selectedConfig = null
+                refresh()
                 NativeRuntime.main.post { completed(false) }
             } catch (_: LinkageError) {
                 selectedConfig = null
+                refresh()
                 NativeRuntime.main.post { completed(false) }
             }
         }
@@ -42,7 +54,7 @@ object TTWidgetRuntime {
             }
             try {
                 when (NativeRuntime.snapshot()["state"]) {
-                    "connected" -> NativeRuntime.stop { finish("stopped") }
+                    "connected" -> { NativeRuntime.stop(); finish("stop_requested") }
                     "connecting", "disconnecting" -> finish("busy")
                     "disconnected", "error" -> {
                         val config = selectedConfig
@@ -70,7 +82,7 @@ object TTWidgetRuntime {
         NativeRuntime.worker.execute {
             listener?.let { NativeRuntime.unsubscribe(it) }
             val next: (Map<String, String>) -> Unit = { event ->
-                callback(event["state"] ?: "unknown")
+                callback(displayState(event["state"] ?: "unknown"))
             }
             listener = next
             NativeRuntime.subscribe(next)
