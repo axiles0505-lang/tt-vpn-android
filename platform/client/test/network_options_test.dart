@@ -93,4 +93,43 @@ void main() {
     expect(() => applyNetworkOptions(original, const NetworkOptions(tcpKeepAlive: 1)), throwsFormatException);
   });
 
+  test('uTLS override preserves REALITY key, SNI and TLS verification', () {
+    final data = jsonDecode(original);
+    data['outbounds'][1]['tls'] = {
+      'enabled': true, 'insecure': false, 'server_name': 'example.test',
+      'reality': {'enabled': true, 'public_key': 'synthetic', 'short_id': '0123'},
+      'utls': {'enabled': true, 'fingerprint': 'chrome'},
+    };
+    final result = jsonDecode(applyNetworkOptions(jsonEncode(data), const NetworkOptions(
+      fingerprint: TlsFingerprint.firefox, tlsFragmentation: TlsFragmentation.record)));
+    final tls = result['outbounds'][1]['tls'];
+    expect(tls['utls']['fingerprint'], 'firefox');
+    expect(tls['reality'], data['outbounds'][1]['tls']['reality']);
+    expect(tls['server_name'], 'example.test');
+    expect(tls['insecure'], false);
+    expect(tls.containsKey('record_fragment'), false);
+    expect(result['outbounds'][0], data['outbounds'][0]);
+  });
+  test('ordinary TLS fragmentation does not enable uTLS or change TLS trust', () {
+    final data = jsonDecode(original);
+    data['outbounds'][1]['tls'] = {'enabled': true, 'insecure': false};
+    final result = jsonDecode(applyNetworkOptions(jsonEncode(data), const NetworkOptions(
+      fingerprint: TlsFingerprint.chrome, tlsFragmentation: TlsFragmentation.record)));
+    final tls = result['outbounds'][1]['tls'];
+    expect(tls['record_fragment'], true);
+    expect(tls['fragment'], false);
+    expect(tls['insecure'], false);
+    expect(tls.containsKey('utls'), false);
+  });
+  test('TLS overrides preserve legacy preferences and ignore non-TCP transport', () {
+    final old = const NetworkOptions().toJson()..remove('fingerprint')..remove('tlsFragmentation');
+    expect(NetworkOptions.fromJson(old).isDefault, true);
+    final data = jsonDecode(original);
+    data['outbounds'][1]['transport'] = {'type': 'ws'};
+    data['outbounds'][1]['tls'] = {'enabled': true, 'utls': {'enabled': true, 'fingerprint': 'chrome'}};
+    final result = jsonDecode(applyNetworkOptions(jsonEncode(data), const NetworkOptions(
+      fingerprint: TlsFingerprint.firefox, tlsFragmentation: TlsFragmentation.tcp)));
+    expect(result, data);
+  });
+
 }
