@@ -34,6 +34,17 @@ class MainActivity : FlutterActivity() {
                     "selectProfile" -> TTWidgetRuntime.select(call.arguments as? String) {
                         result.success(it)
                     }
+                    "vpnProtectionStatus" -> TTWidgetRuntime.protectionStatus {
+                        result.success(it)
+                    }
+                    "openVpnSettings" -> {
+                        try {
+                            startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.error("vpn_settings", "VPN settings unavailable", null)
+                        }
+                    }
                     "listApps" -> {
                         try {
                             val pm = packageManager
