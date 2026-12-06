@@ -75,6 +75,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _journal = DiagnosticJournal();
   final _smartHistory = SmartConnectHistory();
   final _recovery = RecoveryPolicy();
+  bool? _systemAlwaysOn;
+  bool? _systemLockdown;
+  int _protectionRequest = 0;
+
+  Future<void> _refreshProtection() async {
+    if (!_android || !mounted) return;
+    final request = ++_protectionRequest;
+    Map<Object?, Object?>? value;
+    try {
+      value = await _widgetChannel.invokeMapMethod<Object?, Object?>('vpnProtectionStatus');
+    } catch (_) {
+      // Unknown is not equivalent to protection being enabled or disabled.
+    }
+    if (!mounted || request != _protectionRequest) return;
+    final alwaysOn = value?['alwaysOn'];
+    final lockdown = value?['lockdown'];
+    setState(() {
+      _systemAlwaysOn = alwaysOn is bool ? alwaysOn : null;
+      _systemLockdown = lockdown is bool ? lockdown : null;
+    });
+  }
+
+  Future<void> _openSystemVpnSettings() async {
+    try {
+      await _widgetChannel.invokeMethod<bool>('openVpnSettings');
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Не удалось открыть настройки VPN Android.');
+    }
+  }
   bool _autoRecovery = false;
   bool _foreground = true;
   Timer? _retryTimer;
@@ -131,7 +160,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _retryTimer?.cancel();
       if (mounted) setState(() => _retryTimer = null);
     }
-    if (_foreground) _maybeRecover();
+    if (_foreground) { _maybeRecover(); unawaited(_refreshProtection()); }
   }
   bool _compact = false;
   bool _showAdvanced = false;
@@ -315,11 +344,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _probeEpoch++;
         _probe = null;
         _probeMessage = '';
+        _protectionRequest++;
+        _systemAlwaysOn = null;
+        _systemLockdown = null;
       }
       _status = value;
     });
     _maybeAutoProbe();
     _maybeRecover();
+    if (_connected) unawaited(_refreshProtection());
   }
 
   String get _duration {
@@ -405,6 +438,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }, onError: (Object _) {
       if (mounted) setState(() {
         _ready = false;
+        _protectionRequest++;
+        _systemAlwaysOn = null;
+        _systemLockdown = null;
         _journal.add(DiagnosticKind.engineUnavailable);
         _probeEpoch++;
         _probe = null;
@@ -907,6 +943,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             _panel(const Text('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.'))]),
           _section([
             SettingsSections(
+              protection: _android ? Column(children: [
+                ListTile(leading: const Icon(Icons.shield_outlined),
+                  title: const Text('Kill Switch · системная защита'),
+                  subtitle: Text(_systemLockdown == true && _systemAlwaysOn == true
+                    ? 'Android сообщает: блокировка без VPN включена'
+                    : _systemLockdown == false ? 'Блокировка без VPN не включена'
+                    : 'Состояние блокировки не подтверждено'),
+                  trailing: IconButton(onPressed: _refreshProtection,
+                    tooltip: 'Проверить состояние', icon: const Icon(Icons.refresh))),
+                const Padding(padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text('Поддержка постоянного VPN в TT VPN пока отключена. Системная блокировка может ограничить работу приложений вне туннеля.')),
+                TextButton(onPressed: _openSystemVpnSettings,
+                  child: const Text('Настройки VPN Android')),
+              ]) : null,
               themeMode: widget.themePreference.value,
               onTheme: (mode) { widget.themePreference.value = mode; unawaited(_saveProfiles()); },
               compact: _compact,
