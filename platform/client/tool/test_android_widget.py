@@ -69,7 +69,11 @@ class WidgetGeneratorTests(unittest.TestCase):
             self.assertIn("PendingIntent.getBroadcast", kotlin)
             self.assertIn("TTWidgetRuntime.toggle(app)", kotlin)
             self.assertNotIn("startActivity(", kotlin)
-            self.assertIn("TTWidgetRuntime.select", activity.read_text(encoding="utf-8"))
+            activity_source = activity.read_text(encoding="utf-8")
+            self.assertIn("TTWidgetRuntime.select", activity_source)
+            self.assertIn("TTWidgetRuntime.protectionStatus", activity_source)
+            self.assertIn("Settings.ACTION_VPN_SETTINGS", activity_source)
+            self.assertNotIn("SUPPORTS_ALWAYS_ON", manifest.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
