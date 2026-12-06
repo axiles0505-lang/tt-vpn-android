@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:sing_box_flutter/sing_box_flutter.dart';
 import 'profile.dart';
+import 'profile_library.dart';
 import 'account_panel.dart';
 import 'brand_art.dart';
 
@@ -38,7 +39,8 @@ class _HomeState extends State<Home> {
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
-  String? _profile;
+  final _profiles = ProfileLibrary();
+  String? get _profile => _profiles.selected?.config;
   String? _core;
   String _message = '';
   bool _ready = false;
@@ -153,9 +155,40 @@ class _HomeState extends State<Home> {
     final value = validateLocalProfile(await file.readAsString());
     await _vpn.checkConfig(value);
     if (mounted) setState(() {
-      _profile = value;
+      _profiles.add(file.name, value);
       _message = 'Профиль проверен движком. Доступность сервера ещё не проверена.';
     });
+  }
+
+  Future<void> _chooseProfile() async {
+    if (!_ready || _busy || !_idle) return;
+    final items = _profiles.items;
+    await showModalBottomSheet<void>(context: context,
+      showDragHandle: true, isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * .65),
+        child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
+          const Text('VPN-профили', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text('Локальные профили хранятся только в памяти приложения.'),
+          const SizedBox(height: 8),
+          for (final item in items)
+            ListTile(
+              leading: Icon(identical(item, _profiles.selected) ? Icons.check_circle : Icons.public),
+              title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                if (mounted && !_busy && _idle) setState(() => _profiles.select(item));
+              }),
+          ListTile(leading: const Icon(Icons.add_circle_outline),
+            title: const Text('Добавить профиль JSON'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _idle) unawaited(_run(_import));
+            }),
+        ]),
+      )),
+    );
   }
 
   Future<void> _connect() async {
@@ -213,13 +246,15 @@ class _HomeState extends State<Home> {
     final canConnect = !_busy && _ready && _idle && _profile != null;
     final canStop = !_busy && _active;
     final action = canStop ? () => _run(_disconnect) :
-      canConnect ? () => _run(_connect) : null;
+      canConnect ? () => _run(_connect) :
+      !_busy && _ready && _idle ? _chooseProfile : null;
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 68,
         backgroundColor: const Color(0xff101114),
         title: Row(children: [
-          Container(width: 42, height: 42,
+          Container(width: 52, height: 52,
             alignment: Alignment.center,
             decoration: BoxDecoration(color: const Color(0xff101114),
               border: Border.all(color: const Color(0xff30323b)),
@@ -229,7 +264,7 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 10),
           const Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
         ]),
-        actions: [const Text('0.7.2 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
+        actions: [const Text('0.8 DEV', style: TextStyle(color: Colors.white54, fontSize: 12)),
           IconButton(onPressed: () => setState(() => _tab = 2),
             tooltip: 'Настройки', icon: const Icon(Icons.settings_outlined))],
       ),
@@ -241,7 +276,7 @@ class _HomeState extends State<Home> {
               style: TextStyle(color: Colors.white54, letterSpacing: 2, fontSize: 11))),
             const SizedBox(height: 22),
             Center(child: Semantics(button: true, enabled: action != null,
-              label: _active ? 'Отключиться' : 'Подключиться',
+              label: _active ? 'Отключиться' : _profile == null ? 'Выбрать профиль' : 'Подключиться',
               child: InkWell(onTap: action, customBorder: const CircleBorder(),
                 child: Container(width: 184, height: 184,
                   padding: const EdgeInsets.all(12),
@@ -264,30 +299,26 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
-            Text(_connected ? 'Трафик ещё не проверен. Таймер показывает время работы туннеля в приложении.'
-              : _profile == null ? 'Добавьте свой VPN-профиль для подключения.'
-              : 'Подключение не подтверждено.',
+            Text(_connected ? 'Трафик не проверен'
+              : _profile == null ? 'Нажмите, чтобы выбрать профиль'
+              : 'Нажмите, чтобы подключиться',
               textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 12)),
-            const SizedBox(height: 18),
-            FilledButton(style: FilledButton.styleFrom(backgroundColor: red, foregroundColor: Colors.white,
-              minimumSize: const Size.fromHeight(48)),
-              onPressed: action, child: Text(_active ? 'ОТКЛЮЧИТЬСЯ' : 'ПОДКЛЮЧИТЬСЯ')),
-            const SizedBox(height: 18),
-            _panel(Row(children: [
+            const SizedBox(height: 20),
+            InkWell(borderRadius: BorderRadius.circular(20),
+              onTap: _ready && !_busy && _idle ? _chooseProfile : null,
+              child: _panel(Row(children: [
               Container(width: 46, height: 46, decoration: BoxDecoration(
                 color: const Color(0xff272a32), borderRadius: BorderRadius.circular(13)),
                 child: const Icon(Icons.public, color: Colors.white70)),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Text('СЕРВЕР', style: TextStyle(fontSize: 10, color: Colors.white54, letterSpacing: 1)),
-                Text(_profile == null ? 'Выберите профиль' : 'Локальный профиль',
+                Text(_profiles.selected?.label ?? 'Выберите профиль', maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                 Text(_protocol, style: const TextStyle(fontSize: 12, color: Colors.white60)),
               ])),
-              IconButton(tooltip: 'Импортировать профиль',
-                onPressed: _ready && !_busy && _idle ? () => _run(_import) : null,
-                icon: const Icon(Icons.chevron_right)),
-            ])),
+              const Icon(Icons.chevron_right),
+            ]))),
             const SizedBox(height: 12),
             _panel(Column(children: [
               _plannedSwitch(Icons.shield_outlined, 'Защита при обрыве', 'Не реализована в этой версии'),
@@ -312,12 +343,15 @@ class _HomeState extends State<Home> {
               const Text('ПРОФИЛЬ И ДВИЖОК', style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
               Text(_protocol),
+              Text('Профилей в памяти: ${_profiles.items.length}'),
+              OutlinedButton(onPressed: _ready && !_busy && _idle ? _chooseProfile : null,
+                child: const Text('Выбрать профиль')),
               if (_core != null) Text('Движок: $_core'),
               OutlinedButton(onPressed: _ready && !_busy && _idle ? () => _run(_import) : null,
                 child: const Text('Импортировать sing-box JSON')),
               if (_profile != null) TextButton(
-                onPressed: !_busy && _idle ? () => setState(() => _profile = null) : null,
-                child: const Text('Удалить профиль из памяти')),
+                onPressed: !_busy && _idle ? () => setState(_profiles.removeSelected) : null,
+                child: const Text('Удалить выбранный профиль')),
               OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: const Text('Проверить движок')),
               const Text('Не передавайте ключи в чат. Выбор страны и автоматический Smart Connect ещё не подключены.',
