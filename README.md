@@ -9,7 +9,9 @@ Native Android VPN client foundation for TT VPN.
 - Android's WireGuard VPN service is registered in the manifest.
 - A WireGuardController adapter parses a server-issued WireGuard profile and controls the tunnel.
 - Beta 0.3.0 provides a scrollable UI, local WireGuard .conf import, Android VPN consent, and tunnel connect/disconnect controls. Imported profiles are retained in process memory only.
-- A test gateway and secure backend profile delivery are not configured. A tunnel marked UP does not prove a successful handshake or protected traffic; real connectivity remains unverified.
+- Beta 0.4.0 adds an engine contract, live WireGuard RX/TX counters, elapsed time, and recent-handshake status. A handshake is not evidence that every website is reachable or that traffic is leak-free.
+- Hysteria 2 and other engines are planned, not integrated. No third-party VPN credentials or profiles are bundled.
+- The first personal test gateway was provisioned; testing found no successful WireGuard handshake. Production gateway provisioning and secure profile delivery remain open.
 
 ## Stack
 
@@ -24,7 +26,7 @@ Open the repository in Android Studio and run the app configuration. GitHub Acti
 
 ## Next milestones
 
-1. Build and install the 0.3.0 Android APK.
+1. Build and install the 0.4.0 Android APK; verify diagnostic states on a phone.
 2. Verify consent and connect/disconnect with a real test profile.
 3. Provision a test VPN gateway and deliver profiles securely.
 4. Test tunnel routing, DNS, IPv4/IPv6 behavior, reconnects, and failure handling.
