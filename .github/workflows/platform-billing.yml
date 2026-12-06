@@ -1,0 +1,20 @@
+name: TT Platform renewal unit tests
+on:
+  push:
+    branches: [platform-integration]
+    paths:
+      - 'platform/billing/**'
+      - '.github/workflows/platform-billing.yml'
+permissions:
+  contents: read
+jobs:
+  renewal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test renewal state
+        working-directory: platform/billing
+        run: python -m unittest -v
