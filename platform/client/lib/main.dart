@@ -145,7 +145,7 @@ class _HomeState extends State<Home> {
       _status.state == VpnConnectionState.disconnected ? 'VPN отключён' : 'Изменение состояния';
     return Scaffold(
       appBar: AppBar(title: const Text('TT VPN'), actions: const [
-        Padding(padding: EdgeInsets.all(16), child: Text('0.5 DEV')),
+        Padding(padding: EdgeInsets.all(16), child: Text('0.6 DEV')),
       ]),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
