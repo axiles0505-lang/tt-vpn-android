@@ -22,6 +22,7 @@ import 'app_routing_page.dart';
 import 'diagnostic_journal.dart';
 import 'appearance.dart';
 import 'smart_connect.dart';
+import 'server_list.dart';
 import 'recovery_policy.dart';
 import 'traffic_stats.dart';
 import 'network_options.dart';
@@ -886,10 +887,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!_ready || _busy || !_idle) return;
     final items = _profiles.items;
     final recommended = _smartHistory.recommend(items);
+    var search = '';
+    var favoritesOnly = false;
+    var sort = ServerSort.favorites;
+    String? flag;
+    final flags = items.map((item) => profileCountryFlag(item.label)).whereType<String>().toSet().toList()..sort();
     await showModalBottomSheet<void>(context: context,
       showDragHandle: true, isScrollControlled: true,
-      builder: (sheetContext) => SafeArea(child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * .65),
+      builder: (sheetContext) => StatefulBuilder(builder: (context, updateSheet) => SafeArea(child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * .82),
         child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
           Text(tt('VPN-профили', 'VPN profiles'), style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
@@ -914,8 +920,51 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ListTile(leading: Icon(Icons.bolt_outlined),
               title: Text('Smart Connect'),
               subtitle: Text(tt('Подключитесь к серверам для накопления результатов проверки.', 'Connect to servers to collect test results.'))),
-          for (final item in items)
+          TextField(
+            decoration: InputDecoration(prefixIcon: const Icon(Icons.search),
+              labelText: tt('Поиск по названию', 'Search by name')),
+            onChanged: (value) => updateSheet(() => search = value)),
+          SwitchListTile(contentPadding: EdgeInsets.zero,
+            title: Text(tt('Только избранные', 'Favorites only')),
+            value: favoritesOnly, onChanged: (value) => updateSheet(() => favoritesOnly = value)),
+          DropdownButtonFormField<ServerSort>(
+            initialValue: sort, isExpanded: true,
+            decoration: InputDecoration(labelText: tt('Сортировка', 'Sort')),
+            items: [
+              DropdownMenuItem(value: ServerSort.favorites, child: Text(tt('Избранные сначала', 'Favorites first'))),
+              DropdownMenuItem(value: ServerSort.name, child: Text(tt('По названию', 'Name'))),
+              DropdownMenuItem(value: ServerSort.response, child: Text(tt('По времени HTTPS-ответа', 'HTTPS response time'))),
+            ],
+            onChanged: (value) { if (value != null) updateSheet(() => sort = value); }),
+          if (flags.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              ChoiceChip(label: Text(tt('Все страны', 'All countries')), selected: flag == null,
+                onSelected: (_) => updateSheet(() => flag = null)),
+              for (final country in flags)
+                ChoiceChip(label: Text(country), selected: flag == country,
+                  onSelected: (value) => updateSheet(() => flag = value ? country : null)),
+            ]),
+            Text(tt('Страны определены по флагам в названиях профилей, не по IP.', 'Countries are based on flags in profile names, not IP location.'),
+              style: Theme.of(context).textTheme.bodySmall),
+          ],
+          if (visibleServers(_profiles, _smartHistory, search: search,
+              favoritesOnly: favoritesOnly, sort: sort, flag: flag).isEmpty)
+            Padding(padding: const EdgeInsets.all(12),
+              child: Text(tt('Серверы не найдены', 'No servers found'))),
+          for (final item in visibleServers(_profiles, _smartHistory, search: search,
+              favoritesOnly: favoritesOnly, sort: sort, flag: flag))
             ListTile(
+              key: ObjectKey(item),
+              trailing: IconButton(
+                icon: Icon(_profiles.isFavorite(item) ? Icons.star : Icons.star_border),
+                tooltip: _profiles.isFavorite(item) ? tt('Убрать из избранного', 'Remove favorite') : tt('В избранное', 'Add favorite'),
+                onPressed: _busy || !_idle || _storeFailed ? null : () {
+                  if (!mounted || _busy || !_idle || !_profiles.items.contains(item)) return;
+                  setState(() => _profiles.toggleFavorite(item));
+                  updateSheet(() {});
+                  unawaited(_saveProfiles());
+                }),
               leading: Icon(identical(item, _profiles.selected) ? Icons.check_circle : Icons.public),
               title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей успешной проверки', 'No recent successful test') : tt('HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс', 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms')),
@@ -955,7 +1004,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (mounted && _idle) unawaited(_run(_importSubscription));
             }),
         ]),
-      )),
+      ))),
     );
   }
 
