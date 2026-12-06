@@ -18,3 +18,8 @@ jobs:
       - name: Test renewal state
         working-directory: platform/billing
         run: python -m unittest -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate cabinet JavaScript
+        run: node --check platform/billing/web/cabinet.js
