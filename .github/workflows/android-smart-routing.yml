@@ -101,8 +101,10 @@ jobs:
                   assert required in names, f"Required entry missing: {required}"
               assert not any(n.endswith(("kernel_blob.bin", "isolate_snapshot_data",
                                         "libVkLayer_khronos_validation.so")) for n in names), "Debug-only files remain"
-              assert all(n.split("/")[1] == "arm64-v8a" for n in names
-                         if n.startswith("lib/") and n.endswith(".so")), "Unexpected ABI"
+              abis = {n.split("/")[1] for n in names
+                      if n.startswith("lib/") and n.endswith(".so")}
+              print(f"Packaged ABIs: {sorted(abis)}")
+              assert abis == {"arm64-v8a"}, f"Unexpected ABI: {sorted(abis)}"
               baseline = 105880977
               actual = p.stat().st_size
               total = sum(i.file_size for i in z.infolist())

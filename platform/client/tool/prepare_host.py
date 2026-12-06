@@ -50,6 +50,12 @@ if args.platform == "android":
     s = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 24', s)
     s = re.sub(r'targetSdk\s*=\s*[^\n]+', 'targetSdk = 36', s)
     s = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.ttvpn.platform"', s)
+    # This Android development target deliberately ships arm64 only, including
+    # native libraries from camera/ML Kit dependencies. Gradle must filter all
+    # dependency ABIs before packaging and signing, not edit a signed APK.
+    s, count = re.subn(r'(\bdefaultConfig\s*\{)', r'\1\n        ndk { abiFilters.clear(); abiFilters.add("arm64-v8a") }', s, count=1)
+    if count != 1:
+        raise SystemExit("Unexpected Android defaultConfig template")
     s = re.sub(r'JavaVersion.VERSION_\d+', 'JavaVersion.VERSION_17', s)
     s = re.sub(r'(?m)^\s*kotlinOptions\s*\{[^}]*\}', '', s)
     if 'kotlin {' not in s:
