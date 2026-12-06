@@ -50,6 +50,7 @@ class _AccountPanelState extends State<AccountPanel> {
   Widget build(BuildContext context) {
     Localizations.localeOf(context); // Rebuild when language changes.
     final snapshot = _snapshot;
+    final expiresAt = snapshot?.expiresAt;
     final state = switch (snapshot?.state) {
       SubscriptionState.none => tt('Нет подписки', 'No subscription'),
       SubscriptionState.expired => tt('Подписка закончилась', 'Subscription expired'),
@@ -62,8 +63,8 @@ class _AccountPanelState extends State<AccountPanel> {
         Text(tt('МОЯ ПОДПИСКА', 'MY SUBSCRIPTION'), style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         Text(state),
-        if (snapshot?.expiresAt != null)
-          Text(tt('Действует до: ${snapshot.expiresAt!.toLocal().toString().substring(0, 16)}', 'Valid until: ${snapshot.expiresAt!.toLocal().toString().substring(0, 16)}')),
+        if (expiresAt != null)
+          Text(tt('Действует до: ${expiresAt.toLocal().toString().substring(0, 16)}', 'Valid until: ${expiresAt.toLocal().toString().substring(0, 16)}')),
         if (snapshot != null) Text(tt('Данные на момент проверки; не подтверждают связь с VPN-сервером.', 'Data as of the last check; it does not confirm VPN server connectivity.')),
         if (snapshot?.canRenew == true) Text(tt('Продление возможно через независимый кабинет после его запуска.', 'Renewal will be available through the independent account portal once launched.')),
         Text(tt('Проверка аккаунта не требует активного VPN или Telegram. Системная блокировка прямого трафика может ограничить доступ.', 'Account checks do not require an active VPN or Telegram. System lockdown may restrict access.')),
