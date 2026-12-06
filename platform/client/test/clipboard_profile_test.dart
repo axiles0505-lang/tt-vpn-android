@@ -30,9 +30,15 @@ void main() {
       'debug': false, 'congestion': 'bbr', 'keepAlivePeriod': 30,
       'disablePathMTUDiscovery': true,
     }};
+    x['dns'] = {'queryStrategy': 'UseIPv4'};
     final parsed = parseClipboardProfile(jsonEncode([x]));
     expect(parsed.converted, true);
-    expect(jsonDecode(parsed.config)['outbounds'][0]['tls']['insecure'], false);
+    final config = jsonDecode(parsed.config);
+    expect(config['outbounds'][0]['tls']['insecure'], false);
+    expect(config['outbounds'][0]['keep_alive_period'], '30s');
+    expect(config['outbounds'][0]['disable_path_mtu_discovery'], true);
+    expect(config['dns']['strategy'], 'ipv4_only');
+    expect(config['outbounds'][0]['domain_resolver']['strategy'], 'ipv4_only');
   });
   test('rejects unknown masks and non-BBR congestion', () {
     final x = example();
