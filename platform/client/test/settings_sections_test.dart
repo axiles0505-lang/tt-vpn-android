@@ -10,7 +10,7 @@ void main() {
       body: StatefulBuilder(builder: (context, setState) => SingleChildScrollView(
         child: SettingsSections(compact: compact, onCompact: (v) => setState(() => compact = v),
           showAdvanced: advanced, onAdvanced: (v) => setState(() => advanced = v),
-          canReset: false, onReset: () {}, coreVersion: '1.14.4', onSubscription: () {}))),
+          canReset: false, onReset: () {}, coreVersion: '1.14.4'))),
     )));
     expect(find.text('Фрагментация / шумы'), findsNothing);
     await tester.tap(find.text('Расширенные настройки'));
