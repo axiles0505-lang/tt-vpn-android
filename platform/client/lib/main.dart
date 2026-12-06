@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' show FontFeature;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:sing_box_flutter/sing_box_flutter.dart';
 import 'profile.dart';
@@ -38,7 +39,9 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
+  static const _widgetChannel = MethodChannel('com.ttvpn.platform/widget');
+  bool _takingWidgetAction = false;
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
@@ -109,10 +112,50 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      WidgetsBinding.instance.addObserver(this);
+      _widgetChannel.setMethodCallHandler((call) async {
+        if (call.method == 'actionAvailable') await _consumeWidgetAction();
+      });
+    }
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _connected) setState(() {});
     });
-    _run(_initialize);
+    unawaited(_run(_initialize).then((_) => _consumeWidgetAction()));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_consumeWidgetAction());
+  }
+
+  Future<void> _consumeWidgetAction() async {
+    if (!mounted || !_ready || _takingWidgetAction ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _takingWidgetAction = true;
+    try {
+      final requested = await _widgetChannel.invokeMethod<bool>('takeAction') ?? false;
+      if (!requested || !mounted || _busy ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      setState(() => _tab = 0);
+      await _run(() async {
+        final status = await _vpn.getStatus();
+        if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+        _applyStatus(status);
+        if (_active) {
+          await _disconnect();
+        } else if (_idle && _profile != null) {
+          await _connect();
+        } else if (_idle) {
+          setState(() => _message = 'Выберите профиль для подключения с виджета.');
+        }
+      });
+    } catch (_) {
+      // The widget is optional; its absence must not break normal operation.
+    } finally {
+      _takingWidgetAction = false;
+    }
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -322,6 +365,10 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      WidgetsBinding.instance.removeObserver(this);
+      _widgetChannel.setMethodCallHandler(null);
+    }
     _timer?.cancel();
     _elapsed.stop();
     unawaited(_events?.cancel());
