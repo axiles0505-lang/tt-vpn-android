@@ -29,6 +29,21 @@ class ProfileLibrary {
     return item;
   }
 
+  /// Commit a batch atomically, retaining the current selection and skipping
+  /// duplicates. A capacity failure must not partially replace the library.
+  int addBatch(Iterable<LocalProfile> profiles) {
+    final staged = ProfileLibrary()..restore(snapshot());
+    final oldSelected = staged.selected;
+    final before = staged.items.length;
+    for (final profile in profiles) {
+      staged.add(profile.label, profile.config);
+    }
+    if (oldSelected != null) staged.select(oldSelected);
+    else if (staged.items.isNotEmpty) staged.select(staged.items.first);
+    restore(staged.snapshot());
+    return _items.length - before;
+  }
+
   Map<String, Object?> snapshot() => {
     'version': 1,
     'items': _items.map((item) => {'label': item.label, 'config': item.config}).toList(),
