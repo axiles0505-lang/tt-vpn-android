@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/android-smart-routing.yml'
       - 'platform/client/pubspec.yaml'
+      - 'platform/client/lib/**'
   workflow_dispatch:
 permissions:
   contents: read
