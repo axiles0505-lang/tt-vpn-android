@@ -92,6 +92,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
+  int _nativeStatusRevision = 0;
+  bool _resumeStatusUnconfirmed = false;
   final _profiles = ProfileLibrary();
   String? get _profile => _profiles.selected?.config;
   String? _core;
@@ -264,6 +266,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _probeAge.reset();
       });
     } else if (_foreground && !wasForeground) {
+      unawaited(_readStatusOnResume());
       unawaited(_pollTraffic());
       _maybeAutoProbe();
     }
@@ -518,8 +521,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _readStatusOnResume() async {
+    if (!mounted || !_foreground || !_ready || _busy) return;
+    final revision = _nativeStatusRevision;
+    try {
+      final status = await _vpn.getStatus();
+      // A newer native event or a connection action wins over this read.
+      if (!mounted || !_foreground || !_ready || _busy ||
+          revision != _nativeStatusRevision) return;
+      _applyStatus(status);
+    } catch (_) {
+      if (!mounted || !_foreground || !_ready || _busy ||
+          revision != _nativeStatusRevision) return;
+      setState(() {
+        _resumeStatusUnconfirmed = true;
+        _journal.add(DiagnosticKind.engineUnavailable);
+      });
+    }
+  }
+
   void _applyStatus(VpnStatus value) {
     if (!mounted) return;
+    _nativeStatusRevision++;
+    _resumeStatusUnconfirmed = false;
     if (value.state == VpnConnectionState.disconnected ||
         (value.state == VpnConnectionState.error && !_recovery.retryable(value.message))) {
       _cancelRecovery();
@@ -1521,11 +1545,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final red = dark ? const Color(0xffe53935) : const Color(0xffb3261e);
-    // Green is reserved for verified traffic, not a native tunnel state.
-    final color = _verified ? (dark ? const Color(0xff35c780) : const Color(0xff08733f)) :
-      !_ready || _active ? (dark ? Colors.orangeAccent : const Color(0xff9a5500)) : red;
-    final title = !_ready ? tt('Статус неизвестен', 'Status unknown') :
-      _verified ? tt('Интернет доступен', 'Internet available') : _connected ? tt('Туннель запущен', 'Tunnel running') :
+    // The power indicator is native tunnel state, not the result of an HTTPS probe.
+    // Probe freshness and failure are displayed separately below it.
+    final color = _ready && !_resumeStatusUnconfirmed && _connected
+      ? (dark ? const Color(0xff35c780) : const Color(0xff08733f))
+      : !_ready || _resumeStatusUnconfirmed || _active ? (dark ? Colors.orangeAccent : const Color(0xff9a5500)) : red;
+    final title = !_ready || _resumeStatusUnconfirmed ? tt('Статус VPN не подтверждён', 'VPN status unconfirmed') :
+      _connected ? tt('VPN подключён', 'VPN connected') :
       _status.state == VpnConnectionState.connecting ? tt('Подключение', 'Connecting') :
       _status.state == VpnConnectionState.error ? tt('Ошибка подключения', 'Connection error') :
       _idle ? tt('VPN отключён', 'VPN disconnected') : tt('Изменение состояния', 'Changing state');
@@ -1590,7 +1616,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.1 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.2 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1627,7 +1653,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
             if (_connected) Text(_verified
               ? tt('HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}', 'HTTPS: ${_probe!.responseTime.inMilliseconds} ms · IP: ${_probe!.address}')
-              : _probing ? tt('Проверяем интернет…', 'Checking internet…')
+              : _probing ? tt('Проверка интернета (не переподключение)…', 'Checking internet (not reconnecting)…')
               : _probe != null ? tt('Последняя проверка устарела', 'Last check is stale')
                : _probeMessage.isNotEmpty ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
               textAlign: TextAlign.center, style: TextStyle(color: ttMuted(context), fontSize: 12)),
@@ -1701,7 +1727,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.14.1 DEV'),
+              appVersion: '0.14.2 DEV'),
             if (_android) _panel(Column(children: [
               ListTile(leading: const Icon(Icons.route),
                 title: Text(tt('Proxy / Direct / Block · Inbounds', 'Proxy / Direct / Block · Inbounds')),
@@ -1791,7 +1817,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     DiagnosticKind.httpsPassed => tt('HTTPS успешно: ${entry.responseMs} мс', 'HTTPS passed: ${entry.responseMs} ms'),
                     DiagnosticKind.httpsFailed => tt('HTTPS-проверка не пройдена', 'HTTPS test failed'),
                   }),
-                  subtitle: Text(TimeOfDay.fromDateTime(entry.at).format(context))),
+                  subtitle: Text('${entry.at.toLocal().toString().substring(0, 19)}')),
                 TextButton(onPressed: _journal.entries.isEmpty ? null : () => setState(_journal.clear),
                   child: Text(tt('Очистить журнал', 'Clear log'))),
               ])),
