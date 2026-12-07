@@ -7,7 +7,6 @@ import 'language.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:sing_box_flutter/sing_box_flutter.dart';
-import 'profile.dart';
 import 'profile_library.dart';
 import 'account_panel.dart';
 import 'brand_art.dart';
