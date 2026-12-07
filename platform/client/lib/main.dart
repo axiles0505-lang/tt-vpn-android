@@ -583,6 +583,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool get _idle => _status.state == VpnConnectionState.disconnected ||
       _status.state == VpnConnectionState.error;
 
+  bool get _canManageSubscriptions => mounted && _ready && !_storeFailed && (_idle || _connected);
+
   @override
   void initState() {
     super.initState();
@@ -822,7 +824,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<bool> _acceptBatch(SubscriptionBatch batch,
       {void Function(List<LocalProfile>)? onAccepted}) async {
-    if (!mounted || !_idle) return false;
+    if (!_canManageSubscriptions) return false;
+    final selectedBefore = _profiles.selected;
+    bool current() => _canManageSubscriptions && identical(selectedBefore, _profiles.selected);
     if (batch.profiles.isEmpty) {
       setState(() => _message = tt('Совместимые серверы не найдены.', 'No compatible servers found.'));
       return false;
@@ -830,7 +834,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final accepted = <LocalProfile>[];
     var skipped = batch.skipped;
     for (final profile in batch.profiles) {
-      if (!mounted || !_idle) return false;
+      if (!current()) return false;
       try {
         await _vpn.checkConfig(profile.config);
         accepted.add(LocalProfile(profile.label, profile.config));
@@ -838,7 +842,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         skipped++;
       }
     }
-    if (!mounted || !_idle) return false;
+    if (!current()) return false;
     if (accepted.isEmpty) {
       setState(() => _message = tt('Движок не принял ни один профиль.', 'The core rejected all profiles.'));
       return false;
@@ -874,7 +878,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
         ]));
-    if (confirmed != true || !mounted || !_idle) return false;
+    if (confirmed != true || !current()) return false;
+    if (selectedBefore != null && !identical(staged.selected, selectedBefore)) return false;
+    if (_connected && selectedBefore == null) return false;
     setState(() {
       _profiles.replaceFrom(staged);
       onAccepted?.call(matched());
@@ -884,17 +890,49 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
+  void _showSubscriptionError(String message) {
+    if (!mounted) return;
+    setState(() => _message = message);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _pasteSubscription() async {
-    if (!mounted || !_ready || !_idle) return;
-    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted || !_idle) return;
-    final input = clipboard?.text;
+    if (!_canManageSubscriptions) return;
+    String? input;
+    try { input = (await Clipboard.getData(Clipboard.kTextPlain))?.text; } catch (_) {}
+    if (!_canManageSubscriptions) return;
     if (input == null || input.trim().isEmpty) {
-      setState(() => _message = tt('Буфер обмена пуст.', 'Clipboard is empty.'));
+      var entered = '';
+      input = await showDialog<String>(context: context, builder: (context) => AlertDialog(
+        title: Text(tt('Вставьте подписку', 'Paste subscription')),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(tt('Буфер пуст или недоступен. Удерживайте поле и выберите «Вставить».',
+            'Clipboard empty or unavailable. Long-press the field and choose Paste.')),
+          TextField(obscureText: true, autocorrect: false, enableSuggestions: false,
+            maxLength: 8192, onChanged: (v) => entered = v,
+            decoration: const InputDecoration(labelText: 'HTTPS / VLESS / Hysteria 2')),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(tt('Отмена', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, entered), child: Text(tt('Добавить', 'Add'))),
+        ]));
+      if (!_canManageSubscriptions || input == null || input.trim().isEmpty) return;
+    }
+    input = input.trim().replaceFirst(RegExp(r'^\uFEFF'), '').trim();
+    if (input.toLowerCase().startsWith('https:')) {
+      final Uri uri;
+      try { uri = validateSubscriptionUrl(input); }
+      catch (_) {
+        _showSubscriptionError(tt('Нужна корректная HTTPS-ссылка подписки на порту 443.',
+          'A valid HTTPS subscription URL on port 443 is required.'));
+        return;
+      }
+      await _importSubscriptionUrl(uri);
       return;
     }
-    if (input.trim().toLowerCase().startsWith('https:')) {
-      await _importSubscriptionUrl(validateSubscriptionUrl(input));
+    if (input.toLowerCase().startsWith('happ:')) {
+      _showSubscriptionError(tt('Защищённые ссылки Happ пока не поддерживаются. Получите обычную HTTPS-подписку у поставщика.',
+        'Protected Happ links are not supported. Obtain a standard HTTPS subscription URL from your provider.'));
       return;
     }
     final SubscriptionBatch batch;
@@ -907,7 +945,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _importSubscription() async {
-    if (!mounted || !_ready || !_idle) return;
+    if (!_canManageSubscriptions) return;
     String entered = '';
     final input = await showDialog<String>(context: context,
       builder: (dialogContext) => AlertDialog(
@@ -930,15 +968,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ));
     entered = '';
-    if (input == null || !mounted || !_idle) return;
+    if (input == null || !_canManageSubscriptions) return;
     await _importSubscriptionUrl(validateSubscriptionUrl(input));
   }
 
   Future<void> _scanQr() async {
-    if (!mounted || !_android || !_ready || !_idle) return;
+    if (!_android || !_canManageSubscriptions) return;
     final raw = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const QrScannerPage()));
-    if (raw == null || !mounted || !_idle) return;
+    if (raw == null || !_canManageSubscriptions) return;
     final QrImport parsed;
     try {
       parsed = parseQrImport(raw);
@@ -956,7 +994,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _importSubscriptionUrl(Uri uri) async {
-    if (!mounted || !_ready || !_idle) return;
+    if (!_canManageSubscriptions) return;
     final confirmed = await showDialog<bool>(context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(tt('Загрузить профиль?', 'Download profile?')),
@@ -970,12 +1008,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: Text(tt('Импортировать', 'Import'))),
         ],
       ));
-    if (confirmed != true || !mounted || !_idle) return;
-    final batch = await fetchSubscriptionBatch(uri);
-    if (!mounted || !_idle) return;
+    if (confirmed != true || !_canManageSubscriptions) return;
+    final SubscriptionBatch batch;
+    try { batch = await fetchSubscriptionBatch(uri); }
+    on FormatException {
+      if (mounted) _showSubscriptionError(tt('Формат подписки не поддерживается или ответ слишком большой.', 'Unsupported subscription format or oversized response.'));
+      return;
+    } catch (_) {
+      if (mounted) _showSubscriptionError(tt('Не удалось загрузить подписку по HTTPS. Проверьте адрес и интернет.', 'Could not load subscription over HTTPS. Check URL and internet.'));
+      return;
+    }
+    if (!_canManageSubscriptions) return;
     var members = <LocalProfile>[];
     final imported = await _acceptBatch(batch, onAccepted: (items) => members = items);
-    if (!imported || !mounted || !_android || _storeFailed || !_idle) return;
+    if (!imported || !_android || !_canManageSubscriptions) return;
     if (!_subscriptions.canAdd(uri)) {
       setState(() => _message = tt('Лимит: 32 подписки. Серверы добавлены без сохранения источника.', 'Limit: 32 subscriptions. Servers added without saving the source.'));
       return;
@@ -989,7 +1035,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Нет', 'No'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Сохранить', 'Save'))),
         ]));
-    if (remember != true || !mounted || !_idle) return;
+    if (remember != true || !_canManageSubscriptions) return;
     final now = DateTime.now().toUtc();
     setState(() {
       final existing = _subscriptions.get(uri);
@@ -1113,7 +1159,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget _subscriptionSourcePanel() {
     final sources = _subscriptions.sources;
     return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(tt('ПОДПИСКИ', 'SUBSCRIPTIONS'), style: const TextStyle(fontWeight: FontWeight.bold)),
+      Row(children: [
+        Expanded(child: Text(tt('ПОДПИСКИ', 'SUBSCRIPTIONS'), style: const TextStyle(fontWeight: FontWeight.bold))),
+        IconButton(icon: const Icon(Icons.add_circle_outline), tooltip: tt('Добавить подписку', 'Add subscription'),
+          onPressed: _canManageSubscriptions && !_busy ? () => _run(_pasteSubscription) : null),
+      ]),
       if (sources.isEmpty) Text(tt('Добавьте подписку через меню «+».', 'Add a subscription using the + menu.')),
       for (final source in sources) _subscriptionGroup(source),
       if (_message.isNotEmpty) Text(_message),
@@ -1132,9 +1182,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final usage = source.usage;
     final expiry = usage?.expiry;
     return ExpansionTile(
-      key: ObjectKey(source.uri),
+      key: ValueKey(source.uri),
       tilePadding: EdgeInsets.zero,
-      initiallyExpanded: false,
+      initiallyExpanded: true,
       title: Text(source.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(tt('${members.length} серверов · ${source.uri.host}', '${members.length} servers · ${source.uri.host}')),
       children: [
@@ -1173,11 +1223,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
             subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей проверки', 'No recent check') :
               'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms'),
-            onTap: _ready && !_busy && _idle && !_storeFailed ? () {
-              setState(() => _profiles.select(item));
-              unawaited(_saveProfiles());
-              unawaited(_syncWidgetProfile());
-            } : null),
+            onTap: _canManageSubscriptions && !_busy ? () => _selectProfileFromList(item) : null),
         TextButton(onPressed: _busy || _storeFailed ? null : () async {
           final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
             title: Text(tt('Забыть подписку?', 'Forget subscription?')),
@@ -1194,8 +1240,43 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ]);
   }
 
+  Future<void> _selectProfileFromList(LocalProfile item) async {
+    if (!_canManageSubscriptions || _busy || !_profiles.items.contains(item)) return;
+    if (identical(_profiles.selected, item)) {
+      _showSubscriptionError(tt('Этот сервер уже выбран.', 'This server is already selected.'));
+      return;
+    }
+    if (_connected) {
+      final old = _profiles.selected;
+      final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+        title: Text(tt('Сменить сервер?', 'Switch server?')),
+        content: Text(tt('VPN будет временно отключён. Незащищённый трафик может идти напрямую.',
+          'VPN will briefly disconnect. Unprotected traffic may go directly.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Переподключиться', 'Reconnect'))),
+        ]));
+      if (confirmed != true || !_canManageSubscriptions || _busy || !_connected || !identical(old, _profiles.selected)) return;
+      await _run(() async {
+        await _disconnect();
+        if (!mounted || _status.state != VpnConnectionState.disconnected || !_profiles.items.contains(item)) {
+          if (mounted) _showSubscriptionError(tt('VPN ещё не отключён. Выберите сервер после отключения.',
+            'VPN has not stopped yet. Select the server after disconnecting.'));
+          return;
+        }
+        setState(() => _profiles.select(item));
+        await _saveProfiles();
+        await _connect();
+      });
+    } else if (_idle) {
+      setState(() => _profiles.select(item));
+      await _saveProfiles();
+      unawaited(_syncWidgetProfile());
+    }
+  }
+
   Future<void> _chooseProfile() async {
-    if (!_ready || _busy || !_idle) return;
+    if (!_canManageSubscriptions || _busy) return;
     final items = _profiles.items;
     final recommended = _smartHistory.recommend(items);
     var search = '';
@@ -1212,7 +1293,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(height: 8),
           Text(_android ? tt('Профили сохраняются в защищённом хранилище Android.', 'Profiles are saved in encrypted Android storage.') : tt('Профили хранятся только в памяти приложения.', 'Profiles are stored in app memory only.')),
           const SizedBox(height: 8),
-          if (recommended != null)
+          if (recommended != null && _idle)
             ListTile(
               leading: const Icon(Icons.bolt),
               title: Text('Smart Connect'),
@@ -1281,11 +1362,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей успешной проверки', 'No recent successful test') : tt('HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс', 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms')),
               onTap: () {
                 Navigator.pop(sheetContext);
-                if (mounted && !_busy && _idle) {
-                  setState(() => _profiles.select(item));
-                  unawaited(_saveProfiles());
-                  unawaited(_syncWidgetProfile());
-                }
+                if (mounted) unawaited(_selectProfileFromList(item));
               }),
           ListTile(leading: const Icon(Icons.add_circle_outline),
             title: Text(tt('Добавить профиль JSON', 'Add JSON profile')),
@@ -1305,21 +1382,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             subtitle: Text('JSON, VLESS / Hysteria 2, Base64'),
             onTap: () {
               Navigator.pop(sheetContext);
-              if (mounted && _idle) unawaited(_run(_pasteSubscription));
+              if (mounted && _canManageSubscriptions) unawaited(_run(_pasteSubscription));
             }),
           if (_android) ListTile(leading: const Icon(Icons.qr_code_scanner),
             title: Text(tt('Сканировать QR-код', 'Scan QR code')),
             subtitle: Text(tt('Подписка или сервер', 'Subscription or server')),
             onTap: () {
               Navigator.pop(sheetContext);
-              if (mounted && _idle) unawaited(_run(_scanQr));
+              if (mounted && _canManageSubscriptions) unawaited(_run(_scanQr));
             }),
           ListTile(leading: const Icon(Icons.link),
             title: Text(tt('Импорт по HTTPS-ссылке', 'Import from HTTPS URL')),
             subtitle: Text(tt('Подписка или JSON-профиль', 'Subscription or JSON profile')),
             onTap: () {
               Navigator.pop(sheetContext);
-              if (mounted && _idle) unawaited(_run(_importSubscription));
+              if (mounted && _canManageSubscriptions) unawaited(_run(_importSubscription));
             }),
         ]),
       ))),
@@ -1457,7 +1534,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final action = canStop ? () => _run(_disconnect) :
       canConnect ? () => _run(_connect) : null;
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: _tab == 0,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && mounted && _tab != 0) setState(() => _tab = 0);
+      },
+      child: Scaffold(
       appBar: AppBar(
         toolbarHeight: 68,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -1480,9 +1562,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             onSelected: (action) {
               final selected = _profiles.selected;
               switch (action) {
-                case 'subscription': if (_idle) unawaited(_run(_importSubscription)); break;
-                case 'paste': if (_idle) unawaited(_run(_pasteSubscription)); break;
-                case 'qr': if (_idle) unawaited(_run(_scanQr)); break;
+                case 'subscription': if (_canManageSubscriptions) unawaited(_run(_importSubscription)); break;
+                case 'paste': if (_canManageSubscriptions) unawaited(_run(_pasteSubscription)); break;
+                case 'qr': if (_canManageSubscriptions) unawaited(_run(_scanQr)); break;
                 case 'manual': if (_idle) unawaited(_run(_manualProfile)); break;
                 case 'json': if (_idle) unawaited(_run(_pasteJson)); break;
                 case 'file': if (_idle) unawaited(_run(_import)); break;
@@ -1494,9 +1576,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               }
             },
             itemBuilder: (context) => [
-              PopupMenuItem(value: 'subscription', enabled: _idle, child: Text(tt('Добавить подписку', 'Add subscription'))),
-              PopupMenuItem(value: 'paste', enabled: _idle, child: Text(tt('Вставить из буфера обмена', 'Paste from clipboard'))),
-              if (_android) PopupMenuItem(value: 'qr', enabled: _idle, child: Text(tt('QR-код', 'QR code'))),
+              PopupMenuItem(value: 'subscription', enabled: _canManageSubscriptions, child: Text(tt('Добавить подписку', 'Add subscription'))),
+              PopupMenuItem(value: 'paste', enabled: _canManageSubscriptions, child: Text(tt('Вставить из буфера обмена', 'Paste from clipboard'))),
+              if (_android) PopupMenuItem(value: 'qr', enabled: _canManageSubscriptions, child: Text(tt('QR-код', 'QR code'))),
               PopupMenuItem(value: 'manual', enabled: _idle, child: Text(tt('Ручной ввод', 'Manual input'))),
               PopupMenuItem(value: 'json', enabled: _idle, child: Text(tt('Вставить JSON', 'Paste JSON'))),
               PopupMenuItem(value: 'file', enabled: _idle, child: Text(tt('Импорт файла', 'Import file'))),
@@ -1508,7 +1590,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.0 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.1 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1555,7 +1637,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 20),
             if (_android && _connected) ...[_trafficPanel(), const SizedBox(height: 12)],
             InkWell(borderRadius: BorderRadius.circular(20),
-              onTap: _ready && !_busy && _idle ? _chooseProfile : null,
+              onTap: _canManageSubscriptions && !_busy ? _chooseProfile : null,
               child: _panel(Row(children: [
               Container(width: 46, height: 46, decoration: BoxDecoration(
                 color: dark ? const Color(0xff272a32) : const Color(0xffedf0f3), borderRadius: BorderRadius.circular(13)),
@@ -1569,13 +1651,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ])),
               const Icon(Icons.chevron_right),
             ]))),
+            if (_android) ...[const SizedBox(height: 12), _subscriptionSourcePanel()],
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
               child: Text(tt('Проверить движок', 'Check core'))),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
           ]),
           _appsTab(),
           _section([const AccountPanel(),
-            if (_android) ...[const SizedBox(height: 12), _subscriptionSourcePanel()],
+            if (_android) ListTile(leading: const Icon(Icons.layers), title: Text(tt('Управление подписками', 'Manage subscriptions')),
+              onTap: () => setState(() => _tab = 0)),
             const SizedBox(height: 14),
             _panel(Text(tt('Оплата через СБП и восстановление по email появятся после подключения независимого сервера.', 'SBP payments and email recovery require the independent server to be deployed.')))]),
           _section([
@@ -1617,7 +1701,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.14.0 DEV'),
+              appVersion: '0.14.1 DEV'),
             if (_android) _panel(Column(children: [
               ListTile(leading: const Icon(Icons.route),
                 title: Text(tt('Proxy / Direct / Block · Inbounds', 'Proxy / Direct / Block · Inbounds')),
@@ -1726,7 +1810,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           NavigationDestination(icon: Icon(Icons.account_circle_outlined), label: tt('Подписка', 'Subscription')),
           NavigationDestination(icon: Icon(Icons.tune), label: tt('Настройки', 'Settings')),
         ]),
-    );
+    ));
   }
 
 }
