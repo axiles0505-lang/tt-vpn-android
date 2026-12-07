@@ -686,6 +686,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _import() async {
+    if (!_canManageSubscriptions) return;
     final file = await openFile(acceptedTypeGroups: const [
       XTypeGroup(label: 'sing-box JSON', extensions: ['json'],
         uniformTypeIdentifiers: ['public.json']),
@@ -695,19 +696,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       throw const FormatException('Profile is too large');
     }
     final raw = await file.readAsString();
-    if (!mounted || !_idle) return;
+    if (!_canManageSubscriptions) return;
     final backup = decodeLibraryExport(raw);
     if (backup != null) {
       await _acceptBatch(backup);
       return;
     }
-    final value = validateLocalProfile(raw);
-    await _vpn.checkConfig(value);
-    if (mounted) setState(() {
-      _profiles.add(file.name, value);
-      _message = tt('Профиль проверен движком. Доступность сервера ещё не проверена.', 'Profile validated by the core. Server availability has not been tested.');
-    });
-    await _saveProfiles();
+    await _importServerText(raw);
   }
 
   Future<bool> _confirmExport() async => (await showDialog<bool>(
@@ -763,36 +758,28 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _manualProfile() async {
-    if (!mounted || !_ready || !_idle) return;
+    if (!_canManageSubscriptions) return;
     String entered = '';
     final raw = await showDialog<String>(context: context, builder: (context) => AlertDialog(
-      title: Text(tt('Ручной ввод', 'Manual input')),
+      title: Text(tt('Добавить сервер', 'Add server')),
       content: TextField(obscureText: true, autocorrect: false, enableSuggestions: false,
-        maxLength: 8192, onChanged: (value) => entered = value,
-        decoration: const InputDecoration(labelText: 'HTTPS / VLESS / Hysteria 2')),
+        maxLength: 1048576, onChanged: (value) => entered = value,
+        decoration: const InputDecoration(labelText: 'HTTPS / VLESS / Hysteria 2 / JSON')),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: Text(tt('Отмена', 'Cancel'))),
         FilledButton(onPressed: () => Navigator.pop(context, entered), child: Text(tt('Далее', 'Next'))),
       ]));
     entered = '';
-    if (raw == null || !mounted || !_idle) return;
-    final parsed = parseQrImport(raw);
-    if (parsed.url != null) {
-      await _importSubscriptionUrl(parsed.url!);
-    } else {
-      await _acceptBatch(parsed.batch!);
-    }
+    if (raw == null || !_canManageSubscriptions) return;
+    await _importServerText(raw);
   }
 
   Future<void> _pasteJson() async {
-    if (!mounted || !_ready || !_idle) return;
-    final clipboard = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted || !_idle) return;
-    final input = clipboard?.text;
-    if (input == null || input.trim().isEmpty) {
-      setState(() => _message = tt('Буфер обмена пуст.', 'Clipboard is empty.'));
-      return;
-    }
+    await _pasteSubscription();
+  }
+
+  Future<void> _importSingleJson(String input) async {
+    if (!_canManageSubscriptions) return;
     ClipboardProfile parsed;
     try {
       parsed = parseClipboardProfile(input);
@@ -816,34 +803,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'Unsupported ALPN': tt('Неподдерживаемый ALPN.', 'Unsupported ALPN.'),
         'Profile is too large': tt('Размер JSON превышает 1 МБ.', 'JSON exceeds 1 MB.'),
       };
-      if (mounted) setState(() => _message = messages[error.message] ??
+      if (mounted) _showSubscriptionError(messages[error.message] ??
         tt('Неподдерживаемая структура JSON. Выберите один профиль Hysteria 2 или VLESS TCP / REALITY.', 'Unsupported JSON structure. Select one Hysteria 2 or VLESS TCP / REALITY profile.'));
       return;
     } catch (_) {
-      if (mounted) setState(() => _message = tt('Не удалось прочитать профиль.', 'Could not read the profile.'));
+      if (mounted) _showSubscriptionError(tt('Не удалось прочитать профиль.', 'Could not read the profile.'));
       return;
     }
-    final confirmed = await showDialog<bool>(context: context,
-      builder: (context) => AlertDialog(
-        title: Text(tt('Импорт JSON', 'Import JSON')),
-        content: Text(parsed.converted
-          ? tt('Обнаружен совместимый профиль Xray. Создать тестовый профиль? '
-            'Будет новая маршрутизация через один сервер, без исходных исключений и списка DNS-серверов. Поддерживаемые параметры подключения сохраняются; реализация TLS и транспорта отличается от Xray. '
-            'Для разрешения имени сервера используется системный DNS; остальной DNS — через туннель. '
-            'Импортируйте только разрешённый поставщиком профиль.', 'Compatible Xray profile detected. Create a test profile? A new single-server route will be created without the original exclusions or DNS server list. Supported connection parameters are retained; TLS and transport implementations differ from Xray. The server name is resolved using system DNS; other DNS goes through the tunnel. Import only profiles authorized by your provider.')
-          : tt('Обнаружена конфигурация sing-box. Импортируйте только доверенный профиль. '
-            'Подключение выполняется вручную.', 'sing-box configuration detected. Import only trusted profiles. Connection is manual.')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
-        ]));
-    if (confirmed != true || !mounted || !_idle) return;
-    await _vpn.checkConfig(parsed.config);
-    if (mounted && _idle) setState(() {
-      _profiles.add(parsed.label, parsed.config);
-      _message = tt('Профиль добавлен. Проверьте подключение вручную.', 'Profile added. Check connectivity manually.');
-    });
-    await _saveProfiles();
+    await _acceptBatch(SubscriptionBatch([parsed], 0));
   }
 
   Future<bool> _acceptBatch(SubscriptionBatch batch,
@@ -852,7 +819,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final selectedBefore = _profiles.selected;
     bool current() => _canManageSubscriptions && identical(selectedBefore, _profiles.selected);
     if (batch.profiles.isEmpty) {
-      setState(() => _message = tt('Совместимые серверы не найдены.', 'No compatible servers found.'));
+      _showSubscriptionError(tt('Совместимые серверы не найдены. Проверьте протокол и формат ссылки или JSON.', 'No compatible servers found. Check the protocol and link or JSON format.'));
       return false;
     }
     final accepted = <LocalProfile>[];
@@ -868,7 +835,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     if (!current()) return false;
     if (accepted.isEmpty) {
-      setState(() => _message = tt('Движок не принял ни один профиль.', 'The core rejected all profiles.'));
+      _showSubscriptionError(tt('Движок не принял ни один профиль. Попробуйте экспорт JSON одного сервера из Happ.', 'The core rejected all profiles. Try exporting one server as JSON from Happ.'));
       return false;
     }
     final staged = _profiles.fork();
@@ -883,7 +850,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     List<LocalProfile> matched() => _profiles.items.where((p) => acceptedConfigs.contains(p.config)).toList();
     if (added == 0) {
       onAccepted?.call(matched());
-      setState(() => _message = tt('Все совместимые профили уже добавлены. Пропущено: $skipped.', 'All compatible profiles are already added. Skipped: $skipped.'));
+      _showSubscriptionError(tt('Все совместимые профили уже добавлены. Пропущено: $skipped.', 'All compatible profiles are already added. Skipped: $skipped.'));
       return true;
     }
     final confirmed = await showDialog<bool>(context: context,
@@ -911,6 +878,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _message = tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.');
     });
     await _saveProfiles();
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_message)));
     return true;
   }
 
@@ -942,7 +910,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ]));
       if (!_canManageSubscriptions || input == null || input.trim().isEmpty) return;
     }
-    input = input.trim().replaceFirst(RegExp(r'^\uFEFF'), '').trim();
+    await _importServerText(input);
+  }
+
+  Future<void> _importServerText(String raw) async {
+    if (!_canManageSubscriptions) return;
+    final input = raw.trim().replaceFirst(RegExp(r'^\uFEFF'), '').trim();
     if (input.toLowerCase().startsWith('https:')) {
       final Uri uri;
       try { uri = validateSubscriptionUrl(input); }
@@ -962,7 +935,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final SubscriptionBatch batch;
     try { batch = decodeLibraryExport(input) ?? parseSubscriptionBatch(input); }
     catch (_) {
-      if (mounted) setState(() => _message = tt('Формат списка серверов не поддерживается.', 'Unsupported server list format.'));
+      if (mounted) _showSubscriptionError(tt('Формат списка серверов не поддерживается.', 'Unsupported server list format.'));
+      return;
+    }
+    if (batch.profiles.isEmpty && input.startsWith('{')) {
+      await _importSingleJson(input);
       return;
     }
     await _acceptBatch(batch);
@@ -1392,14 +1369,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             title: Text(tt('Добавить профиль JSON', 'Add JSON profile')),
             onTap: () {
               Navigator.pop(sheetContext);
-              if (mounted && _idle) unawaited(_run(_import));
+              if (mounted && _canManageSubscriptions) unawaited(_run(_import));
             }),
           ListTile(leading: const Icon(Icons.content_paste),
             title: Text(tt('Вставить JSON из буфера', 'Paste JSON from clipboard')),
             subtitle: Text('sing-box / Xray Hysteria 2 / VLESS'),
             onTap: () {
               Navigator.pop(sheetContext);
-              if (mounted && _idle) unawaited(_run(_pasteJson));
+              if (mounted && _canManageSubscriptions) unawaited(_run(_pasteJson));
             }),
           ListTile(leading: const Icon(Icons.playlist_add),
             title: Text(tt('Вставить список серверов', 'Paste server list')),
@@ -1591,9 +1568,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 case 'subscription': if (_canManageSubscriptions) unawaited(_run(_importSubscription)); break;
                 case 'paste': if (_canManageSubscriptions) unawaited(_run(_pasteSubscription)); break;
                 case 'qr': if (_canManageSubscriptions) unawaited(_run(_scanQr)); break;
-                case 'manual': if (_idle) unawaited(_run(_manualProfile)); break;
-                case 'json': if (_idle) unawaited(_run(_pasteJson)); break;
-                case 'file': if (_idle) unawaited(_run(_import)); break;
+                case 'manual': if (_canManageSubscriptions) unawaited(_run(_manualProfile)); break;
+                case 'json': if (_canManageSubscriptions) unawaited(_run(_pasteJson)); break;
+                case 'file': if (_canManageSubscriptions) unawaited(_run(_import)); break;
                 case 'copy': if (selected != null) unawaited(_run(() => _copyExport(selected.config))); break;
                 case 'exportQr': if (selected != null) unawaited(_run(() => _showExportQr(selected.config))); break;
                 case 'share': if (selected != null) unawaited(_run(() => _shareExport(selected.config))); break;
@@ -1605,9 +1582,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               PopupMenuItem(value: 'subscription', enabled: _canManageSubscriptions, child: Text(tt('Добавить подписку', 'Add subscription'))),
               PopupMenuItem(value: 'paste', enabled: _canManageSubscriptions, child: Text(tt('Вставить из буфера обмена', 'Paste from clipboard'))),
               if (_android) PopupMenuItem(value: 'qr', enabled: _canManageSubscriptions, child: Text(tt('QR-код', 'QR code'))),
-              PopupMenuItem(value: 'manual', enabled: _idle, child: Text(tt('Ручной ввод', 'Manual input'))),
-              PopupMenuItem(value: 'json', enabled: _idle, child: Text(tt('Вставить JSON', 'Paste JSON'))),
-              PopupMenuItem(value: 'file', enabled: _idle, child: Text(tt('Импорт файла', 'Import file'))),
+              PopupMenuItem(value: 'manual', enabled: _canManageSubscriptions, child: Text(tt('Ручной ввод', 'Manual input'))),
+              PopupMenuItem(value: 'json', enabled: _canManageSubscriptions, child: Text(tt('Вставить JSON', 'Paste JSON'))),
+              PopupMenuItem(value: 'file', enabled: _canManageSubscriptions, child: Text(tt('Импорт файла', 'Import file'))),
               const PopupMenuDivider(),
               PopupMenuItem(value: 'copy', enabled: _profile != null, child: Text(tt('Копировать JSON', 'Copy JSON'))),
               PopupMenuItem(value: 'exportQr', enabled: _profile != null, child: Text(tt('Показать QR сервера', 'Show server QR'))),
@@ -1616,7 +1593,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_android) PopupMenuItem(value: 'library', enabled: _profiles.items.isNotEmpty, child: Text(tt('Экспорт всех серверов', 'Export all servers'))),
             ],
           ),
-          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.2 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
+          Padding(padding: const EdgeInsets.only(right: 12), child: Center(child: Text('0.14.3 DEV', style: TextStyle(color: ttMuted(context), fontSize: 12)))),
         ],
       ),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -1677,7 +1654,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ])),
               const Icon(Icons.chevron_right),
             ]))),
-            if (_android) ...[const SizedBox(height: 12), _subscriptionSourcePanel()],
+            if (_android) ...[
+              const SizedBox(height: 12),
+              _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: Text(tt('СЕРВЕРЫ (${_profiles.items.length})', 'SERVERS (${_profiles.items.length})'),
+                    style: const TextStyle(fontWeight: FontWeight.bold))),
+                  IconButton(icon: const Icon(Icons.add_circle_outline),
+                    tooltip: tt('Добавить сервер из буфера', 'Add server from clipboard'),
+                    onPressed: _canManageSubscriptions && !_busy ? () => _run(_pasteSubscription) : null),
+                ]),
+                for (final item in _profiles.items)
+                  ListTile(contentPadding: EdgeInsets.zero,
+                    leading: Icon(identical(_profiles.selected, item) ? Icons.check_circle : Icons.public),
+                    title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    onTap: _canManageSubscriptions && !_busy ? () => _selectProfileFromList(item) : null),
+                TextButton(onPressed: _canManageSubscriptions && !_busy ? () => _run(_manualProfile) : null,
+                  child: Text(tt('Добавить сервер вручную', 'Add server manually'))),
+              ])),
+              const SizedBox(height: 12), _subscriptionSourcePanel(),
+            ],
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
               child: Text(tt('Проверить движок', 'Check core'))),
             if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Text(_message)),
@@ -1727,7 +1723,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
               onReset: () => unawaited(_resetProfiles()),
               coreVersion: _core,
-              appVersion: '0.14.2 DEV'),
+              appVersion: '0.14.3 DEV'),
             if (_android) _panel(Column(children: [
               ListTile(leading: const Icon(Icons.route),
                 title: Text(tt('Proxy / Direct / Block · Inbounds', 'Proxy / Direct / Block · Inbounds')),
