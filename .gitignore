@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+**/.gradle/
+**/build/
+**/.dart_tool/
+**/.flutter-plugins*
+**/local.properties
+**/.env
+*.jks
+*.keystore
+*.p12
+*.apk
+platform/client/.metadata
+platform/client/android/
+platform/client/windows/
+platform/client/linux/
+platform/client/.idea/

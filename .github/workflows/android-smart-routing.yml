@@ -1,11 +1,10 @@
 name: TT Android Smart Routing test APK
 on:
   push:
-    branches: [client-appearance, happ-feature-parity]
+    branches: [client-appearance, happ-feature-parity, tt-vpn-android-rc]
     paths:
       - '.github/workflows/android-smart-routing.yml'
-      - 'platform/client/pubspec.yaml'
-      - 'platform/client/lib/**'
+      - 'platform/client/**'
   workflow_dispatch:
 permissions:
   contents: read
