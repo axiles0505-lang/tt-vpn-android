@@ -2,12 +2,12 @@
 
 Local SQLite prototype. No live payments, gateway credentials or HTTP writes.
 All datetimes must be timezone aware. Production multi-worker operation requires
-a separate claim/lease protocol and serialized gateway writes.
+serialized gateway writes. The read-only queue lives in activation_queue.py.
 """
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from renewal import Renewal
+from renewal import Renewal, validate_order, validate_receipt
 
 
 def utc(value):
@@ -58,8 +58,7 @@ class SQLiteLedger:
         return Renewal(datetime.fromisoformat(row[0]), bool(row[1]), row[2]) if row else None
 
     def add_order(self, order):
-        if not order.id or not order.account_id or order.plan.days <= 0 or order.plan.amount_minor <= 0:
-            raise ValueError("Invalid order")
+        validate_order(order)
         with self.transaction() as db:
             try:
                 db.execute("INSERT INTO orders VALUES (?, ?, ?, ?, ?)",
@@ -70,8 +69,7 @@ class SQLiteLedger:
 
     def apply_verified_payment(self, payment, now):
         now = utc(now)
-        if not payment.succeeded or not payment.provider_id:
-            raise ValueError("Payment not confirmed")
+        validate_receipt(payment)
         with self.transaction() as db:
             order = db.execute("SELECT account, days, amount, currency FROM orders WHERE id=?",
                                (payment.order_id,)).fetchone()

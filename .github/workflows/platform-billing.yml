@@ -18,6 +18,9 @@ jobs:
       - name: Test renewal state
         working-directory: platform/billing
         run: python -m unittest -v
+      - name: Exercise local account API with synthetic data
+        working-directory: platform/billing
+        run: python staging_check.py
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

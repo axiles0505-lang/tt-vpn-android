@@ -17,3 +17,27 @@ https://f.docs.rw/t/topic/354
 No live panel writes or payment acceptance. SQLite implementation assumes a local
 development filesystem; a production deployment needs access restrictions,
 retention/backup testing and an independently reviewed multi-worker design.
+
+## Release candidate checks
+
+Run these commands from platform/billing. They use synthetic accounts only.
+
+    python3 -m unittest
+    python3 staging_check.py
+
+The second check creates an isolated database, runs the read-only WSGI API on
+an ephemeral loopback port and verifies session, payment replay, activation,
+revocation and expiry. It deletes its temporary database on exit.
+
+ActivationQueue stores unique bindings and uses a 90-second exclusive claim
+per paid revision. A crash allows a later read after the lease expires.
+Transport errors defer another read with a capped exponential delay. An
+identity mismatch pauses that revision until reviewed. A newer renewal
+invalidates stale responses. No remote write occurs. Keep panel read timeouts
+shorter than the lease. Production needs its own identity-bound write path,
+rate limits, audited reconciliation, health checks and disaster recovery.
+
+DeviceSessions stores digests of random 15-minute bearer sessions. A trusted
+identity service must issue them. Its policy caps concurrent sessions and is
+separate from any limit or revocation at the VPN gateway. The synthetic
+sign-in in staging_check.py is never a public endpoint.

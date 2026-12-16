@@ -1,0 +1,170 @@
+"""Local end-to-end checks. Nothing in this suite opens a network connection."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+import tempfile
+import json
+import unittest
+
+from activation_queue import ActivationQueue
+from device_sessions import DeviceSessions
+from remnawave_adapter import GatewayBinding
+from renewal import Order, Plan, VerifiedPayment, RenewalLedger
+from sqlite_ledger import SQLiteLedger
+from subscription_api import make_subscription_api
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "stage.db"
+        self.now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        self.clock = lambda: self.now
+        self.db = SQLiteLedger(self.path)
+        self.sessions = DeviceSessions(self.db, self.clock, max_devices=2)
+        self.queue = ActivationQueue(self.db)
+        self.binding = GatewayBinding("account", 101, "tt_demo")
+        self.queue.bind(self.binding)
+        self.api = make_subscription_api(self.db, self.sessions.resolve, self.clock)
+
+    def pay(self, n=1):
+        order = Order(f"order{n}", "account", Plan("test", 30, 100))
+        self.db.add_order(order)
+        return self.db.apply_verified_payment(
+            VerifiedPayment(f"test{n}", order.id, 100, "RUB", True), self.now)
+
+    def panel(self, path):
+        self.assertEqual(path, "/api/users/by-username/tt_demo")
+        return {"response": {"username": "tt_demo", "id": 101, "status": "ACTIVE",
+                             "expireAt": self.db.account_state("account").expires_at.isoformat()}}
+
+    def status(self, token):
+        output = []
+        response = self.api({"REQUEST_METHOD":"GET", "PATH_INFO":"/v1/me/subscription",
+                             "HTTP_AUTHORIZATION": "Bearer " + token},
+                            lambda status, headers: output.append((status, dict(headers))))
+        self.assertEqual(output[0][1]["Cache-Control"], "no-store")
+        return json.loads(b"".join(response))
+
+    def test_complete_subscription_cycle(self):
+        handle, token = self.sessions.issue("account")
+        self.assertEqual(self.status(token)["state"], "none")
+        self.pay()
+        self.assertEqual(self.status(token)["state"], "pending_activation")
+        restarted = ActivationQueue(SQLiteLedger(self.path))
+        self.assertEqual(restarted.verify_next(self.panel, self.clock), "confirmed")
+        self.assertEqual(self.status(token)["state"], "active")
+        self.assertEqual(restarted.verify_next(self.panel, self.clock), "idle")
+        self.sessions.revoke("other-account", handle)
+        self.assertEqual(self.status(token)["state"], "active")
+        self.sessions.revoke("account", handle)
+        self.assertEqual(self.status(token)["error"], "unauthorized")
+        self.now += timedelta(days=31)
+        _, fresh = self.sessions.issue("account")
+        self.assertEqual(self.status(fresh)["state"], "expired")
+        self.assertTrue(self.status(fresh)["can_renew"])
+
+    def test_expires_and_no_plaintext_session_in_database(self):
+        _, token = self.sessions.issue("account")
+        self.assertNotIn(token.encode(), self.path.read_bytes())
+        self.assertIsNone(self.sessions.resolve("bad"))
+        self.assertEqual(DeviceSessions(SQLiteLedger(self.path), self.clock, 2).resolve(token), "account")
+        self.now += timedelta(minutes=15)
+        self.assertIsNone(self.sessions.resolve(token))
+
+    def test_concurrent_session_limit(self):
+        def attempt(_):
+            try:
+                self.sessions.issue("account")
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(5) as pool:
+            self.assertEqual(sum(pool.map(attempt, range(10))), 2)
+        self.now += timedelta(minutes=15)
+        self.assertTrue(attempt(0))
+
+    def test_only_one_worker_claims_and_crash_recovers(self):
+        self.pay()
+        with ThreadPoolExecutor(6) as pool:
+            claimed = [c for c in pool.map(self.queue.claim, [self.now]*6) if c]
+        self.assertEqual(len(claimed), 1)
+        self.now += timedelta(seconds=90)
+        restarted = ActivationQueue(SQLiteLedger(self.path))
+        self.assertIsNotNone(restarted.claim(self.now))
+        with self.assertRaises(ValueError):
+            self.queue.defer(claimed[0], self.now)
+
+    def test_timeout_backoff_and_retry(self):
+        self.pay()
+        def timeout(path):
+            raise TimeoutError("synthetic transport failure")
+        self.assertEqual(self.queue.verify_next(timeout, self.clock), "deferred")
+        self.assertIsNone(self.queue.claim(self.now))
+        self.now += timedelta(seconds=15)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_renewal_while_reading_panel_cannot_clear_a_newer_job(self):
+        self.pay()
+        def race(path):
+            old = self.panel(path)
+            self.pay(2)
+            return old
+        self.assertEqual(self.queue.verify_next(race, self.clock), "superseded")
+        self.assertEqual(self.db.pending_jobs()[0][1], 2)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_slow_read_cannot_outlive_lease(self):
+        self.pay()
+        def slow(path):
+            self.now += timedelta(seconds=95)
+            return self.panel(path)
+        self.assertEqual(self.queue.verify_next(slow, self.clock), "superseded")
+        self.assertTrue(self.db.account_state("account").provisioning_pending)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_identity_conflict_requires_review(self):
+        self.pay()
+        self.queue.bind(self.binding)
+        for binding in [GatewayBinding("other", 101, "other"),
+                        GatewayBinding("other", 104, "TT_DEMO"),
+                        GatewayBinding("account", 104, "renamed")]:
+            with self.assertRaises(ValueError):
+                self.queue.bind(binding)
+        def wrong(path):
+            result = self.panel(path)
+            result["response"]["id"] = 102
+            return result
+        self.assertEqual(self.queue.verify_next(wrong, self.clock), "review")
+        self.now += timedelta(hours=5)
+        self.assertIsNone(self.queue.claim(self.now))
+        self.assertFalse(self.queue.resume_reviewed("account", 999))
+        self.assertTrue(self.queue.resume_reviewed("account", 1))
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_expired_job_is_never_delivered(self):
+        self.pay()
+        self.now += timedelta(days=30)
+        self.assertIsNone(self.queue.claim(self.now))
+
+    def test_receipt_requires_strict_types_in_both_ledgers(self):
+        for ledger in (self.db, RenewalLedger()):
+            with self.assertRaises(ValueError):
+                ledger.add_order(Order("invalid", "account", Plan("test", 30, True)))
+            ledger.add_order(Order("one", "account", Plan("test", 30, 1)))
+            for amount, status in [(True, True), (1.0, True), (1, "false"), (1, 1)]:
+                with self.assertRaises(ValueError):
+                    ledger.apply_verified_payment(
+                        VerifiedPayment("demo", "one", amount, "RUB", status), self.now)
+            self.assertIsNone(ledger.account_state("account"))
+
+    def test_parallel_replay_grants_only_one_term(self):
+        self.db.add_order(Order("one", "account", Plan("test", 30, 100)))
+        receipt = VerifiedPayment("receipt", "one", 100, "RUB", True)
+        with ThreadPoolExecutor(5) as pool:
+            states = list(pool.map(lambda _: self.db.apply_verified_payment(receipt, self.now), range(12)))
+        self.assertEqual(len(set(states)), 1)
+        self.assertEqual(states[0].revision, 1)
+        self.assertEqual(states[0].expires_at, self.now + timedelta(days=30))
+        self.assertEqual(len(self.db.pending_jobs()), 1)

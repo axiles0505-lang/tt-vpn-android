@@ -39,6 +39,29 @@ class Renewal:
     revision: int = 1
 
 
+def validate_order(order):
+    # Reject bools and floats even when Python equality treats them as integers.
+    if (not isinstance(order.id, str) or not order.id.strip() or
+            not isinstance(order.account_id, str) or not order.account_id.strip() or
+            type(order.plan.days) is not int or order.plan.days <= 0 or
+            type(order.plan.amount_minor) is not int or order.plan.amount_minor <= 0 or
+            not currency_code(order.plan.currency)):
+        raise ValueError("Invalid order")
+
+
+def currency_code(code):
+    return (isinstance(code, str) and len(code) == 3 and code.isascii() and
+            code.isalpha() and code.isupper())
+
+
+def validate_receipt(payment):
+    if (payment.succeeded is not True or not isinstance(payment.provider_id, str) or
+            not payment.provider_id.strip() or not isinstance(payment.order_id, str) or
+            not payment.order_id.strip() or type(payment.amount_minor) is not int or
+            payment.amount_minor <= 0 or not currency_code(payment.currency)):
+        raise ValueError("Invalid or unconfirmed receipt")
+
+
 class RenewalLedger:
     """In-memory test double; replace with transactional persistent storage."""
     def __init__(self):
@@ -49,8 +72,7 @@ class RenewalLedger:
         self._accounts = {}
 
     def add_order(self, order: Order):
-        if not order.id or not order.account_id or order.plan.days <= 0 or order.plan.amount_minor <= 0:
-            raise ValueError("Invalid order")
+        validate_order(order)
         with self._lock:
             if order.id in self._orders:
                 raise ValueError("Duplicate order")
@@ -59,8 +81,7 @@ class RenewalLedger:
     def apply_verified_payment(self, payment: VerifiedPayment, now: datetime):
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("Timezone-aware time required")
-        if not payment.succeeded or not payment.provider_id:
-            raise ValueError("Payment not confirmed")
+        validate_receipt(payment)
         with self._lock:
             order = self._orders.get(payment.order_id)
             if order is None or (payment.amount_minor, payment.currency) != (

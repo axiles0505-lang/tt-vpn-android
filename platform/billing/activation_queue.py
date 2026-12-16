@@ -1,0 +1,155 @@
+"""Durable subscription activation for a single SQLite host.
+
+The caller supplies a trusted panel reader. No job ever writes to a remote
+service, stores the response, or takes a gateway identity from the client.
+Only a matching, unexpired lease may acknowledge the latest paid revision.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+import re
+import secrets
+
+from remnawave_adapter import GatewayBinding, GatewayMismatch, confirm_panel_entitlement
+from renewal import Renewal
+from sqlite_ledger import utc
+
+
+@dataclass(frozen=True)
+class Claim:
+    binding: GatewayBinding
+    revision: int
+    expires_at: datetime
+    token: str = field(repr=False)
+
+
+class ActivationQueue:
+    def __init__(self, ledger):
+        self.ledger = ledger
+        with ledger.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS gateway_bindings (
+                account TEXT PRIMARY KEY NOT NULL,
+                panel_id INTEGER NOT NULL UNIQUE,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS activation_claims (
+                account TEXT PRIMARY KEY REFERENCES outbox(account) ON DELETE CASCADE,
+                revision INTEGER NOT NULL, token TEXT NOT NULL,
+                retry_at TEXT NOT NULL, attempts INTEGER NOT NULL,
+                blocked INTEGER NOT NULL DEFAULT 0)""")
+
+    def bind(self, binding):
+        """Trusted server setup only. Never silently reassign an identity."""
+        if (type(binding.user_id) is not int or not 1 <= binding.user_id < 2**63 or
+                not isinstance(binding.account_id, str) or not binding.account_id.strip() or
+                not isinstance(binding.username, str) or
+                not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", binding.username)):
+            raise ValueError("Invalid gateway binding")
+        expected = (binding.user_id, binding.username)
+        with self.ledger.transaction() as db:
+            db.execute("INSERT OR IGNORE INTO gateway_bindings VALUES (?,?,?)",
+                       (binding.account_id, *expected))
+            current = db.execute("SELECT panel_id, username FROM gateway_bindings WHERE account=?",
+                                 (binding.account_id,)).fetchone()
+            if current != expected:
+                raise ValueError("Gateway identity already in use")
+
+    def claim(self, now):
+        now = utc(now)
+        with self.ledger.transaction() as db:
+            row = db.execute("""
+                SELECT o.account, o.revision, o.expiry, b.panel_id, b.username,
+                       CASE WHEN c.revision=o.revision THEN c.attempts ELSE 0 END
+                FROM outbox o JOIN gateway_bindings b ON b.account=o.account
+                JOIN accounts a ON a.id=o.account AND a.revision=o.revision AND a.pending=1
+                LEFT JOIN activation_claims c ON c.account=o.account
+                WHERE o.expiry>? AND (c.account IS NULL OR c.revision<>o.revision
+                       OR (c.blocked=0 AND c.retry_at<=?))
+                ORDER BY o.expiry, o.account LIMIT 1
+            """, (now.isoformat(), now.isoformat())).fetchone()
+            if row is None:
+                return None
+            account, revision, expiry, user, name, attempts = row
+            token = secrets.token_hex(24)
+            lease_end = (now + timedelta(seconds=90)).isoformat()
+            db.execute("""INSERT INTO activation_claims VALUES (?,?,?,?,?,0)
+                       ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
+                       token=excluded.token, retry_at=excluded.retry_at,
+                       attempts=excluded.attempts, blocked=0""",
+                       (account, revision, token, lease_end, attempts + 1))
+            return Claim(GatewayBinding(account, user, name), revision,
+                         datetime.fromisoformat(expiry), token)
+
+    @staticmethod
+    def _active(db, claim, now):
+        row = db.execute("""SELECT c.attempts FROM activation_claims c
+            JOIN outbox o ON c.account=o.account AND o.revision=c.revision
+            JOIN gateway_bindings b ON b.account=c.account
+            WHERE c.account=? AND c.revision=? AND c.token=? AND c.retry_at>?
+            AND c.blocked=0 AND o.expiry=? AND o.expiry>?
+            AND b.panel_id=? AND b.username=? COLLATE BINARY""",
+            (claim.binding.account_id, claim.revision, claim.token, now.isoformat(),
+             claim.expires_at.isoformat(), now.isoformat(),
+             claim.binding.user_id, claim.binding.username)).fetchone()
+        if not row:
+            raise ValueError("Activation claim is stale")
+        return row[0]
+
+    def defer(self, claim, now, *, review=False):
+        now = utc(now)
+        with self.ledger.transaction() as db:
+            attempts = self._active(db, claim, now)
+            seconds = min(3600, 15 * (2 ** min(8, attempts - 1)))
+            db.execute("""UPDATE activation_claims SET retry_at=?, token='', blocked=?
+                       WHERE account=?""",
+                       ((now + timedelta(seconds=seconds)).isoformat(), int(review or attempts >= 8),
+                        claim.binding.account_id))
+
+    def resume_reviewed(self, account, revision):
+        """Requeue only the specified quarantined revision after operator review."""
+        with self.ledger.transaction() as db:
+            cursor = db.execute("""DELETE FROM activation_claims WHERE account=?
+                       AND revision=? AND blocked=1 AND EXISTS (
+                       SELECT 1 FROM outbox o WHERE o.account=activation_claims.account
+                       AND o.revision=activation_claims.revision)""", (account, revision))
+            return cursor.rowcount == 1
+
+    def _confirm(self, claim, account, revision, expiry, now):
+        now = utc(now)
+        with self.ledger.transaction() as db:
+            self._active(db, claim, now)
+            if (claim.binding.account_id != account or claim.revision != revision or
+                    claim.expires_at != utc(expiry)):
+                raise GatewayMismatch("Unexpected account or expiry")
+            row = db.execute("""UPDATE accounts SET pending=0
+                       WHERE id=? AND revision=? AND expiry=? AND pending=1""",
+                       (account, revision, claim.expires_at.isoformat()))
+            if row.rowcount != 1:
+                raise ValueError("Entitlement changed")
+            db.execute("DELETE FROM outbox WHERE account=? AND revision=?", (account, revision))
+            return Renewal(claim.expires_at, False, revision)
+
+    def verify_next(self, get_json, clock):
+        """Call the read-only adapter outside the database lock. Workers must
+        supply a bounded transport. Never persist raw exceptions or tokens.
+        """
+        claim = self.claim(clock())
+        if claim is None:
+            return "idle"
+        queue = self
+
+        class LeasedLedger:
+            def account_state(self, account_id):
+                return queue.ledger.account_state(account_id)
+
+            def confirm_gateway_activation(self, account_id, revision, observed_expiry, now):
+                return queue._confirm(claim, account_id, revision, observed_expiry, clock())
+
+        try:
+            confirm_panel_entitlement(LeasedLedger(), claim.binding, claim.revision, clock(), get_json)
+            return "confirmed"
+        except (ValueError, OSError) as exc:
+            review = isinstance(exc, ValueError)
+            try:
+                self.defer(claim, clock(), review=review)
+            except ValueError:
+                return "superseded"
+            return "review" if review else "deferred"
