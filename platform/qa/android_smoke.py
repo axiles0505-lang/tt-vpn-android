@@ -108,6 +108,20 @@ def check_persistence():
     print("Synthetic profile survived process restart with VPN off")
 
 
+def filtered_errors(raw):
+    # The crash buffer often precedes thousands of unrelated launcher lines.
+    accepted = []
+    for line in raw.splitlines():
+        if "://" in line or "@" in line or "password" in line.lower():
+            continue
+        if not re.match(r"^[EF]/(AndroidRuntime|DEBUG|libc|flutter|linker|ndk_translation|GoLog|Go|libgo|art|libbox)\b", line):
+            continue
+        if not re.search(r"Exception|Caused by:|Error:|Fatal|Abort message|#0[0-5] pc|Process: |FATAL|signal |failed|panic|dlopen|flutter|translation|JNI|runtime:", line, re.I):
+            continue
+        accepted.append(line[:380])
+    return accepted[:28]
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only use an isolated emulator")
@@ -123,6 +137,7 @@ def main():
     for required in ("TTCompactWidget", "TTWidget", "versionName="):
         if required not in details:
             raise RuntimeError(f"Missing manifest component {required}")
+    adb("logcat", "-c")
     launch_preview()
     find_text("Первое подключение")
     find_text("VPN отключён")
@@ -148,12 +163,14 @@ if __name__ == "__main__":
                 snapshot("last-screen")
                 # The runner has a fresh AVD with only synthetic inputs. Restrict
                 # output to startup failures, never log UI text or saved data.
-                for line in adb("logcat", "-d", "-t", "500", "-v", "brief",
-                                "AndroidRuntime:E", "flutter:E", "libc:F", "DEBUG:F",
-                                "linker:E", "*:S").splitlines():
-                    if re.search(r"Exception|Caused by:|Error:|Fatal signal|Abort message|#0[0-3] pc|Process: |FATAL EXCEPTION", line):
-                        if "://" not in line:
-                            print(line[:320])
+                exits = adb("shell", "dumpsys", "activity", "exit-info", APP, required=False)
+                for line in exits.splitlines():
+                    if re.match(r"^\s*(reason|status|subreason|description)=", line):
+                        print(line[:200])
+                failures = adb("logcat", "-d", "-b", "crash", "-b", "main",
+                               "-v", "brief", "*:E", required=False)
+                for line in filtered_errors(failures):
+                    print(line)
             except Exception:
                 pass
         raise

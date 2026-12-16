@@ -9,7 +9,7 @@ export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 device=tt_smoke
-image='system-images;android-30;google_apis;x86_64'
+image='system-images;android-35;google_apis;x86_64'
 storage="$ANDROID_AVD_HOME/$device.avd"
 ini="$ANDROID_AVD_HOME/$device.ini"
 printf 'no\n' | avdmanager create avd --name "$device" --path "$storage" --package "$image" --device pixel_4
@@ -20,7 +20,7 @@ fi
 # Some Android command-line releases store the pointer under XDG_CONFIG_HOME
 # even with an explicit data directory. Only point to the device just created.
 if [[ ! -s "$ini" ]]; then
-  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-30\n' "$storage" > "$ini"
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$storage" > "$ini"
 fi
 if ! emulator -list-avds | grep -Fx "$device"; then
   echo 'The emulator cannot locate the isolated test device' >&2
@@ -38,6 +38,7 @@ for _ in {1..120}; do
   fi
   if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
     adb shell input keyevent 82
+    adb shell wm dismiss-keyguard
     adb shell getprop ro.product.cpu.abilist
     exit 0
   fi

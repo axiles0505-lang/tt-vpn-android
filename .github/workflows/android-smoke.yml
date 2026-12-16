@@ -25,18 +25,6 @@ jobs:
           persist-credentials: false
       - name: Check emulator bootstrap in isolation
         run: python3 -m unittest discover -s platform/qa
-      - name: Prepare disposable Android 11 device with ARM translation
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk="$ANDROID_HOME"
-          export PATH="$sdk/cmdline-tools/latest/bin:$sdk/platform-tools:$sdk/emulator:$PATH"
-          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
-          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-30;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log"
-          if [[ ! -w /dev/kvm ]]; then
-            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          fi
-          bash platform/qa/start_avd.sh
       - name: Retrieve only the matching preview from this repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,6 +58,18 @@ jobs:
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/preview.txt"
           grep -F "package: name='com.ttvpn.platform.preview' " "$RUNNER_TEMP/preview.txt"
+      - name: Prepare disposable Android 15 device with ARM translation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          export PATH="$sdk/cmdline-tools/latest/bin:$sdk/platform-tools:$sdk/emulator:$PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log"
+          if [[ ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          bash platform/qa/start_avd.sh
       - name: Install and check VPN dashboard without connecting
         run: python3 platform/qa/android_smoke.py
       - uses: actions/upload-artifact@v4

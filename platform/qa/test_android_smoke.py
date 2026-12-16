@@ -1,7 +1,7 @@
 import unittest
 from xml.etree import ElementTree as ET
 
-from android_smoke import APP, check_launch_status, matching_node
+from android_smoke import APP, check_launch_status, filtered_errors, matching_node
 
 
 class PreviewTests(unittest.TestCase):
@@ -23,3 +23,11 @@ class PreviewTests(unittest.TestCase):
         button = ET.SubElement(root, "node", {"package": APP, "clickable": "true",
                                               "enabled": "true", "content-desc": "ПОДПИСКИ"})
         self.assertIs(matching_node(root, "Подписки", clickable=True), button)
+
+    def test_limit_startup_diagnostics(self):
+        fatal = "F/DEBUG   ( 123): signal 4 (SIGILL)"
+        raw = "\n".join([fatal, "E/Other: error: device",
+                         "E/flutter: https://unit.invalid/sub",
+                         "E/flutter: password is invalid", "E/Go: x@y.invalid"])
+        self.assertEqual(filtered_errors(raw), [fatal])
+        self.assertEqual(len(filtered_errors((fatal + "\n") * 60)), 28)
