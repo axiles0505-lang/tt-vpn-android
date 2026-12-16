@@ -2,7 +2,8 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from android_smoke import APP, install_preview, check_launch_status, filtered_errors, matching_node
+from android_smoke import (APP, check_launch_status, filtered_errors, import_field,
+                           install_preview, matching_node, tap_node)
 
 
 class PreviewTests(unittest.TestCase):
@@ -47,3 +48,28 @@ class PreviewTests(unittest.TestCase):
         adb.side_effect = ["Success", details("arm64-v8a")]
         with self.assertRaises(RuntimeError):
             install_preview("companion", "x86_64", replace=True)
+
+    def test_require_the_import_dialog_and_a_unique_private_field_without_hint(self):
+        tree = ET.fromstring(f'''
+            <hierarchy>
+                <node package="other" class="android.widget.EditText" enabled="true"/>
+                <node package="{APP}" class="android.widget.EditText" enabled="true"
+                      password="true" text="" content-desc=""/>
+            </hierarchy>''')
+        self.assertIsNone(import_field(tree))
+        ET.SubElement(tree, "node", {"package": APP, "content-desc": "Добавить сервер"})
+        self.assertIs(import_field(tree), tree[1])
+        tree[1].set("password", "false")
+        self.assertIsNone(import_field(tree))
+        tree[1].set("password", "true")
+        tree[0].set("package", APP)
+        self.assertIsNone(import_field(tree))
+
+    @patch("android_smoke.adb")
+    def test_invalid_or_hidden_targets_never_receive_an_input(self, adb):
+        for bounds in ("", "[-7,1][8,3]", "[0,2][0,4]", "[0,0][8,0]"):
+            with self.assertRaises(RuntimeError):
+                tap_node(ET.Element("node", package=APP, bounds=bounds))
+        with self.assertRaises(RuntimeError):
+            tap_node(ET.Element("node", package="other", bounds="[0,0][12,12]"))
+        adb.assert_not_called()

@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic, monotonic_ns, sleep
 from shlex import quote
 from xml.etree import ElementTree
 
@@ -40,29 +40,59 @@ def matching_node(root, expected, clickable=False):
     return None
 
 
-def find_text(expected, timeout=45, clickable=False):
+def import_field(root):
+    # On modern Android, Flutter stores the field label as hintText.
+    # uiautomator may omit hints on an empty obscured EditText. Require
+    # the correct dialog and one enabled, private field in our package.
+    if matching_node(root, "Добавить сервер") is None:
+        return None
+    fields = [node for node in root.iter("node") if node.get("package") == APP
+              and node.get("class") == "android.widget.EditText"
+              and node.get("enabled") == "true"]
+    if len(fields) != 1 or fields[0].get("password") != "true":
+        return None
+    return fields[0]
+
+
+def wait_for(selector, description, timeout=45):
     deadline = monotonic() + timeout
     while monotonic() < deadline:
+        # Never reuse a previous dump when UIAutomator cannot reach idle.
+        path = f"/sdcard/tt-smoke-{monotonic_ns()}.xml"
         try:
-            adb("shell", "uiautomator", "dump", "/sdcard/tt-smoke.xml")
-            root = ElementTree.fromstring(adb("exec-out", "cat", "/sdcard/tt-smoke.xml", raw=True))
+            adb("shell", "uiautomator", "dump", path)
+            root = ElementTree.fromstring(adb("exec-out", "cat", path, raw=True))
         except (ElementTree.ParseError, subprocess.SubprocessError):
             sleep(1)
             continue
-        match = matching_node(root, expected, clickable)
+        finally:
+            adb("shell", "rm", "-f", path, required=False)
+        match = selector(root)
         if match is not None:
             return match
         if not adb("shell", "pidof", APP, required=False):
             raise RuntimeError("The preview process exited")
         sleep(1)
-    raise RuntimeError(f"Missing visible application control: {expected}")
+    raise RuntimeError(f"Missing visible application control: {description}")
+
+
+def find_text(expected, timeout=45, clickable=False):
+    return wait_for(lambda root: matching_node(root, expected, clickable), expected, timeout)
+
+
+def tap_node(node):
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if node.get("package") != APP or bounds is None:
+        raise RuntimeError("Unexpected tap target")
+    left, top, right, bottom = map(int, bounds.groups())
+    if left >= right or top >= bottom:
+        raise RuntimeError("Tap target is off screen")
+    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+    sleep(1)
 
 
 def tap(text):
-    node = find_text(text, clickable=True)
-    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
-    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
-    sleep(1)
+    tap_node(find_text(text, clickable=True))
 
 
 def check_launch_status(response):
@@ -84,14 +114,7 @@ def launch_preview():
 def check_persistence():
     # .invalid fixture. No HTTPS subscription, no consent or power-button taps.
     tap("Ввести вручную")
-    find_text("Добавить сервер")
-    field = find_text("Hysteria 2")
-    if field.get("class") != "android.widget.EditText":
-        raise RuntimeError("Missing import field")
-    bounds = list(map(int, re.findall(r"\d+", field.get("bounds", ""))))
-    x1, y1, x2, y2 = bounds
-    adb("shell", "input", "tap", str((x1 + x2)//2), str((y1 + y2)//2))
-    sleep(1)
+    tap_node(wait_for(import_field, "Server import dialog and protected text field"))
     adb("shell", "input", "text", quote("hy2://synthetic@demo.invalid:443#TTDemo"))
     tap("Далее")
     find_text("Импорт серверов")
