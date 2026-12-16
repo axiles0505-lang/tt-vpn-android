@@ -40,7 +40,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.0 · TEST';
+const _version = '0.15.1 · TEST';
 
 void main() => runApp(const TTApp());
 
@@ -293,7 +293,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   int? _autoProbeEpoch;
   bool _autoProbe = false;
   AppRoutingChoice? _routing;
-  bool _routingInvalid = false;
   bool _storeLoaded = false;
   List<InstalledApp>? _routingApps;
   bool _loadingApps = false;
@@ -314,7 +313,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<String?> _effectiveProfile() async {
     final raw = _profile;
     if (raw == null || !_android) return raw;
-    if (_routingInvalid || _storeFailed || _writeFailed) throw StateError('Routing storage unavailable');
+    if (_storeFailed || _writeFailed) throw StateError('Routing storage unavailable');
     checkProfileSafety(raw);
     final configured = applyExtraNetwork(applyNetworkOptions(raw, _networkOptions), _extraNetwork);
     final routing = _routing;
@@ -399,14 +398,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _saveRoutingChoice(AppRoutingChoice choice) async {
-    if (!_android || !_ready || _busy || !_idle) return;
+    if (!_android || !_ready || _busy || !_idle || _storeFailed) return;
     await _run(() async {
       await _widgetChannel.invokeMethod<bool>('selectProfile', null);
       if (!mounted || !_idle) return;
       setState(() {
         _routing = choice;
         _smartHistory.clear();
-        _routingInvalid = false;
         _routingRevision++;
         _message = tt('Маршрутизация сохранена. Подключитесь для применения.', 'Routing saved. Connect to apply it.');
         _tab = 0;
@@ -423,7 +421,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         child: Text(tt('Загрузить список приложений', 'Load app list'))));
     }
     return AppRoutingPage(key: ValueKey(_routingRevision), apps: _routingApps!,
-      initial: _routing, editable: _ready && !_busy && _idle,
+      initial: _routing, editable: _ready && !_busy && _idle && !_storeFailed,
       onSave: (choice) => unawaited(_saveRoutingChoice(choice)));
   }
 
@@ -434,48 +432,68 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool get _android => defaultTargetPlatform == TargetPlatform.android;
   bool get _verified => _ready && !_resumeStatusUnconfirmed && _connected && _probeFresh;
 
-  Future<void> _restoreProfiles() async {
-    if (!_android || _storeLoaded) return;
+  Future<void> _restoreProfiles({bool retry = false}) async {
+    if (!_android || (retry ? !_storeFailed : _storeLoaded)) return;
     try {
       final raw = await _widgetChannel.invokeMethod<String>('loadProfiles');
-      if (raw != null) {
-        final data = jsonDecode(raw);
-        if (data is! Map || data['autoProbe'] is! bool) {
-          throw const FormatException('Invalid profile storage');
+      if (!mounted) return;
+      if (raw == null) {
+        // A missing file on first launch is normal. After a read failure,
+        // never turn a temporarily unavailable store into an empty one.
+        if (retry) throw const FormatException('Expected an existing store');
+        return;
+      }
+      final data = jsonDecode(raw);
+      if (data is! Map || data['autoProbe'] is! bool) {
+        throw const FormatException('Invalid profile storage');
+      }
+      // Stage the entire snapshot, including group membership and routing,
+      // before exposing a profile, changing language or enabling any probes.
+      final library = ProfileLibrary()..restore(data['library']);
+      final sources = SubscriptionCatalog();
+      if (data['subscriptions'] != null) {
+        sources.restore(data['subscriptions'], library);
+      } else if (data['savedSubscription'] != null) {
+        // Legacy storage has no membership data. Do not guess ownership.
+        sources.put(SavedSubscription.fromJson(data['savedSubscription']));
+      }
+      final network = NetworkOptions.fromJson(data['networkOptions']);
+      final extra = ExtraNetwork.fromJson(data['extraNetwork']);
+      final routing = data['appRouting'];
+      AppRoutingChoice? choice;
+      if (routing != null) {
+        if (routing is! Map || routing['mode'] is! String ||
+            routing['packages'] is! List ||
+            (routing['packages'] as List).any((p) => p is! String)) {
+          throw const FormatException('Invalid routing settings');
         }
-        _profiles.restore(data['library']);
-        appLanguage.value = parseLanguage(data['language']);
-        if (data['subscriptions'] != null) {
-          _subscriptions.restore(data['subscriptions'], _profiles);
-        } else if (data['savedSubscription'] != null) {
-          // Legacy storage has no membership data; do not guess ownership.
-          _subscriptions.put(SavedSubscription.fromJson(data['savedSubscription']));
-        }
-        _networkOptions = NetworkOptions.fromJson(data['networkOptions']);
-        _extraNetwork = ExtraNetwork.fromJson(data['extraNetwork']);
+        choice = AppRoutingChoice(
+          AppRoutingMode.values.byName(routing['mode'] as String),
+          (routing['packages'] as List).cast<String>().toSet());
+      }
+      final language = parseLanguage(data['language']);
+      final font = parseFontSize(data['fontSize']);
+      final theme = parseThemePreference(data['theme']);
+      setState(() {
+        _profiles.replaceFrom(library);
+        _subscriptions = sources;
+        _networkOptions = network;
+        _extraNetwork = extra;
+        _routing = choice;
+        _routingRevision++;
         _autoRecovery = data['autoRecovery'] == true;
         _compact = data['compact'] == true;
-        appFontSize.value = parseFontSize(data['fontSize']);
-        if (mounted) widget.themePreference.value = parseThemePreference(data['theme']);
         _showAdvanced = data['advanced'] == true;
-        // Older builds enabled this third-party request by default.
+        // Never opt users of older builds into the external IP check.
         _autoProbe = data['autoProbePolicy'] == 3 && data['autoProbe'] == true;
-        final routing = data['appRouting'];
-        if (routing != null) {
-          if (routing is! Map || routing['mode'] is! String ||
-              routing['packages'] is! List ||
-              (routing['packages'] as List).any((p) => p is! String)) {
-            _routingInvalid = true;
-            throw const FormatException('Invalid routing settings');
-          }
-          _routing = AppRoutingChoice(
-            AppRoutingMode.values.byName(routing['mode'] as String),
-            (routing['packages'] as List).cast<String>().toSet());
-        }
-      }
+        _storeFailed = false;
+        _writeFailed = false;
+      });
+      appLanguage.value = language;
+      appFontSize.value = font;
+      widget.themePreference.value = theme;
     } catch (_) {
-      _storeFailed = true;
-      _message = tt('Не удалось прочитать защищённое хранилище. Сбросьте его в настройках при необходимости.', 'Could not read encrypted storage. Reset it in settings if necessary.');
+      if (mounted) setState(() => _storeFailed = true);
     } finally {
       _storeLoaded = true;
     }
@@ -1669,14 +1687,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _subscriptions.clear();
       _smartHistory.clear();
       _journal.clear();
-      _routingInvalid = false;
       _routingRevision++;
       _probeEpoch++;
       _probe = null;
       _probeMessage = '';
     });
-    await _saveProfiles(reset: true);
-    unawaited(_syncWidgetProfile());
+    await _run(() => _saveProfiles(reset: true));
   }
 
   Future<void> _checkInternet({bool automatic = false}) async {
@@ -1848,10 +1864,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
       body: SafeArea(child: Column(children: [
-        if (_writeFailed) MaterialBanner(
+        if (_storeFailed) MaterialBanner(
+          content: Text(tt('Не удалось прочитать профили. Повторите чтение без удаления данных.',
+            'Could not load profiles. Retry without deleting saved data.')),
+          actions: [TextButton(
+            onPressed: _busy ? null : () => _run(() => _restoreProfiles(retry: true)),
+            child: Text(tt('Прочитать снова', 'Retry loading')))])
+        else if (_writeFailed) MaterialBanner(
           content: Text(tt('Изменения не сохранены. Повторите запись перед выходом.',
             'Changes not saved. Retry before leaving.')),
-          actions: [TextButton(onPressed: _busy ? null : () => _run(() => _saveProfiles(reset: _storeFailed)),
+          actions: [TextButton(onPressed: _busy ? null : () => _run(() => _saveProfiles()),
             child: Text(tt('Повторить', 'Retry')))]),
         if (_refreshProgress != null) ListTile(
           title: Text(_refreshProgress!), trailing: TextButton(
@@ -1916,7 +1938,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               const Icon(Icons.chevron_right),
             ]))),
             const SizedBox(height: 12),
-            _profileSummary(),
+            if (!_storeFailed) _profileSummary(),
             if (_ready && _resumeStatusUnconfirmed) OutlinedButton(
               onPressed: _busy ? null : _readStatusOnResume, child: Text(tt('Уточнить статус VPN', 'Refresh VPN status'))),
             if (!_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
@@ -1925,7 +1947,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ]),
           _appsTab(),
           _section([
-            _subscriptionSourcePanel(),
+            if (!_storeFailed) _subscriptionSourcePanel(),
             if (const String.fromEnvironment('TT_ACCOUNT_ORIGIN') != '') ...[
               const SizedBox(height: 14), const AccountPanel(),
             ],

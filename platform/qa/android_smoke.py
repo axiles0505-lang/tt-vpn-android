@@ -122,21 +122,32 @@ def filtered_errors(raw):
     return accepted[:28]
 
 
+def install_preview(folder, abi, *, replace=False):
+    path = Path(folder) / "build/app/outputs/flutter-apk/app-release.apk"
+    flags = ["-r"] if replace else []
+    if "Success" not in adb("install", *flags, "--abi", abi, str(path)):
+        raise RuntimeError(f"Installation failed for {abi}")
+    details = adb("shell", "dumpsys", "package", APP)
+    for required in ("TTCompactWidget", "TTWidget", "versionName=", f"primaryCpuAbi={abi}"):
+        if required not in details:
+            raise RuntimeError(f"Missing package property {required}")
+    print("Verified installation and widget declarations:", abi)
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only use an isolated emulator")
     OUT.mkdir(exist_ok=False)
-    abis = adb("shell", "getprop", "ro.product.cpu.abilist")
+    abis = adb("shell", "getprop", "ro.product.cpu.abilist").split(",")
     print("Emulator ABIs:", abis)
-    if "arm64-v8a" not in abis:
-        raise RuntimeError("ARM64 translation unavailable")
-    path, = list(Path("package").rglob("app-release.apk"))
-    if "Success" not in adb("install", str(path)):
-        raise RuntimeError("Install failed")
-    details = adb("shell", "dumpsys", "package", APP)
-    for required in ("TTCompactWidget", "TTWidget", "versionName="):
-        if required not in details:
-            raise RuntimeError(f"Missing manifest component {required}")
+    if "arm64-v8a" not in abis or abis[0] != "x86_64":
+        raise RuntimeError("Expected x64 emulator with ARM64 install support")
+    if adb("shell", "pm", "path", APP, required=False):
+        raise RuntimeError("Test requires a fresh emulator")
+    # Installation checks use the actual phone download. Launch and UI
+    # checks use native code for the runner, never translated ARM code.
+    install_preview("package", "arm64-v8a")
+    install_preview("companion", "x86_64", replace=True)
     adb("logcat", "-c")
     launch_preview()
     find_text("Первое подключение")
@@ -150,7 +161,7 @@ def main():
     snapshot("settings")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     find_text("Первое подключение")
-    print("Fresh install, widget manifest, idle VPN, tabs and Back passed")
+    print("Native x64 companion: idle VPN, tabs and Back passed")
     check_persistence()
 
 

@@ -28,6 +28,8 @@ jobs:
         working-directory: platform/client
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -66,7 +68,7 @@ jobs:
         run: python tool/patch_widget_runtime.py
       - name: Android native core
         if: matrix.platform == 'android'
-        run: dart run sing_box_flutter build --target android --android-abis arm64-v8a
+        run: dart run sing_box_flutter build --target android --android-abis arm64-v8a,x86_64
       - name: Use honest unavailable traffic status on pinned core
         if: matrix.platform == 'android'
         run: |
@@ -140,4 +142,32 @@ jobs:
           path: |
             platform/client/build/app/outputs/flutter-apk/app-release.apk
             platform/client/apk-size-report.txt
+          if-no-files-found: error
+
+      # The Android ARM translation layer faults during Go CPU feature
+      # detection on x86 hosts. Build a separate native test APK from the
+      # same source, with the same developer certificate and feature set.
+      - name: Compile the isolated emulator companion
+        env:
+          TT_CI_X64: '1'
+        run: |
+          set -euo pipefail
+          flutter build apk --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          sha256sum "$apk" > emulator.sha256
+          python - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile("build/app/outputs/flutter-apk/app-release.apk") as z:
+              assert z.testzip() is None
+              assert {p.split('/')[1] for p in z.namelist() if p.startswith('lib/')} == {'x86_64'}
+              for lib in ('libapp.so', 'libflutter.so', 'libbox.so'):
+                  assert 'lib/x86_64/' + lib in z.namelist()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tt-vpn-android-x64-emulator-only
+          retention-days: 7
+          path: |
+            platform/client/build/app/outputs/flutter-apk/app-release.apk
+            platform/client/emulator.sha256
           if-no-files-found: error

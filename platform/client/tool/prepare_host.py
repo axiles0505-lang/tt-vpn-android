@@ -54,10 +54,13 @@ if args.platform == "android":
     s = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 24', s)
     s = re.sub(r'targetSdk\s*=\s*[^\n]+', 'targetSdk = 36', s)
     s = re.sub(r'applicationId\s*=\s*"[^"]+"', f'applicationId = "{app_id}"', s)
-    # This Android development target deliberately ships arm64 only, including
-    # native libraries from camera/ML Kit dependencies. Gradle must filter all
-    # dependency ABIs before packaging and signing, not edit a signed APK.
-    s, count = re.subn(r'(\bdefaultConfig\s*\{)', r'\1\n        ndk { abiFilters.clear(); abiFilters.add("arm64-v8a") }', s, count=1)
+    # Keep one ABI per APK. Use the runner's native ABI only for the
+    # explicit emulator build, never for a phone or production host.
+    abi = '"arm64-v8a"'
+    if preview:
+        abi = 'if (System.getenv("TT_CI_X64") == "1") "x86_64" else "arm64-v8a"'
+    ndk = 'ndk { abiFilters.clear(); abiFilters.add(' + abi + ') }'
+    s, count = re.subn(r'(\bdefaultConfig\s*\{)', r'\1\n        ' + ndk, s, count=1)
     if count != 1:
         raise SystemExit("Unexpected Android defaultConfig template")
     s = re.sub(r'JavaVersion.VERSION_\d+', 'JavaVersion.VERSION_17', s)

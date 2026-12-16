@@ -1,7 +1,8 @@
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from android_smoke import APP, check_launch_status, filtered_errors, matching_node
+from android_smoke import APP, install_preview, check_launch_status, filtered_errors, matching_node
 
 
 class PreviewTests(unittest.TestCase):
@@ -31,3 +32,18 @@ class PreviewTests(unittest.TestCase):
                          "E/flutter: password is invalid", "E/Go: x@y.invalid"])
         self.assertEqual(filtered_errors(raw), [fatal])
         self.assertEqual(len(filtered_errors((fatal + "\n") * 60)), 28)
+
+    @patch("android_smoke.adb")
+    def test_preview_install_and_native_companion_are_distinct(self, adb):
+        def details(abi):
+            return "TTCompactWidget TTWidget versionName=0.15.1 primaryCpuAbi=" + abi
+        adb.side_effect = ["Success", details("arm64-v8a"), "Success", details("x86_64")]
+        install_preview("package", "arm64-v8a")
+        install_preview("companion", "x86_64", replace=True)
+        self.assertEqual(adb.call_args_list[0].args, ("install", "--abi", "arm64-v8a",
+            "package/build/app/outputs/flutter-apk/app-release.apk"))
+        self.assertEqual(adb.call_args_list[2].args, ("install", "-r", "--abi", "x86_64",
+            "companion/build/app/outputs/flutter-apk/app-release.apk"))
+        adb.side_effect = ["Success", details("arm64-v8a")]
+        with self.assertRaises(RuntimeError):
+            install_preview("companion", "x86_64", replace=True)

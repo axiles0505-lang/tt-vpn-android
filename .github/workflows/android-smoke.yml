@@ -17,7 +17,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           sha=$(git log -1 --format=%H -- platform/client .github/workflows/android-smart-routing.yml)
           echo "Required Android revision $sha"
-          for _ in {1..72}; do
+          for _ in {1..100}; do
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=30" --jq \
               '[.workflow_runs[] | select(.path==".github/workflows/android-smart-routing.yml" and .head_branch=="tt-vpn-android-rc")] | first | select(.!=null) | [.id, .status, .conclusion] | @tsv')
             if [[ -n "$run" ]]; then
@@ -41,6 +41,7 @@ jobs:
               if [[ "$status" == completed ]]; then
                 test "$result" = success
                 gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n tt-vpn-android-arm64-preview -D package
+                gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n tt-vpn-android-x64-emulator-only -D companion
                 exit 0
               fi
             fi
@@ -49,16 +50,29 @@ jobs:
           exit 1
       - name: Verify the build digest, Android signature and preview package
         shell: bash
-        working-directory: package
         run: |
           set -euo pipefail
           apk=build/app/outputs/flutter-apk/app-release.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          tail -n 1 apk-size-report.txt | grep -Ex '[0-9a-f]{64}  build/app/outputs/flutter-apk/app-release[.]apk' | sha256sum --check --strict -
-          "$tools/apksigner" verify --verbose --print-certs "$apk"
-          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/preview.txt"
-          grep -F "package: name='com.ttvpn.platform.preview' " "$RUNNER_TEMP/preview.txt"
-      - name: Prepare disposable Android 15 device with ARM translation
+          for folder in package companion; do
+            report=apk-size-report.txt
+            if [[ "$folder" = companion ]]; then report=emulator.sha256; fi
+            (
+              cd "$folder"
+              tail -n 1 "$report" | grep -Ex '[0-9a-f]{64}  build/app/outputs/flutter-apk/app-release[.]apk' | sha256sum --check --strict -
+              "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signer.txt
+              grep 'certificate SHA-256 digest:' signer.txt | awk '{print $NF}' > cert.sha256
+              test -s cert.sha256
+              "$tools/aapt" dump badging "$apk" > metadata.txt
+              grep -F "package: name='com.ttvpn.platform.preview' " metadata.txt | cut -d' ' -f1-4 > identity.txt
+              grep -F "application-label:'TT VPN Test'" metadata.txt
+            )
+          done
+          cmp package/identity.txt companion/identity.txt
+          cmp package/cert.sha256 companion/cert.sha256
+          grep -F "native-code: 'arm64-v8a'" package/metadata.txt
+          grep -F "native-code: 'x86_64'" companion/metadata.txt
+      - name: Prepare disposable Android 15 device
         shell: bash
         run: |
           set -euo pipefail
@@ -70,7 +84,7 @@ jobs:
             sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           fi
           bash platform/qa/start_avd.sh
-      - name: Install and check VPN dashboard without connecting
+      - name: Install ARM64 preview, then exercise native x64 companion offline
         run: python3 platform/qa/android_smoke.py
       - uses: actions/upload-artifact@v4
         if: always()

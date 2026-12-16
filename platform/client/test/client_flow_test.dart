@@ -21,10 +21,18 @@ void main() {
   String? saved;
   var starts = 0;
   bool failSave = false;
+  bool failRead = false;
+  int loads = 0;
+  int writes = 0;
+  final widgetSelections = <Object?>[];
   setUp(() {
     saved = null;
     starts = 0;
     failSave = false;
+    failRead = false;
+    loads = 0;
+    writes = 0;
+    widgetSelections.clear();
     appLanguage.value = AppLanguage.ru;
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(native, (call) async {
@@ -34,8 +42,14 @@ void main() {
       return null;
     });
     messenger.setMockMethodCallHandler(bridge, (call) async {
-      if (call.method == 'loadProfiles') return saved;
+      if (call.method == 'loadProfiles') {
+        loads++;
+        if (failRead) throw PlatformException(code: 'profile_storage');
+        return saved;
+      }
+      if (call.method == 'selectProfile') widgetSelections.add(call.arguments);
       if (call.method == 'saveProfiles') {
+        writes++;
         if (failSave) return false;
         saved = call.arguments as String;
       }
@@ -56,6 +70,138 @@ void main() {
     await tester.pumpWidget(const TTApp());
     await tester.pumpAndSettle();
   }
+
+  Map<String, Object?> snapshot() {
+    final library = ProfileLibrary();
+    final selected = library.add(
+        'Saved NL',
+        parseSubscriptionBatch('hy2://demo@demo.invalid:443')
+            .profiles
+            .single
+            .config);
+    library.toggleFavorite(selected);
+    final source = SavedSubscription(Uri.parse('https://unit.invalid/sub'),
+        title: 'Saved source');
+    final sources = SubscriptionCatalog()..put(source, members: [selected]);
+    return {
+      'autoProbe': false,
+      'library': library.snapshot(),
+      'subscriptions': sources.snapshot(library),
+    };
+  }
+
+  testWidgets('a failed read followed by a missing file cannot empty the store',
+      (tester) async {
+    final original = jsonEncode(snapshot());
+    saved = original;
+    failRead = true;
+    await start(tester);
+    final retry = find.text('Прочитать снова');
+    expect(retry, findsOneWidget);
+    expect(find.text('Первое подключение'), findsNothing);
+    expect(saved, original);
+    failRead = false;
+    saved = null;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(retry, findsOneWidget);
+    expect(widgetSelections.whereType<String>(), isEmpty);
+    saved = original;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(retry, findsNothing);
+    expect(find.text('Saved NL'), findsOneWidget);
+    expect(widgetSelections.last, isA<String>());
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Подписки · 1'), findsOneWidget);
+    expect(find.text('Saved source'), findsOneWidget);
+    expect(loads, 3);
+    expect(writes, 0);
+    expect(starts, 0);
+    expect(saved, original);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('invalid routing and invalid group never apply partial data',
+      (tester) async {
+    final data = snapshot();
+    saved = jsonEncode({
+      ...data,
+      'language': 'en',
+      'appRouting': {
+        'mode': 'selected',
+        'packages': [1]
+      }
+    });
+    await start(tester);
+    final retry = find.text('Прочитать снова');
+    expect(retry, findsOneWidget);
+    expect(appLanguage.value, AppLanguage.ru);
+    expect(find.text('Saved NL'), findsNothing);
+    final damaged = jsonEncode({
+      ...data,
+      'subscriptions': [
+        {
+          'source': {'url': 'https://unit.invalid/sub', 'autoRefresh': false},
+          'members': [10]
+        }
+      ]
+    });
+    saved = damaged;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    expect(retry, findsOneWidget);
+    expect(find.text('Saved source'), findsNothing);
+    expect(widgetSelections.whereType<String>(), isEmpty);
+    expect(saved, damaged);
+    expect(writes, 0);
+    expect(starts, 0);
+    saved = jsonEncode(data);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(retry, findsNothing);
+    expect(find.text('Подписки · 1'), findsOneWidget);
+    expect(writes, 0);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a failed reset never turns retry loading into an empty write',
+      (tester) async {
+    final original = jsonEncode(snapshot());
+    saved = original;
+    failRead = true;
+    await start(tester);
+    await tester.tap(find.byIcon(Icons.tune).last);
+    await tester.pumpAndSettle();
+    final reset = find.text('Сброс локальных профилей');
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(writes, 0);
+    failSave = true;
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Удалить'));
+    await tester.pumpAndSettle();
+    expect(writes, 1);
+    expect(saved, original);
+    failSave = false;
+    failRead = false;
+    await tester.tap(find.text('Прочитать снова'));
+    await tester.pumpAndSettle();
+    expect(writes, 1);
+    expect(saved, original);
+    expect(widgetSelections.last, isA<String>());
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
       'empty state, real subscriptions tab and protected restore on a narrow phone',
@@ -107,6 +253,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Повторить'), findsOneWidget);
     failSave = false;
+    failRead = false;
+    loads = 0;
+    writes = 0;
+    widgetSelections.clear();
     await tester.tap(find.text('Повторить'));
     await tester.pumpAndSettle();
     expect(find.text('Повторить'), findsNothing);
