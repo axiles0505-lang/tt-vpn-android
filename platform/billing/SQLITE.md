@@ -41,3 +41,15 @@ DeviceSessions stores digests of random 15-minute bearer sessions. A trusted
 identity service must issue them. Its policy caps concurrent sessions and is
 separate from any limit or revocation at the VPN gateway. The synthetic
 sign-in in staging_check.py is never a public endpoint.
+
+## Recovery rehearsal
+
+Run `python3 -m unittest -v test_staging_restore` on synthetic data only.
+The rehearsal copies the last committed SQLite state into a private temporary
+directory. It checks integrity, foreign keys, receipt totals, revision counts
+and pending activations before opening the copy. Copied sessions and in-flight
+leases are invalidated. Pending work requires a fresh read-back. Transport
+backoff and manual review remain in force. The source is opened read-only.
+
+This test has no restore-in-place command. It does not reconcile events after
+the snapshot, provide encrypted long-term storage or authorize a deployment.
