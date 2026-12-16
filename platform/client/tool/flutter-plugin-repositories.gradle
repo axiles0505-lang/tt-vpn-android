@@ -1,0 +1,13 @@
+// The Flutter plugin is an included build. The host app's repositories
+// do not resolve the Kotlin DSL classpath of that build.
+gradle.settingsEvaluated { settings ->
+    def flutterRoot = System.getenv('FLUTTER_ROOT')
+    if (!flutterRoot) return
+    def tools = new File(flutterRoot, 'packages/flutter_tools/gradle')
+    if (settings.settingsDir.canonicalFile != tools.canonicalFile) return
+    settings.pluginManagement.repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    println('TT: configured Flutter plugin repositories')
+}

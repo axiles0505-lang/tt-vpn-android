@@ -55,6 +55,8 @@ jobs:
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
           echo "$(dirname "$sdkmanager")" >> "$GITHUB_PATH"
           "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "ndk;28.0.13004108" "ndk;28.2.13676358"
+      - name: Test isolated Gradle environment
+        run: python tool/test_flutter_gradle.py
       - name: Test Android widget generator
         run: python tool/test_android_widget.py
       - name: Generate native host
@@ -66,6 +68,16 @@ jobs:
       - name: Integrate Android widget runtime
         if: matrix.platform == 'android'
         run: python tool/patch_widget_runtime.py
+      - name: Verify the Flutter Gradle plugin classpath before compiling native code
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GRADLE_USER_HOME="$RUNNER_TEMP/tt-gradle"
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          cp tool/flutter-plugin-repositories.gradle "$GRADLE_USER_HOME/init.d/tt-flutter.gradle"
+          echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+          bash android/gradlew --no-daemon --console=plain -p "$FLUTTER_ROOT/packages/flutter_tools/gradle" help | tee "$RUNNER_TEMP/tt-classpath.log"
+          grep -F 'TT: configured Flutter plugin repositories' "$RUNNER_TEMP/tt-classpath.log"
       - name: Android native core
         if: matrix.platform == 'android'
         run: dart run sing_box_flutter build --target android --android-abis arm64-v8a,x86_64
