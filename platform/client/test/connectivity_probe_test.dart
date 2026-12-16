@@ -26,6 +26,8 @@ void main() {
   test('reject malformed or non-routable probe responses', () {
     for (final value in ['{}', '[]', '{"ip":"bad.example"}',
       '{"ip":"127.0.0.1"}', '{"ip":"::1"}', '{"ip":"0.0.0.0"}',
+      '{"ip":"10.1.1.1"}', '{"ip":"172.16.0.1"}', '{"ip":"192.168.10.1"}',
+      '{"ip":"100.64.0.2"}', '{"ip":"fd00::1"}', '{"ip":"::ffff:127.0.0.1"}',
       '{"ip":"fe80::1"}', '{"ip":"224.0.0.1"}']) {
       expect(() => parsePublicAddress(value), throwsFormatException);
     }

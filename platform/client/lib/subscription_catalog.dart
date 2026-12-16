@@ -22,6 +22,21 @@ class SubscriptionCatalog {
     (_members[source.uri] ??= <LocalProfile>{}).addAll(members);
   }
 
+  /// Replace group membership after a fully validated response only. A partial
+  /// response can add members, but cannot retire older ones. Neither operation
+  /// deletes profiles from the user's library or another provider's group.
+  void refresh(SavedSubscription pending, SavedSubscription updated,
+      Iterable<LocalProfile> accepted, {required bool complete}) {
+    if (!isCurrent(pending) || pending.uri != updated.uri) {
+      throw StateError('Subscription changed');
+    }
+    final next = accepted.toSet();
+    if (next.isEmpty) throw StateError('Empty update');
+    if (!complete) next.addAll(_members[pending.uri] ?? const <LocalProfile>{});
+    _sources[pending.uri] = updated;
+    _members[pending.uri] = next;
+  }
+
   void replace(SavedSubscription previous, SavedSubscription next) {
     if (!isCurrent(previous)) throw StateError('Subscription changed');
     if (previous.uri != next.uri && get(next.uri) != null) {

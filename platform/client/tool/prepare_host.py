@@ -1,5 +1,6 @@
 """Generate isolated Flutter host scaffolding for development CI."""
 import argparse
+import os
 import base64
 import pathlib
 import re
@@ -29,6 +30,9 @@ with tempfile.TemporaryDirectory() as temp:
         shutil.copy2(scaffold / ".metadata", ROOT / ".metadata")
 
 if args.platform == "android":
+    preview = os.environ.get("TT_PREVIEW") == "1"
+    app_id = "com.ttvpn.platform.preview" if preview else "com.ttvpn.platform"
+    app_label = "TT VPN Test" if preview else "TT VPN"
     settings = target / "settings.gradle.kts"
     s = settings.read_text(encoding="utf-8")
     s, count = re.subn(
@@ -49,7 +53,7 @@ if args.platform == "android":
     s = re.sub(r'ndkVersion\s*=\s*[^\n]+', 'ndkVersion = "28.2.13676358"', s)
     s = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 24', s)
     s = re.sub(r'targetSdk\s*=\s*[^\n]+', 'targetSdk = 36', s)
-    s = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.ttvpn.platform"', s)
+    s = re.sub(r'applicationId\s*=\s*"[^"]+"', f'applicationId = "{app_id}"', s)
     # This Android development target deliberately ships arm64 only, including
     # native libraries from camera/ML Kit dependencies. Gradle must filter all
     # dependency ABIs before packaging and signing, not edit a signed APK.
@@ -73,7 +77,7 @@ if args.platform == "android":
     wrapper.write_text(s, encoding="utf-8")
     manifest = target / "app/src/main/AndroidManifest.xml"
     s = manifest.read_text(encoding="utf-8")
-    s = re.sub(r'android:label="[^"]+"', 'android:label="TT VPN"', s, count=1)
+    s = re.sub(r'android:label="[^"]+"', f'android:label="{app_label}"', s, count=1)
     if 'android.permission.INTERNET' not in s:
         s = s.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
     # Use TT VPN brand resources instead of the default Flutter launcher.
@@ -83,6 +87,7 @@ if args.platform == "android":
     s = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@drawable/tt_launcher"', s)
     if 'android.permission.CAMERA' not in s:
         s = s.replace('<application', '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application', 1)
+    s = s.replace("<application", '<application android:allowBackup="false" android:usesCleartextTraffic="false"', 1)
     manifest.write_text(s, encoding="utf-8")
     res = target / "app/src/main/res"
     bitmap = res / "drawable-nodpi"

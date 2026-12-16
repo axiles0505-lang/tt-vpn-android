@@ -13,6 +13,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   package:
+    env:
+      TT_PREVIEW: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -85,7 +87,7 @@ jobs:
           print("Live VPN traffic counters unavailable on pinned native core")
           PY
       - name: Android optimized release-mode development APK
-        run: flutter build apk --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false
+        run: flutter build apk --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview
       - name: Verify APK contents and size
         shell: bash
         run: |
@@ -126,10 +128,15 @@ jobs:
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           apksigner="$(find "$sdk_root/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$apksigner"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          "$(dirname "$apksigner")/aapt" dump badging "$apk" > /tmp/tt-apk-badging.txt
+          grep -F "package: name='com.ttvpn.platform.preview'" /tmp/tt-apk-badging.txt
+          grep -F "application-label:'TT VPN Test'" /tmp/tt-apk-badging.txt
+          sha256sum "$apk" >> apk-size-report.txt
           "$apksigner" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: tt-vpn-android-arm64-routing-dev
+          name: tt-vpn-android-arm64-preview
           path: |
             platform/client/build/app/outputs/flutter-apk/app-release.apk
             platform/client/apk-size-report.txt

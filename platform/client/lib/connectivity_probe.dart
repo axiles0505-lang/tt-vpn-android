@@ -25,6 +25,19 @@ String parsePublicAddress(String body) {
       address.isMulticast || address.address == '0.0.0.0' || address.address == '::') {
     throw const FormatException('Invalid address response');
   }
+  final bytes = address.rawAddress;
+  // Do not display a LAN, carrier, or IPv4-mapped local address as public.
+  final v4 = bytes.length == 4 ? bytes :
+      bytes.take(10).every((b) => b == 0) && bytes[10] == 255 && bytes[11] == 255
+      ? bytes.sublist(12) : null;
+  if (v4 == null ? (bytes[0] & 0xfe) == 0xfc :
+      v4[0] == 0 || v4[0] == 10 || v4[0] == 127 || v4[0] >= 224 ||
+      (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) ||
+      (v4[0] == 169 && v4[1] == 254) ||
+      (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
+      (v4[0] == 192 && v4[1] == 168)) {
+    throw const FormatException('Local address response');
+  }
   return address.address;
 }
 

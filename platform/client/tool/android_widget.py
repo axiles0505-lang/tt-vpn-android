@@ -14,6 +14,10 @@ def install_widget(target):
     if not match or not re.search(r"class MainActivity\s*:\s*FlutterActivity\(\)", original):
         raise SystemExit("Unexpected Flutter activity template")
     package = match.group(1)
+    java = source / "java/com/ttvpn/backup"
+    java.mkdir(parents=True, exist_ok=True)
+    (java / "TTBackupCipher.java").write_bytes(
+        (Path(__file__).parent / "backup/TTBackupCipher.java").read_bytes())
     activity.write_text("package " + package + "\n" + """
 import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
@@ -24,7 +28,7 @@ import dev.idy.sing_box_flutter.TTTrafficReader
 
 class MainActivity : FlutterActivity() {
     private var widgetChannel: MethodChannel? = null
-    private var pendingExport: Pair<String, MethodChannel.Result>? = null
+    private var pendingExport: Pair<ByteArray, MethodChannel.Result>? = null
 
     @Deprecated("Android document picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -40,7 +44,7 @@ class MainActivity : FlutterActivity() {
         Thread {
             try {
                 contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write(pending.first.toByteArray(Charsets.UTF_8))
+                    it.write(pending.first)
                 } ?: error("No document stream")
                 runOnUiThread { pending.second.success(true) }
             } catch (_: Exception) {
@@ -147,17 +151,54 @@ class MainActivity : FlutterActivity() {
                             result.error("copy_failed", "Could not copy data", null)
                         }
                     }
-                    "exportJson" -> {
+                    "protectScreen" -> {
+                        if (call.arguments == true) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                        result.success(true)
+                    }
+                    "backupSupported" -> result.success(android.os.Build.VERSION.SDK_INT >= 26)
+                    "sealBackup", "openBackup" -> {
+                        val input = call.argument<ByteArray>("data")
+                        val pass = call.argument<String>("password")
+                        if (android.os.Build.VERSION.SDK_INT < 26 || input == null || pass == null) {
+                            result.error("unsupported", "Backup unavailable", null)
+                        } else {
+                            val encrypt = call.method == "sealBackup"
+                            Thread {
+                                try {
+                                    val output = com.ttvpn.backup.TTBackupCipher.apply(encrypt, input, pass.toCharArray())
+                                    runOnUiThread { result.success(output) }
+                                } catch (_: Exception) {
+                                    runOnUiThread { result.error("backup_failed", "Backup failed", null) }
+                                } finally {
+                                    input.fill(0)
+                                }
+                            }.start()
+                        }
+                    }
+                    "exportJson", "exportBackup" -> {
                         try {
                             check(pendingExport == null)
                             val name = requireNotNull(call.argument<String>("name"))
-                            val value = requireNotNull(call.argument<String>("data"))
-                            require(name == "tt-vpn-server.json" || name == "tt-vpn-servers.json")
-                            require(value.toByteArray(Charsets.UTF_8).size <= 25 * 1024 * 1024)
+                            val backup = call.method == "exportBackup"
+                            val value = if (backup) {
+                                require(name == "TT-VPN.ttvpn")
+                                val bytes = requireNotNull(call.argument<ByteArray>("data"))
+                                require(bytes.size in 53..(27 * 1024 * 1024 + 52))
+                                bytes
+                            } else {
+                                require(name == "tt-vpn-server.json" || name == "tt-vpn-servers.json")
+                                val bytes = requireNotNull(call.argument<String>("data")).toByteArray(Charsets.UTF_8)
+                                require(bytes.size <= 25 * 1024 * 1024)
+                                bytes
+                            }
                             pendingExport = Pair(value, result)
                             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
-                                type = "application/json"
+                                type = if (backup) "application/octet-stream" else "application/json"
                                 putExtra(Intent.EXTRA_TITLE, name)
                             }, 7041)
                         } catch (_: Exception) {

@@ -48,4 +48,26 @@ void main() {
     expect(() => catalog.restore([{'source': x.toJson(), 'members': [1]}], lib), throwsFormatException);
     expect(catalog.sources.single, x);
   });
+
+  test('complete update retires only stale membership, even for shared favorites', () {
+    final library = ProfileLibrary();
+    final a = library.add('A', config('a.example'));
+    final b = library.add('B', config('b.example'));
+    library.toggleFavorite(a);
+    library.select(a);
+    final x = SavedSubscription(Uri.parse('https://x.example/sub'));
+    final y = SavedSubscription(Uri.parse('https://y.example/sub'));
+    final catalog = SubscriptionCatalog()..put(x, members: [a])..put(y, members: [a]);
+    final partial = x.succeeded(DateTime.utc(2026));
+    catalog.refresh(x, partial, [b], complete: false);
+    expect(catalog.members(partial, library), [a, b]);
+    final next = partial.succeeded(DateTime.utc(2027));
+    expect(() => catalog.refresh(x, next, [b], complete: true), throwsStateError);
+    expect(() => catalog.refresh(partial, next, [], complete: true), throwsStateError);
+    catalog.refresh(partial, next, [b], complete: true);
+    expect(catalog.members(next, library), [b]);
+    expect(catalog.members(y, library), [a]);
+    expect(library.isFavorite(a), isTrue);
+    expect(library.selected, same(a));
+  });
 }
