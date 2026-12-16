@@ -1,0 +1,83 @@
+name: TT Android preview on emulator
+on:
+  push:
+    branches: [tt-vpn-android-rc]
+    paths:
+      - '.github/workflows/android-smoke.yml'
+      - '.github/workflows/android-smart-routing.yml'
+      - 'platform/qa/**'
+      - 'platform/client/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: tt-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare disposable Android 11 device with ARM translation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          export PATH="$sdk/cmdline-tools/latest/bin:$sdk/platform-tools:$sdk/emulator:$PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-30;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log"
+          printf 'no\n' | avdmanager create avd --name tt_smoke --package 'system-images;android-30;google_apis;x86_64' --device pixel_4
+          if [[ ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          adb start-server
+          emulator -avd tt_smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          for _ in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
+              adb shell input keyevent 82
+              adb shell getprop ro.product.cpu.abilist
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -20 "$RUNNER_TEMP/avd.log"
+          exit 1
+      - name: Retrieve only the matching preview from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git log -1 --format=%H -- platform/client .github/workflows/android-smart-routing.yml)
+          echo "Required Android revision $sha"
+          for _ in {1..72}; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=30" --jq \
+              '[.workflow_runs[] | select(.path==".github/workflows/android-smart-routing.yml" and .head_branch=="tt-vpn-android-rc")] | first | select(.!=null) | [.id, .status, .conclusion] | @tsv')
+            if [[ -n "$run" ]]; then
+              read -r run_id status result <<< "$run"
+              if [[ "$status" == completed ]]; then
+                test "$result" = success
+                gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n tt-vpn-android-arm64-preview -D package
+                exit 0
+              fi
+            fi
+            sleep 20
+          done
+          exit 1
+      - name: Install and check VPN dashboard without connecting
+        run: python3 platform/qa/android_smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tt-emulator-preview
+          path: smoke-results/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stop disposable emulator
+        if: always()
+        run: adb emu kill || true
