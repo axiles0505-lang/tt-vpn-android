@@ -1,0 +1,105 @@
+{
+  "library": {
+    "version": 1,
+    "items": [
+      {
+        "label": "Demo alpha",
+        "config": "{\"log\":{\"level\":\"warn\"},\"dns\":{\"servers\":[{\"type\":\"local\",\"tag\":\"bootstrap\"},{\"type\":\"https\",\"tag\":\"remote-dns\",\"server\":\"1.1.1.1\",\"detour\":\"proxy\"}],\"final\":\"remote-dns\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun-in\",\"address\":[\"172.19.0.1/30\",\"fdfe:dcba:9876::1/126\"],\"auto_route\":true,\"strict_route\":true}],\"outbounds\":[{\"type\":\"hysteria2\",\"tag\":\"proxy\",\"server\":\"alpha.invalid\",\"server_port\":443,\"password\":\"synthetic\",\"tls\":{\"enabled\":true,\"server_name\":\"alpha.invalid\",\"insecure\":false,\"alpn\":[\"h3\"]},\"domain_resolver\":\"bootstrap\"}],\"route\":{\"auto_detect_interface\":true,\"default_domain_resolver\":\"bootstrap\",\"rules\":[{\"port\":53,\"action\":\"hijack-dns\"}],\"final\":\"proxy\"}}",
+        "favorite": true
+      },
+      {
+        "label": "Demo beta",
+        "config": "{\"log\":{\"level\":\"warn\"},\"dns\":{\"servers\":[{\"type\":\"local\",\"tag\":\"bootstrap\"},{\"type\":\"https\",\"tag\":\"remote-dns\",\"server\":\"1.1.1.1\",\"detour\":\"proxy\"}],\"final\":\"remote-dns\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun-in\",\"address\":[\"172.19.0.1/30\",\"fdfe:dcba:9876::1/126\"],\"auto_route\":true,\"strict_route\":true}],\"outbounds\":[{\"type\":\"hysteria2\",\"tag\":\"proxy\",\"server\":\"beta.invalid\",\"server_port\":443,\"password\":\"synthetic\",\"tls\":{\"enabled\":true,\"server_name\":\"beta.invalid\",\"insecure\":false,\"alpn\":[\"h3\"]},\"domain_resolver\":\"bootstrap\"}],\"route\":{\"auto_detect_interface\":true,\"default_domain_resolver\":\"bootstrap\",\"rules\":[{\"port\":53,\"action\":\"hijack-dns\"}],\"final\":\"proxy\"}}"
+      },
+      {
+        "label": "Demo gamma",
+        "config": "{\"log\":{\"level\":\"warn\"},\"dns\":{\"servers\":[{\"type\":\"local\",\"tag\":\"bootstrap\"},{\"type\":\"https\",\"tag\":\"remote-dns\",\"server\":\"1.1.1.1\",\"detour\":\"proxy\"}],\"final\":\"remote-dns\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun-in\",\"address\":[\"172.19.0.1/30\",\"fdfe:dcba:9876::1/126\"],\"auto_route\":true,\"strict_route\":true}],\"outbounds\":[{\"type\":\"hysteria2\",\"tag\":\"proxy\",\"server\":\"gamma.invalid\",\"server_port\":443,\"password\":\"synthetic\",\"tls\":{\"enabled\":true,\"server_name\":\"gamma.invalid\",\"insecure\":false,\"alpn\":[\"h3\"]},\"domain_resolver\":\"bootstrap\"}],\"route\":{\"auto_detect_interface\":true,\"default_domain_resolver\":\"bootstrap\",\"rules\":[{\"port\":53,\"action\":\"hijack-dns\"}],\"final\":\"proxy\"}}",
+        "favorite": true
+      }
+    ],
+    "selected": 1
+  },
+  "autoProbe": true,
+  "autoProbePolicy": 2,
+  "compact": false,
+  "advanced": false,
+  "autoRecovery": false,
+  "theme": "light",
+  "fontSize": "large",
+  "language": "ru",
+  "networkOptions": {
+    "dns": "preferIpv4",
+    "mtu": 1360,
+    "quicKeepAlive": null,
+    "quicPmtu": "profile",
+    "allowLan": false,
+    "mux": "profile",
+    "udpEncoding": "profile",
+    "tcpKeepAlive": null,
+    "fingerprint": "profile",
+    "tlsFragmentation": "profile"
+  },
+  "extraNetwork": {
+    "rules": [
+      {
+        "match": "domain",
+        "action": "block",
+        "value": "rule.invalid"
+      }
+    ],
+    "socks": false,
+    "http": false,
+    "socksPort": 10808,
+    "httpPort": 10809,
+    "username": "",
+    "password": ""
+  },
+  "subscriptions": [
+    {
+      "source": {
+        "url": "https://unit.invalid/sub/0",
+        "autoRefresh": false,
+        "title": "Source 0",
+        "refreshHours": 6,
+        "usage": {
+          "upload": 13,
+          "download": 56,
+          "total": 1000,
+          "expire": 2000000000
+        },
+        "lastAttempt": "2025-01-01T00:00:00.000Z",
+        "lastSuccess": "2025-01-01T00:00:00.000Z"
+      },
+      "members": [
+        0,
+        1
+      ]
+    },
+    {
+      "source": {
+        "url": "https://unit.invalid/sub/1",
+        "autoRefresh": false,
+        "title": "Source 1",
+        "refreshHours": 6,
+        "usage": {
+          "upload": 13,
+          "download": 56,
+          "total": 1000,
+          "expire": 2000000000
+        },
+        "lastAttempt": "2025-01-01T00:00:00.000Z",
+        "lastSuccess": "2025-01-01T00:00:00.000Z"
+      },
+      "members": [
+        1,
+        2
+      ]
+    }
+  ],
+  "appRouting": {
+    "mode": "selected",
+    "packages": [
+      "example.app.synthetic"
+    ]
+  }
+}

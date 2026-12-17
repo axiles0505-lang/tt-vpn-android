@@ -4,6 +4,7 @@ on:
     branches: [client-appearance, happ-feature-parity, tt-vpn-android-rc]
     paths:
       - 'platform/client/**'
+      - 'platform/compatibility/**'
       - '.github/workflows/client-source-checks.yml'
   workflow_dispatch:
 permissions:
@@ -36,3 +37,5 @@ jobs:
       - run: python tool/patch_widget_runtime.py --check-always-on
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      - name: Verify the 0.14.3 profile format and legacy source migration
+        run: flutter test --no-pub ../compatibility/profile_upgrade_test.dart
