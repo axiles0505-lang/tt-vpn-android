@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>TT VPN · Моя подписка</title>
+  <link rel="stylesheet" href="/store.css">
+</head>
+<body data-mode="trial">
+  <header>
+    <div class="shell header">
+      <div class="brand"><img src="/brand.webp" alt="" width="44" height="44">TT VPN</div>
+      <div class="switch" aria-label="Режим просмотра" role="group">
+        <button id="web" aria-pressed="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>Сайт</button>
+        <button id="mini" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M21 3 2 11l6 2 2 6 3-4 5 4 3-16Z M8 13l8-6-5 7 2 1"/></svg>Mini App</button>
+      </div>
+      <button id="help" class="quiet" aria-label="Помощь"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2c-2 1-2 1.5-2 2.5 M12 17v.1"/></svg><span>Помощь</span></button>
+    </div>
+  </header>
+  <main class="shell">
+    <article id="hero">
+      <svg class="art" viewBox="0 0 640 280" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="wave"><stop stop-color="#fc4860" stop-opacity="0"/><stop offset=".48" stop-color="#ff364c"/><stop offset=".74" stop-color="#ffa4a6"/><stop offset="1" stop-color="#fa2335"/></linearGradient>
+          <radialGradient id="halo"><stop stop-color="#ff8188" stop-opacity=".85"/><stop offset="1" stop-color="#c00c30" stop-opacity="0"/></radialGradient>
+        </defs>
+        <g id="lines" fill="none" stroke="url(#wave)"></g>
+        <g fill="#fff3ef">
+          <circle cx="339" cy="97" r="37" fill="url(#halo)"/><circle cx="339" cy="97" r="5"/>
+          <circle cx="519" cy="168" r="40" fill="url(#halo)"/><circle cx="519" cy="168" r="5"/>
+        </g>
+      </svg>
+      <div class="intro">
+        <div class="eyebrow" id="eyebrow">Демо · Android</div>
+        <h1 id="title">Подписка TT VPN</h1>
+        <p id="subtitle">Выберите срок. Продлить доступ можно вручную, когда вам удобно.</p>
+        <button id="locations" class="quiet"><span class="flag ams"></span><span class="flag fra"></span><span id="regionTitle">Серверы</span></button>
+      </div>
+    </article>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <div id="account" hidden>
+      <section id="connected" hidden>
+        <div><h2>Подключение на Android</h2><p id="accessText"></p></div>
+        <button id="how" class="outline">Как подключить</button>
+      </section>
+      <div id="offer">
+        <section>
+          <h2 id="termTitle">Срок подписки</h2>
+          <fieldset id="plans" aria-labelledby="termTitle"></fieldset>
+        </section>
+        <section class="summary">
+          <h2 id="orderTitle">Ваш заказ</h2>
+          <dl>
+            <div><dt>Период</dt><dd id="term"></dd></div>
+            <div><dt>Доступ до</dt><dd id="until"></dd></div>
+            <div><dt>Оплата</dt><dd id="method"></dd></div>
+          </dl>
+          <div class="total">Итого <strong id="total"></strong></div>
+          <button id="pay" class="primary">Оформить подписку</button>
+          <p class="note">Тестовый заказ. Списаний нет.</p>
+        </section>
+      </div>
+      <section id="waiting" hidden>
+        <h2>Оплата учтена в демо</h2>
+        <p>Пока сервер не подтвердил активацию, повторять заказ не нужно.</p>
+        <button id="check" class="primary">Проверить активацию</button>
+      </section>
+    </div>
+    <button id="reload" class="outline" hidden>Обновить статус</button>
+    <footer><span id="footnote">Демонстрация · Условные цены и серверы</span><button class="quiet" id="support">Вопросы и ответы</button></footer>
+    <noscript>Для просмотра откройте файл в браузере с JavaScript.</noscript>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheetTitle">
+    <button id="close" aria-label="Закрыть" class="quiet"><svg viewBox="0 0 24 24"><path d="M5 5l14 14m0-14L5 19"/></svg></button>
+    <h2 id="sheetTitle"></h2>
+    <div id="content"></div>
+    <div id="actions" hidden><button class="primary" id="confirm">Подтвердить в демо</button><button class="quiet" id="cancel">Отмена</button></div>
+  </dialog>
+  <script src="/shop.js"></script>
+  <script src="/store.js"></script>
+</body>
+</html>

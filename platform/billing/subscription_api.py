@@ -37,22 +37,26 @@ def make_subscription_api(ledger, resolve_session, clock=None):
                          [("WWW-Authenticate", "Bearer")])
         now = clock()
         current = ledger.account_state(account_id)
-        if current is None:
-            state, expires_at = "none", None
-        else:
-            expires_at = current.expires_at.astimezone(timezone.utc).isoformat()
-            if now >= current.expires_at:
-                state = "expired"
-            elif current.provisioning_pending:
-                state = "pending_activation"
-            else:
-                state = "active"
-        return reply("200 OK", {
-            "schema_version": 1,
-            "state": state,
-            "expires_at": expires_at,
-            "server_time": now.astimezone(timezone.utc).isoformat(),
-            "can_renew": True,
-        })
+        return reply("200 OK", subscription_snapshot(current, now))
 
     return app
+
+
+def subscription_snapshot(current, now):
+    if current is None:
+        state, expires_at = "none", None
+    else:
+        expires_at = current.expires_at.astimezone(timezone.utc).isoformat()
+        if now >= current.expires_at:
+            state = "expired"
+        elif current.provisioning_pending:
+            state = "pending_activation"
+        else:
+            state = "active"
+    return {
+        "schema_version": 1,
+        "state": state,
+        "expires_at": expires_at,
+        "server_time": now.astimezone(timezone.utc).isoformat(),
+        "can_renew": True,
+    }

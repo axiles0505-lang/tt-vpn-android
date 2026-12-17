@@ -1,0 +1,332 @@
+"""Cross-channel checkout tests with a synthetic bot, bank and gateway."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from io import BytesIO
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+from urllib.parse import parse_qsl, urlencode
+from wsgiref.simple_server import make_server
+
+from device_sessions import DeviceSessions
+from export_shop import export
+from gateway_catalog import Node, available, synthetic_feed
+from mini_auth import MiniAuth
+from sqlite_ledger import SQLiteLedger
+from staging_check import QuietRequest
+from staging_restore import restored_copy
+from store_demo import Trial, USER, ACCOUNT
+from storefront import Store, Buyer, stars_invoice
+
+WEB = Buyer(ACCOUNT)
+MINI = Buyer(ACCOUNT, USER)
+START = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
+
+
+class Trials(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = START
+        self.path = Path(tmp.name) / "trial.db"
+        self.trial = Trial(self.path, lambda: self.now)
+        self.store = self.trial.store
+
+    def buy(self, buyer=WEB, code="d30", req="a"*20, revision=0):
+        ticket = self.store.create(buyer, code, req, revision)
+        self.trial.begin(ticket)
+        return ticket
+
+    def bot(self, message):
+        event = {"message": {"chat": {"type": "private", "id": USER},
+                             "from": {"id": USER}, **message}, "update_id": 123}
+        return self.trial.bot.handle(self.trial.delivery, json.dumps(event).encode())
+
+    def test_bot_rejects_untrusted_or_invalid_updates_and_has_private_support(self):
+        for bad in [None, "bad", "х", self.trial.delivery + "x"]:
+            with self.assertRaises(PermissionError):
+                self.trial.bot.handle(bad, b"{}")
+        self.assertIn("web_app", str(self.bot({"text": "/start"})))
+        self.assertEqual(self.bot({"text": "/paysupport"})["method"], "sendMessage")
+        self.assertEqual(self.bot({"chat": {"type":"group"}, "text":"/paysupport"})["state"], "ignored")
+        bad = {"update_id": 7, "pre_checkout_query": {"id": "cancel"}}
+        self.assertFalse(self.trial.bot.handle(self.trial.delivery, json.dumps(bad).encode())["ok"])
+
+    def test_refund_before_charge_does_not_activate_or_duplicate_review(self):
+        ticket = self.store.create(MINI, "d30", "r"*20, 0)
+        data = {"currency":"XTR", "total_amount":200, "invoice_payload":ticket.id}
+        self.store.approve_stars({"from":{"id":USER}, "id":"query", **data})
+        pay = {**data, "telegram_payment_charge_id":"charge"}
+        for event in ["refunded_payment", "refunded_payment", "successful_payment"]:
+            self.assertEqual(self.bot({event: pay})["state"], "review")
+        self.assertIsNone(self.store.ledger.account_state(ACCOUNT))
+        with self.store.ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM checkout_review").fetchone()[0], 2)
+
+    def test_late_stars_confirmation_is_retained_and_refund_is_manual(self):
+        ticket = self.buy(MINI)
+        self.trial.verify()
+        refund = {"currency":"XTR", "total_amount":200, "invoice_payload":ticket.id,
+                  "telegram_payment_charge_id":ticket.id}
+        self.assertEqual(self.bot({"refunded_payment": refund})["state"], "review")
+        next_ticket = self.store.create(MINI, "d30", "r"*20, 1)
+        fields = {"currency":"XTR", "total_amount":200, "invoice_payload":next_ticket.id}
+        self.store.approve_stars({"from":{"id":USER}, "id":"late", **fields})
+        self.now += timedelta(minutes=11)
+        charge = {**fields, "telegram_payment_charge_id": "late"}
+        self.assertEqual(self.bot({"successful_payment": charge})["state"], "review")
+        self.assertEqual(self.store.summary(WEB)["revision"], 1)
+        with self.store.ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM checkout_review").fetchone()[0], 2)
+
+    def test_channels_share_one_balance_and_retain_remaining_days(self):
+        self.buy()
+        self.assertEqual(self.store.summary(MINI)["state"], "pending_activation")
+        with self.assertRaises(ValueError):
+            self.store.create(MINI, "d30", "b"*20, 1)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.now += timedelta(days=22)
+        self.buy(MINI, "d90", "b"*20, 1)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.assertEqual(self.store.summary(WEB)["expires_at"], (START+timedelta(days=120)).isoformat())
+        self.assertEqual(self.store.summary(WEB)["revision"], 2)
+
+    def test_expired_web_renewal_does_not_need_telegram(self):
+        self.buy(MINI)
+        self.trial.verify()
+        self.now += timedelta(days=31)
+        self.assertEqual(self.store.summary(WEB)["state"], "expired")
+        with self.assertRaises(PermissionError):
+            synthetic_feed(self.store, WEB, self.trial.inventory())
+        self.trial.auth = None
+        self.buy(WEB, "d365", "b"*20, 1)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.assertEqual(self.store.summary(WEB)["expires_at"], (self.now+timedelta(days=365)).isoformat())
+
+    def test_duplicate_after_restart_old_revision_and_conflicting_retries(self):
+        ticket = self.buy()
+        self.trial.verify()
+        restarted = Store(SQLiteLedger(self.path), lambda: self.now)
+        replay = restarted.create(WEB, "d30", "a"*20, 0)
+        self.assertEqual(replay.id, ticket.id)
+        self.assertTrue(replay.paid)
+        for args in [(MINI, "d30", "a"*20, 0), (WEB, "d90", "a"*20, 0),
+                     (WEB, "d30", "b"*20, 0), (WEB, "d30", "c"*20, True)]:
+            with self.assertRaises(ValueError):
+                restarted.create(*args)
+        self.assertEqual(restarted.summary(WEB)["revision"], 1)
+
+    def test_concurrent_channels_one_open_order_per_account(self):
+        def place(i):
+            try:
+                return self.store.create((WEB, MINI)[i % 2], "d30", str(i)*18, 0).id
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(6) as pool:
+            self.assertEqual(sum(bool(x) for x in pool.map(place, range(6))), 1)
+        self.buy(Buyer("another"))
+        self.assertEqual(self.store.summary(WEB)["state"], "none")
+
+    def test_late_charge_requires_review(self):
+        old = self.store.create(WEB, "d30", "a"*20, 0)
+        self.now += timedelta(minutes=10)
+        with self.assertRaises(ValueError):
+            self.trial.begin(old)
+        self.buy(MINI, req="b"*20)
+        self.assertEqual(self.store.summary(WEB)["revision"], 1)
+
+    def test_transaction_rolls_back_order_when_metadata_insert_fails(self):
+        with self.store.ledger.transaction() as db:
+            db.execute("CREATE TRIGGER broken BEFORE INSERT ON checkouts_v1 BEGIN SELECT RAISE(ABORT,'x'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.create(WEB, "d30", "a"*20, 0)
+        with self.store.ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 0)
+
+    def test_stars_invoice_and_only_verified_payer(self):
+        ticket = self.store.create(MINI, "d30", "a"*20, 0)
+        inv = stars_invoice(ticket)
+        self.assertNotIn("subscription_period", inv)
+        self.assertEqual([p["amount"] for p in inv["prices"]], [200])
+        query = {"invoice_payload": inv["payload"], "currency": "XTR", "total_amount": 200,
+                 "id": "test", "from": {"id": USER}}
+        pay = {"invoice_payload": inv["payload"], "currency": "XTR", "total_amount": 200,
+               "telegram_payment_charge_id": "charge"}
+
+        def receive(who=USER, **kwargs):
+            return self.store.successful_stars({"from": {"id": who}, "successful_payment": {**pay, **kwargs}})
+        with self.assertRaises(ValueError):
+            receive()
+        for bad in [{"from":{"id": USER+1}}, {"currency": "RUB"}, {"total_amount": 200.0},
+                    {"total_amount": 201}, {"invoice_payload": "unknown"}]:
+            with self.assertRaises(ValueError):
+                self.store.approve_stars({**query, **bad})
+        for i in range(2):
+            self.assertTrue(self.store.approve_stars(query)["ok"])
+        self.assertEqual(self.store.summary(MINI)["state"], "none")
+        with self.assertRaises(ValueError):
+            self.store.approve_stars({**query, "id": "other"})
+        for bad in [{"who": USER+1}, {"currency": "RUB"}, {"total_amount": True}, {"is_recurring": True},
+                    {"total_amount": 201}, {"telegram_payment_charge_id": ""}]:
+            with self.assertRaises(ValueError):
+                receive(**bad)
+        result = receive()
+        self.assertTrue(result.provisioning_pending)
+        self.now += timedelta(days=1)
+        self.assertEqual(receive(), result)
+        with self.assertRaises(ValueError):
+            receive(telegram_payment_charge_id="another")
+        self.assertEqual(len(self.store.ledger.pending_jobs()), 1)
+
+    def test_web_requires_provider_merchant_and_amount(self):
+        ticket = self.store.create(WEB, "d90", "a"*20, 0)
+        with self.assertRaises(ValueError):
+            stars_invoice(ticket)
+        record = {"id": "id", "amount_minor": 74900, "order": ticket.id,
+                  "merchant": "example", "status": "succeeded", "currency": "RUB", "refunded": False}
+
+        def accept(**kwargs):
+            return self.store.web_receipt("id", lambda _: {**record, **kwargs}, "example")
+        for bad in [{"id":"other"}, {"merchant":"typo"}, {"currency":"XTR"}, {"refunded":True},
+                    {"amount_minor":74900.0}, {"amount_minor":74}, {"status":"pending"}, {"order":"x"}]:
+            with self.assertRaises(ValueError):
+                accept(**bad)
+        self.assertEqual(self.store.summary(WEB)["state"], "none")
+        self.assertEqual(accept(), accept())
+
+    def test_telegram_init_data_replay_tamper_time_and_restore(self):
+        raw = self.trial.launch()
+        auth = self.trial.auth
+        for invalid in [raw.replace(str(USER), str(USER+1)), raw + "&auth_date=0", "bogus",
+                        self.trial.launch(USER+1), self.trial.launch(True), raw + "&x=%XX"]:
+            with self.assertRaises(ValueError):
+                auth.exchange(invalid)
+        self.now -= timedelta(seconds=1)
+        with self.assertRaises(ValueError):
+            auth.exchange(raw)
+        self.now = START
+        token = auth.exchange(raw)
+        self.assertEqual(auth.resolve(token), MINI)
+        with self.assertRaises(ValueError):
+            auth.exchange(urlencode(list(reversed(parse_qsl(raw)))))
+        with restored_copy(self.store.ledger) as copy:
+            restored = MiniAuth(copy, DeviceSessions(copy, self.trial.clock, 2), self.trial.secret)
+            self.assertIsNone(restored.resolve(token))
+        fresh = self.trial.launch()
+        self.now += timedelta(seconds=300)
+        with self.assertRaises(ValueError):
+            auth.exchange(fresh)
+        self.now += timedelta(minutes=10)
+        self.assertIsNone(auth.resolve(token))
+
+    def test_login_session_and_replay_nonce_commit_together(self):
+        raw = self.trial.launch()
+        self.trial.sessions.max_devices = 1
+        handle, _ = self.trial.sessions.issue(ACCOUNT)
+        with self.assertRaises(ValueError):
+            self.trial.auth.exchange(raw)
+        self.trial.sessions.revoke(ACCOUNT, handle)
+        self.assertTrue(self.trial.auth.exchange(raw))
+
+    def test_no_stale_saturated_or_unhealthy_region(self):
+        items = [Node("ams", 40, True, START), Node("fra", 22, True, START)]
+        self.assertEqual([n["id"] for n in available(items, START)], ["fra", "ams"])
+        bad = [Node("ams", 80, False, START), Node("ams", 85, True, START),
+               Node("fra", 0, True, START-timedelta(minutes=2)), Node("fra", 1, True, START+timedelta(seconds=1)),
+               Node("unknown", 1, True, START), Node("fra", True, True, START),
+               Node("ams", 12, True, START.replace(tzinfo=None))]
+        self.assertFalse(available(bad, START))
+        with self.assertRaises(RuntimeError):
+            synthetic_feed(self.store, WEB, bad)
+
+    def test_client_cannot_choose_price_account_or_confirm_payment(self):
+        _, token = self.trial.sessions.issue(ACCOUNT)
+        req = {"code": "d30", "request": "a"*20, "revision": 0}
+        def post(data, path="/v1/me/checkout", session=token):
+            raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+            env = {"REQUEST_METHOD":"POST", "PATH_INFO":path, "CONTENT_LENGTH":str(len(raw)),
+                   "wsgi.input": BytesIO(raw), "CONTENT_TYPE":"application/json",
+                   "HTTP_AUTHORIZATION":"Bearer "+session}
+            results = []
+            self.trial.api(env, lambda status, h: results.append(status))
+            return int(results[0][:3])
+        self.assertEqual(post(req, session="invalid"), 403)
+        for key in ["amount_minor", "currency", "days", "account", "channel", "tg_id", "paid"]:
+            self.assertEqual(post({**req, key: "value"}), 409)
+        self.assertEqual(post(json.dumps(req)[:-1].encode()+b',"code":"d30"}'), 409)
+        self.assertEqual(post(req, "/v1/payment/confirm"), 404)
+        self.assertEqual(post(req, "/v1/me/feed"), 405)
+        self.assertEqual(self.store.summary(WEB)["state"], "none")
+
+    def test_loopback_shop_to_mini_and_back(self):
+        with make_server("127.0.0.1", 0, self.trial, handler_class=QuietRequest) as server:
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True)
+            thread.start()
+            try:
+                def send(path, data=None, token="", status=200, **extra):
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+                    try:
+                        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token, **extra}
+                        conn.request("GET" if data is None else "POST", path,
+                                     None if data is None else json.dumps(data), headers)
+                        reply = conn.getresponse()
+                        raw = reply.read()
+                        self.assertEqual(reply.status, status)
+                        self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+                        if reply.getheader("Content-Type").startswith("application/json"):
+                            return json.loads(raw)
+                        return raw, dict(reply.getheaders())
+                    finally:
+                        conn.close()
+
+                for path in ["/", "/mini", "/store.css", "/shop.js", "/store.js", "/brand.webp"]:
+                    contents, meta = send(path)
+                    self.assertTrue(contents)
+                    self.assertIn("Content-Security-Policy", meta)
+                send("/", status=403, Host="other.invalid")
+                send("/sample/session", {"channel":"web"}, status=403, Origin="https://other.invalid")
+                web = send("/sample/session", {"channel":"web"})["token"]
+                launch = send("/sample/session", {"channel":"mini"})
+                mini = send("/v1/mini/session", launch)["token"]
+                send("/v1/mini/session", launch, status=401)
+                self.assertEqual(send("/v1/me/store", token=mini)["plans"][0]["currency"], "XTR")
+                self.assertEqual(send("/v1/me/store", token=web)["plans"][0]["currency"], "RUB")
+                send("/v1/me/feed", token=web, status=403)
+                for i, token in enumerate([web, mini]):
+                    item = {"code":"d30", "request":str(i)*20, "revision":i}
+                    order = send("/v1/me/checkout", item, token)
+                    self.assertEqual(order, send("/v1/me/checkout", item, token))
+                    send("/v1/me/feed", token=web, status=403)
+                    self.assertEqual(send("/v1/me/subscription", token=mini)["state"], "pending_activation")
+                    self.assertEqual(self.trial.verify(), "confirmed")
+                    self.assertEqual(send("/v1/me/store", token=web)["revision"], i+1)
+                    self.assertEqual(send("/v1/me/subscription", token=web)["state"], "active")
+                    raw, headers = send("/v1/me/feed", token=web)
+                    self.assertEqual(raw.count(b".invalid:443"), 2)
+                    self.assertEqual(headers["Subscription-Userinfo"],
+                                     f"expire={int(START.timestamp())+86400*30*(i+1)}")
+                self.trial.inventory = lambda: []
+                send("/v1/me/feed", token=mini, status=503)
+                send("/v1/me/checkout", {"code":"d30", "request":"z"*20, "revision":2}, web, 503)
+                self.assertEqual(self.store.summary(WEB)["revision"], 2)
+            finally:
+                server.shutdown()
+                thread.join(3)
+
+    def test_export_and_bridge(self):
+        html = export()
+        self.assertIn("connect-src 'none'", html)
+        self.assertIn("data:image/webp;base64,", html)
+        self.assertNotIn('<script src=', html)
+        self.assertNotIn('src="/', html)
+        if not shutil.which("node"):
+            self.skipTest("Node required for bridge test")
+        root = Path(__file__).parent
+        subprocess.run(["node", "--check", "web/store.js"], cwd=root, check=True)
+        subprocess.run(["node", "test_shop.cjs"], cwd=root, check=True)

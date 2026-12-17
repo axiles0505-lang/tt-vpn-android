@@ -71,32 +71,36 @@ class SQLiteLedger:
         now = utc(now)
         validate_receipt(payment)
         with self.transaction() as db:
-            order = db.execute("SELECT account, days, amount, currency FROM orders WHERE id=?",
-                               (payment.order_id,)).fetchone()
-            if not order or order[2:] != (payment.amount_minor, payment.currency):
-                raise ValueError("Order or amount mismatch")
-            account, days, amount, currency = order
-            previous = db.execute("SELECT order_id, amount, currency FROM payments WHERE id=?",
-                                  (payment.provider_id,)).fetchone()
-            if previous:
-                if previous != (payment.order_id, amount, currency):
-                    raise ValueError("Payment identifier conflict")
-                return self._state(db, account)
-            if db.execute("SELECT 1 FROM payments WHERE order_id=?", (payment.order_id,)).fetchone():
-                raise ValueError("Order already paid; reconcile duplicate charge")
-            current = self._state(db, account)
-            expiry = (max(now, current.expires_at) if current else now) + timedelta(days=days)
-            revision = current.revision + 1 if current else 1
-            db.execute("INSERT INTO payments VALUES (?, ?, ?, ?)",
-                       (payment.provider_id, payment.order_id, amount, currency))
-            db.execute("""INSERT INTO accounts VALUES (?, ?, ?, 1)
-                       ON CONFLICT(id) DO UPDATE SET expiry=excluded.expiry,
-                       revision=excluded.revision, pending=1""",
-                       (account, expiry.isoformat(), revision))
-            db.execute("""INSERT INTO outbox VALUES (?, ?, ?)
-                       ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
-                       expiry=excluded.expiry""", (account, revision, expiry.isoformat()))
-            return Renewal(expiry, True, revision)
+            return self._apply_locked(db, payment, now)
+
+    def _apply_locked(self, db, payment, now):
+        """Use only with a validated receipt and an open write transaction."""
+        order = db.execute("SELECT account, days, amount, currency FROM orders WHERE id=?",
+                           (payment.order_id,)).fetchone()
+        if not order or order[2:] != (payment.amount_minor, payment.currency):
+            raise ValueError("Order or amount mismatch")
+        account, days, amount, currency = order
+        previous = db.execute("SELECT order_id, amount, currency FROM payments WHERE id=?",
+                              (payment.provider_id,)).fetchone()
+        if previous:
+            if previous != (payment.order_id, amount, currency):
+                raise ValueError("Payment identifier conflict")
+            return self._state(db, account)
+        if db.execute("SELECT 1 FROM payments WHERE order_id=?", (payment.order_id,)).fetchone():
+            raise ValueError("Order already paid; reconcile duplicate charge")
+        current = self._state(db, account)
+        expiry = (max(now, current.expires_at) if current else now) + timedelta(days=days)
+        revision = current.revision + 1 if current else 1
+        db.execute("INSERT INTO payments VALUES (?, ?, ?, ?)",
+                   (payment.provider_id, payment.order_id, amount, currency))
+        db.execute("""INSERT INTO accounts VALUES (?, ?, ?, 1)
+                   ON CONFLICT(id) DO UPDATE SET expiry=excluded.expiry,
+                   revision=excluded.revision, pending=1""",
+                   (account, expiry.isoformat(), revision))
+        db.execute("""INSERT INTO outbox VALUES (?, ?, ?)
+                   ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
+                   expiry=excluded.expiry""", (account, revision, expiry.isoformat()))
+        return Renewal(expiry, True, revision)
 
     def account_state(self, account_id):
         with self.transaction() as db:

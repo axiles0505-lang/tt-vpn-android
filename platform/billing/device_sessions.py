@@ -28,19 +28,22 @@ class DeviceSessions:
 
     def issue(self, authenticated_account):
         """Internal identity service call only. Return raw token just once."""
+        with self.ledger.transaction() as db:
+            return self.issue_in_transaction(db, authenticated_account)
+
+    def issue_in_transaction(self, db, authenticated_account):
         if not isinstance(authenticated_account, str) or not authenticated_account.strip():
             raise ValueError("Verified identity required")
         handle, token = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
-        with self.ledger.transaction() as db:
-            now = utc(self.clock())
-            db.execute("DELETE FROM sessions_v1 WHERE expires<=?", (now.isoformat(),))
-            count, = db.execute("SELECT COUNT(*) FROM sessions_v1 WHERE account=?",
-                                (authenticated_account,)).fetchone()
-            if count >= self.max_devices:
-                raise ValueError("Session limit reached")
-            db.execute("INSERT INTO sessions_v1 VALUES (?,?,?,?)", (
-                handle, authenticated_account, self._digest(token),
-                (now + timedelta(minutes=15)).isoformat()))
+        now = utc(self.clock())
+        db.execute("DELETE FROM sessions_v1 WHERE expires<=?", (now.isoformat(),))
+        count, = db.execute("SELECT COUNT(*) FROM sessions_v1 WHERE account=?",
+                            (authenticated_account,)).fetchone()
+        if count >= self.max_devices:
+            raise ValueError("Session limit reached")
+        db.execute("INSERT INTO sessions_v1 VALUES (?,?,?,?)", (
+            handle, authenticated_account, self._digest(token),
+            (now + timedelta(minutes=15)).isoformat()))
         return handle, token
 
     def resolve(self, token):

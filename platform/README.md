@@ -43,3 +43,7 @@ Use the experimental Flutter host in client/ and the GPL-3.0 sing_box_flutter SD
 Remnawave license confirmed at the pinned revision in the file LICENCE (AGPL-3.0); Remnashop remains MIT at its pinned revision. These components are not deployed or integrated yet.
 
 The previous Karing checkout is retained as a reference only, not a required build dependency. No existing Android application files were replaced.
+
+## December 17 · test storefront
+
+[Web and Telegram trial](billing/SHOP.md) now exercises two checkout channels and one entitlement with simulated provider events. See the trial notes for current status and remaining checks. The older strategy notes describe the target deployment. No live integrations are enabled.

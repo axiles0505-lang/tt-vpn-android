@@ -8,6 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/main.dart';
+import 'package:tt_vpn/subscription.dart';
+import 'package:tt_vpn/subscription_batch.dart';
+import 'package:tt_vpn/subscription_usage.dart';
 
 class _Headers extends Fake implements HttpHeaders {
   @override
@@ -92,6 +95,36 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final fixture = File('../compatibility/profiles-0.14.3.json')
       .readAsStringSync();
+
+  test('Mini App purchase, independent renewal and synthetic Android feed', () {
+    final result = Process.runSync(
+      'python3',
+      ['-B', '../billing/store_contract.py'],
+    );
+    expect(result.exitCode, 0, reason: result.stderr.toString());
+    final sample = jsonDecode(result.stdout as String);
+    final states = (sample['states'] as List)
+        .cast<String>()
+        .map(SubscriptionSnapshot.parse)
+        .toList();
+    expect(states.map((value) => value.state), [
+      SubscriptionState.none,
+      SubscriptionState.pendingActivation,
+      SubscriptionState.active,
+      SubscriptionState.pendingActivation,
+      SubscriptionState.active,
+      SubscriptionState.expired,
+    ]);
+    expect(states[4].expiresAt, states.first.serverTime.add(const Duration(days: 120)));
+    final batch = parseSubscriptionBatch(sample['feed']['body'] as String);
+    expect(batch.skipped, 0);
+    expect(batch.profiles.map((profile) => profile.label), [
+      'Нидерланды',
+      'Германия',
+    ]);
+    final usage = SubscriptionUsage.parseHeader(sample['feed']['usage'] as String);
+    expect(usage?.expiry, states[4].expiresAt);
+  });
 
   for (final scenario in _Refresh.values) {
     testWidgets(
