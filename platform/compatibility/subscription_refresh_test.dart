@@ -1,0 +1,259 @@
+// Exercise the first refresh after upgrading an existing library. HttpClient
+// is replaced before building TTApp and no socket or native VPN is opened.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/main.dart';
+
+class _Headers extends Fake implements HttpHeaders {
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+
+  @override
+  List<String>? operator [](String name) => name == 'subscription-userinfo'
+      ? ['upload=1; download=2; total=50']
+      : null;
+}
+
+class _Reply extends Stream<List<int>> implements HttpClientResponse {
+  _Reply(this.statusCode, this.body);
+  @override
+  final int statusCode;
+  final String body;
+  @override
+  final headers = _Headers();
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => Stream.value(utf8.encode(body)).listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Request extends Fake implements HttpClientRequest {
+  _Request(this.reply);
+  final Future<HttpClientResponse> reply;
+  @override
+  final headers = _Headers();
+  @override
+  bool followRedirects = true;
+  @override
+  Future<HttpClientResponse> close() => reply;
+}
+
+class _Client extends Fake implements HttpClient {
+  final requested = <Uri>[];
+  final reply = Completer<HttpClientResponse>();
+  late _Request request;
+  @override
+  Duration? connectionTimeout;
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    requested.add(url);
+    if (url.host != 'unit.invalid' || requested.length != 1) {
+      throw StateError('Unexpected HTTP request');
+    }
+    return request = _Request(reply.future);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+enum _Refresh {
+  complete,
+  partial,
+  unavailable,
+  invalid,
+  timeout,
+  stopBatch,
+  vpnStarted,
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const native = MethodChannel('dev.idy.sing_box_flutter/methods');
+  const events = MethodChannel('dev.idy.sing_box_flutter/events');
+  const bridge = MethodChannel('com.ttvpn.platform/widget');
+  const link = 'hy2://synthetic@delta.invalid:443#Delta';
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final fixture = File('../compatibility/profiles-0.14.3.json')
+      .readAsStringSync();
+
+  for (final scenario in _Refresh.values) {
+    testWidgets(
+      'first automatic subscription refresh after 0.14.3: ${scenario.name}',
+      (tester) async {
+        final client = _Client();
+        final original = jsonDecode(fixture);
+        final groups = original['subscriptions'] as List;
+        groups.first['source']['autoRefresh'] = true;
+        groups.first['source']['lastAttempt'] = null;
+        if (scenario == _Refresh.stopBatch) {
+          groups.last['source']['autoRefresh'] = true;
+          groups.last['source']['lastAttempt'] = null;
+        }
+        var stored = jsonEncode(original);
+        var starts = 0;
+        var state = 'disconnected';
+        messenger.setMockMethodCallHandler(events, (_) async => null);
+        messenger.setMockMethodCallHandler(native, (call) async {
+          if (call.method == 'getVersion') return 'synthetic';
+          if (call.method == 'getStatus') return {'state': state};
+          if (call.method == 'start' || call.method == 'requestPermission')
+            starts++;
+          return null;
+        });
+        messenger.setMockMethodCallHandler(bridge, (call) async {
+          if (call.method == 'loadProfiles') return stored;
+          if (call.method == 'saveProfiles') stored = call.arguments as String;
+          if (call.method == 'listApps') {
+            return [
+              {'package': 'example.app.synthetic', 'label': 'Demo'},
+            ];
+          }
+          if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
+          if (call.method == 'readTraffic') return null;
+          return true;
+        });
+        addTearDown(() {
+          for (final channel in [native, events, bridge]) {
+            messenger.setMockMethodCallHandler(channel, null);
+          }
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        tester.view.physicalSize = const Size(400, 840);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await HttpOverrides.runZoned(() async {
+          await tester.pumpWidget(const TTApp());
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(client.requested, [Uri.parse('https://unit.invalid/sub/0')]);
+          expect(client.request.followRedirects, isFalse);
+          expect(jsonDecode(stored)['library'], original['library']);
+          await tester.tap(find.byIcon(Icons.layers_outlined).last);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
+          final refresh = find.widgetWithText(TextButton, 'Обновить все');
+          expect(refresh, findsNothing);
+          await tester.tap(find.text('Source 0'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          final manual = find.widgetWithIcon(IconButton, Icons.refresh);
+          expect(tester.widget<IconButton>(manual).onPressed, isNull);
+          await tester.tap(manual);
+          await tester.pump();
+          if (scenario == _Refresh.stopBatch) {
+            await tester.tap(find.text('Стоп'));
+            await tester.pump();
+          }
+          if (scenario == _Refresh.vpnStarted) {
+            state = 'connected';
+            await messenger.handlePlatformMessage(
+              events.name,
+              events.codec.encodeSuccessEnvelope({
+                'type': 'status',
+                'state': state,
+              }),
+              null,
+            );
+            await tester.pump();
+          }
+          if (scenario == _Refresh.timeout) {
+            // Complete the delayed response only after the client deadline.
+            await tester.pump(const Duration(seconds: 26));
+            await tester.pumpAndSettle();
+            expect(tester.widget<TextButton>(refresh).enabled, isTrue);
+          }
+          client.reply.complete(switch (scenario) {
+            _Refresh.partial => _Reply(200, '$link\ninvalid-record'),
+            _Refresh.unavailable => _Reply(503, link),
+            _Refresh.invalid => _Reply(200, 'not-a-subscription'),
+            _ => _Reply(200, link),
+          });
+          await tester.pumpAndSettle();
+          expect(client.requested, hasLength(1));
+          expect(starts, 0);
+          final data = jsonDecode(stored);
+          final library = data['library'];
+          final after = data['subscriptions'];
+          expect(after, hasLength(2));
+          expect(after.last, groups.last);
+          expect(library['selected'], original['library']['selected']);
+          expect(
+            library['items'].take(3).toList(),
+            original['library']['items'],
+          );
+          expect(data['appRouting'], original['appRouting']);
+          expect(data['networkOptions'], original['networkOptions']);
+          expect(after.first['source']['lastAttempt'], isNotNull);
+          if (scenario == _Refresh.timeout ||
+              scenario == _Refresh.unavailable ||
+              scenario == _Refresh.invalid ||
+              scenario == _Refresh.vpnStarted) {
+            expect(library, original['library']);
+            expect(after.first['members'], groups.first['members']);
+            expect(
+              after.first['source']['lastSuccess'],
+              groups.first['source']['lastSuccess'],
+            );
+            expect(
+              after.first['source']['usage'],
+              groups.first['source']['usage'],
+            );
+          } else {
+            expect(library['items'], hasLength(4));
+            expect(library['items'].last['label'], 'Delta');
+            expect(
+              after.first['members'],
+              unorderedEquals(scenario == _Refresh.partial ? [0, 1, 3] : [3]),
+            );
+            expect(after.first['source']['usage']['total'], 50);
+            expect(
+              after.first['source']['lastSuccess'],
+              isNot(groups.first['source']['lastSuccess']),
+            );
+          }
+          expect(
+            tester.widget<TextButton>(refresh).enabled,
+            state == 'disconnected',
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+
+          // The stopped batch intentionally has one more source due. All
+          // other cases should reopen from disk without starting a new read.
+          if (scenario != _Refresh.stopBatch) {
+            state = 'disconnected';
+            await tester.pumpWidget(const TTApp());
+            await tester.pumpAndSettle();
+            expect(find.text('Demo beta'), findsOneWidget);
+            expect(find.text('Demo alpha'), findsOneWidget);
+            expect(find.text('Demo gamma'), findsOneWidget);
+            expect(client.requested, hasLength(1));
+            expect(jsonDecode(stored), data);
+            expect(starts, 0);
+            await tester.pumpWidget(const SizedBox.shrink());
+          }
+        }, createHttpClient: (_) => client);
+      },
+    );
+  }
+}
