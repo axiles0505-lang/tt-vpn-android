@@ -115,6 +115,37 @@ def check_file():
     raise RuntimeError("No complete backup in the emulator Downloads directory")
 
 
+def confirmed_action(root, label):
+    # The heading also starts with "Восстановить". Never match the heading
+    # or the underlying settings screen when confirming the preview.
+    if matching_node(root, "Новых серверов 1, подписок 0") is None:
+        return None
+    for node in root.iter("node"):
+        if (node.get("package") == APP and node.get("enabled") == "true"
+                and node.get("clickable") == "true"
+                and any(node.get(a, "").strip() == label for a in ("text", "content-desc"))):
+            return node
+    return None
+
+
+def restored_home(root):
+    # A snackbar can disappear while UIAutomator waits for an idle screen.
+    # Require the selected server, count, and disconnected state together.
+    if matching_node(root, "Первое подключение") is not None:
+        return None
+    count = matching_node(root, "Все серверы · 1")
+    if count is None or not any(re.search(r"Все серверы · 1(?![0-9])", count.get(a, ""), re.I)
+                                for a in ("text", "content-desc")):
+        return None
+    if all(matching_node(root, label) is not None for label in ("TTDemo", "VPN отключён")):
+        return True
+    return None
+
+
+def require_restored_home():
+    wait_for(restored_home, "one restored TTDemo profile with VPN off")
+
+
 def home_empty():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     find_text("Первое подключение")
@@ -123,9 +154,7 @@ def home_empty():
 
 def main():
     check_device()
-    find_text("TTDemo")
-    find_text("Все серверы · 1")
-    find_text("VPN отключён")
+    require_restored_home()
     if adb("shell", "ls", DOWNLOAD, required=False) == DOWNLOAD:
         raise RuntimeError("Expected an empty test directory")
     tap("Настройки")
@@ -154,23 +183,24 @@ def main():
     tap("Настройки")
     open_archive()
     enter_password(FIXTURE)
-    find_text("Новых серверов 1, подписок 0")
-    tap("Отмена")
+    tap_node(wait_for(lambda r: confirmed_action(r, "Отмена"), "cancel restore preview"))
     home_empty()
     print("Cancelled restore left the library empty", flush=True)
 
     tap("Настройки")
     open_archive()
     enter_password(FIXTURE)
-    find_text("Новых серверов 1, подписок 0")
-    tap("Восстановить")
-    tap("Подписки")
-    find_text("Копия восстановлена")
+    tap_node(wait_for(lambda r: confirmed_action(r, "Восстановить"), "confirm restore preview"))
+    # Wait until the operation finishes before navigating away from Settings.
+    wait_for(lambda r: matching_node(r, "Восстановить", clickable=True)
+             if matching_node(r, "Резервная копия") is not None else None,
+             "settings ready after restore")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    require_restored_home()
+    print("Restored profile selected on the dashboard", flush=True)
     adb("shell", "am", "force-stop", APP)
     launch_preview()
-    find_text("TTDemo")
-    find_text("Все серверы · 1")
-    find_text("VPN отключён")
+    require_restored_home()
     print("One restored profile persisted after restart. VPN remained off.")
 
 

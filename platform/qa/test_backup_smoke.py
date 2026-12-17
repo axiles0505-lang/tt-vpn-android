@@ -3,7 +3,8 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from backup_smoke import APP, FILE, check_device, password_fields, picker_target, verify_envelope
+from backup_smoke import (APP, FILE, check_device, confirmed_action, password_fields,
+                          picker_target, restored_home, verify_envelope)
 
 
 class BackupChecks(unittest.TestCase):
@@ -53,3 +54,29 @@ class BackupChecks(unittest.TestCase):
         for data in (fixture[:52], fixture[1:], fixture + b"demo.invalid", fixture + b"TTDemo"):
             with self.assertRaises(RuntimeError):
                 verify_envelope(data)
+
+    def test_preview_confirmation_must_not_select_heading_or_settings(self):
+        tree = ET.fromstring(f'''<hierarchy>
+            <node package="{APP}" text="Восстановить копию?" clickable="true" enabled="true"/>
+            <node package="{APP}" content-desc="Восстановить" clickable="true" enabled="true"/>
+        </hierarchy>''')
+        self.assertIsNone(confirmed_action(tree, "Восстановить"))
+        ET.SubElement(tree, "node", package=APP, text="Новых серверов 1, подписок 0")
+        self.assertIs(confirmed_action(tree, "Восстановить"), tree[1])
+        tree[1].set("enabled", "false")
+        self.assertIsNone(confirmed_action(tree, "Восстановить"))
+
+    def test_restored_screen_requires_the_actual_server_and_disconnected_state(self):
+        tree = ET.fromstring(f'''<hierarchy>
+            <node package="{APP}" text="Копия восстановлена"/>
+            <node package="{APP}" text="VPN отключён"/>
+            <node package="{APP}" text="Все серверы · 1"/>
+        </hierarchy>''')
+        self.assertIsNone(restored_home(tree))
+        ET.SubElement(tree, "node", package=APP, text="TTDemo")
+        self.assertTrue(restored_home(tree))
+        tree[2].set("text", "Все серверы · 10")
+        self.assertIsNone(restored_home(tree))
+        tree[2].set("text", "Все серверы · 1")
+        tree[1].set("text", "VPN подключён")
+        self.assertIsNone(restored_home(tree))
