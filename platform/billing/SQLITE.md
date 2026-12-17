@@ -31,8 +31,11 @@ revocation and expiry. It deletes its temporary database on exit.
 
 ActivationQueue stores unique bindings and uses a 90-second exclusive claim
 per paid revision. A crash allows a later read after the lease expires.
-Transport errors defer another read with a capped exponential delay. An
-identity mismatch pauses that revision until reviewed. A newer renewal
+A transport failure releases the lease. The first seven failures return
+`deferred` with delays of 15, 30, 60, 120, 240, 480 and 960 seconds.
+From attempt eight, a transport failure returns `review` and puts the
+revision on hold. An identity mismatch also requires review immediately.
+Only the exact account and integer revision can lift that hold. A newer renewal
 invalidates stale responses. No remote write occurs. Keep panel read timeouts
 shorter than the lease. Production needs its own identity-bound write path,
 rate limits, audited reconciliation, health checks and disaster recovery.

@@ -1,7 +1,9 @@
 """Local end-to-end checks. Nothing in this suite opens a network connection."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+import sqlite3
 import tempfile
 import json
 import unittest
@@ -104,6 +106,78 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNone(self.queue.claim(self.now))
         self.now += timedelta(seconds=15)
         self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_eighth_timeout_reports_review_and_persists_the_hold(self):
+        original = self.pay()
+
+        def unavailable(_):
+            raise TimeoutError("synthetic transport failure")
+
+        for delay in (15, 30, 60, 120, 240, 480, 960):
+            self.assertEqual(self.queue.verify_next(unavailable, self.clock), "deferred")
+            self.now += timedelta(seconds=delay - 1)
+            self.assertIsNone(self.queue.claim(self.now))
+            self.now += timedelta(seconds=1)
+        self.assertEqual(self.queue.verify_next(unavailable, self.clock), "review")
+        self.now += timedelta(days=1)
+        restarted = ActivationQueue(SQLiteLedger(self.path))
+        self.assertEqual(restarted.verify_next(self.panel, self.clock), "idle")
+        self.assertEqual(self.db.account_state("account"), original)
+        self.assertTrue(restarted.resume_reviewed("account", original.revision))
+        self.assertFalse(restarted.resume_reviewed("account", original.revision))
+        self.assertEqual(restarted.verify_next(self.panel, self.clock), "confirmed")
+        self.assertEqual(self.db.account_state("account").expires_at, original.expires_at)
+
+    def test_deferred_job_has_no_active_worker_until_reclaimed(self):
+        original = self.pay()
+        claim = self.queue.claim(self.now)
+        self.queue.defer(claim, self.now)
+        for inactive in (claim, replace(claim, token="")):
+            with self.assertRaises(ValueError):
+                self.queue.defer(inactive, self.now, review=True)
+        self.assertEqual(self.db.account_state("account"), original)
+        self.now += timedelta(seconds=15)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_confirmation_rollback_recovers_without_extending_twice(self):
+        original = self.pay()
+        # Simulate the failure between marking the account active and
+        # clearing the matching job, only in this test's temporary file.
+        with self.db.transaction() as db:
+            db.execute("""CREATE TRIGGER interrupt_confirmation BEFORE DELETE ON outbox
+                          BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic write failure"):
+            self.queue.verify_next(self.panel, self.clock)
+        reopened = SQLiteLedger(self.path)
+        self.assertEqual(reopened.account_state("account"), original)
+        self.assertEqual(reopened.pending_jobs(), [("account", 1, original.expires_at)])
+        with reopened.transaction() as db:
+            db.execute("DROP TRIGGER interrupt_confirmation")
+        queue = ActivationQueue(reopened)
+        self.assertEqual(queue.verify_next(self.panel, self.clock), "idle")
+        self.now += timedelta(seconds=90)
+        self.assertEqual(queue.verify_next(self.panel, self.clock), "confirmed")
+        replay = VerifiedPayment("test1", "order1", 100, "RUB", True)
+        self.assertEqual(reopened.apply_verified_payment(replay, self.now),
+                         replace(original, provisioning_pending=False))
+        self.assertEqual(reopened.pending_jobs(), [])
+
+    def test_invalid_revision_cannot_resume_manual_review(self):
+        self.pay()
+        self.queue.defer(self.queue.claim(self.now), self.now, review=True)
+        for value in (True, 1.0, "1", None, 2**64):
+            self.assertFalse(self.queue.resume_reviewed("account", value))
+        self.assertIsNone(self.queue.claim(self.now))
+        self.assertTrue(self.queue.resume_reviewed("account", 1))
+
+    def test_old_review_cannot_block_or_resume_a_newer_renewal(self):
+        self.pay()
+        self.queue.defer(self.queue.claim(self.now), self.now, review=True)
+        latest = self.pay(2)
+        self.assertFalse(self.queue.resume_reviewed("account", 1))
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+        self.assertEqual(self.db.account_state("account"),
+                         replace(latest, provisioning_pending=False))
 
     def test_renewal_while_reading_panel_cannot_clear_a_newer_job(self):
         self.pay()

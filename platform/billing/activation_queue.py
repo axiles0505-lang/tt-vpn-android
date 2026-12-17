@@ -83,7 +83,7 @@ class ActivationQueue:
         row = db.execute("""SELECT c.attempts FROM activation_claims c
             JOIN outbox o ON c.account=o.account AND o.revision=c.revision
             JOIN gateway_bindings b ON b.account=c.account
-            WHERE c.account=? AND c.revision=? AND c.token=? AND c.retry_at>?
+            WHERE c.account=? AND c.revision=? AND c.token<>'' AND c.token=? AND c.retry_at>?
             AND c.blocked=0 AND o.expiry=? AND o.expiry>?
             AND b.panel_id=? AND b.username=? COLLATE BINARY""",
             (claim.binding.account_id, claim.revision, claim.token, now.isoformat(),
@@ -94,17 +94,25 @@ class ActivationQueue:
         return row[0]
 
     def defer(self, claim, now, *, review=False):
+        """End a lease and report the disposition written in the transaction."""
         now = utc(now)
         with self.ledger.transaction() as db:
             attempts = self._active(db, claim, now)
+            blocked = review or attempts >= 8
             seconds = min(3600, 15 * (2 ** min(8, attempts - 1)))
             db.execute("""UPDATE activation_claims SET retry_at=?, token='', blocked=?
                        WHERE account=?""",
-                       ((now + timedelta(seconds=seconds)).isoformat(), int(review or attempts >= 8),
+                       ((now + timedelta(seconds=seconds)).isoformat(), int(blocked),
                         claim.binding.account_id))
+        return "review" if blocked else "deferred"
 
     def resume_reviewed(self, account, revision):
         """Requeue only the specified quarantined revision after operator review."""
+        # SQLite applies column affinity to comparison parameters. Do not
+        # accept strings, floats or booleans as a specific reviewed revision.
+        if (not isinstance(account, str) or not account.strip() or
+                type(revision) is not int or not 1 <= revision < 2**63):
+            return False
         with self.ledger.transaction() as db:
             cursor = db.execute("""DELETE FROM activation_claims WHERE account=?
                        AND revision=? AND blocked=1 AND EXISTS (
@@ -147,9 +155,7 @@ class ActivationQueue:
             confirm_panel_entitlement(LeasedLedger(), claim.binding, claim.revision, clock(), get_json)
             return "confirmed"
         except (ValueError, OSError) as exc:
-            review = isinstance(exc, ValueError)
             try:
-                self.defer(claim, clock(), review=review)
+                return self.defer(claim, clock(), review=isinstance(exc, ValueError))
             except ValueError:
                 return "superseded"
-            return "review" if review else "deferred"
