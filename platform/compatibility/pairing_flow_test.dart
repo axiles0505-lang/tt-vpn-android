@@ -168,19 +168,29 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
+      // The app remains busy while the modal is open and while the stale-state
+      // mock is deliberately pending. Pump a bounded transition, then assert
+      // the expected UI or callback instead of waiting for no scheduled frames.
+      Future<void> advancePairingFrame() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+      }
+
       await HttpOverrides.runZoned(() async {
         await tester.pumpWidget(const TTApp());
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.layers_outlined).last);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Код TT VPN · демо'));
-        await tester.pumpAndSettle();
+        await advancePairingFrame();
+        expect(find.text('Код кабинета'), findsOneWidget);
         expect(protection, [true]);
         final field = find.byType(TextField);
         expect(tester.widget<TextField>(field).obscureText, isTrue);
         await tester.enterText(field, 'TT-$code');
         await tester.tap(find.text('Показать серверы'));
-        await tester.pumpAndSettle();
+        await advancePairingFrame();
         expect(find.text('TT Demo · Нидерланды'), findsOneWidget);
         expect(writes, 0);
         if (scenario == _Case.background) {
@@ -195,7 +205,7 @@ void main() {
           if (scenario == _Case.staleStatus)
             pending = Completer<Map<String, String>>();
           await tester.tap(find.text('Импортировать'));
-          await tester.pumpAndSettle();
+          await advancePairingFrame();
           if (scenario == _Case.staleStatus) {
             expect(waiting, isTrue);
             await messenger.handlePlatformMessage(

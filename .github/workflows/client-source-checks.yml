@@ -1,7 +1,7 @@
 name: TT Client source checks
 on:
   push:
-    branches: [client-appearance, happ-feature-parity, tt-vpn-android-rc]
+    branches: [client-appearance, happ-feature-parity, tt-vpn-android-rc, tt-vpn-pairing-qa]
     paths:
       - 'platform/client/**'
       - 'platform/compatibility/**'
