@@ -86,6 +86,10 @@ jobs:
           bash platform/qa/start_avd.sh
       - name: Install ARM64 preview, then exercise native x64 companion offline
         run: python3 platform/qa/android_smoke.py
+      - name: Verify encrypted backup, rejection, cancellation and clean restore on the disposable preview
+        env:
+          TT_BACKUP_AVD: tt_smoke
+        run: python3 platform/qa/backup_smoke.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -80,14 +80,21 @@ def find_text(expected, timeout=45, clickable=False):
     return wait_for(lambda root: matching_node(root, expected, clickable), expected, timeout)
 
 
-def tap_node(node):
+def node_center(node):
     bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-    if node.get("package") != APP or bounds is None:
+    if bounds is None:
         raise RuntimeError("Unexpected tap target")
     left, top, right, bottom = map(int, bounds.groups())
     if left >= right or top >= bottom:
         raise RuntimeError("Tap target is off screen")
-    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def tap_node(node):
+    if node.get("package") != APP:
+        raise RuntimeError("Unexpected tap target")
+    x, y = node_center(node)
+    adb("shell", "input", "tap", str(x), str(y))
     sleep(1)
 
 
