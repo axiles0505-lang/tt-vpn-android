@@ -16,6 +16,7 @@ from wsgiref.simple_server import make_server
 
 from device_sessions import DeviceSessions
 from export_shop import export
+from feed_pairing import FeedPairing
 from gateway_catalog import Node, available, synthetic_feed
 from mini_auth import MiniAuth
 from sqlite_ledger import SQLiteLedger
@@ -264,6 +265,47 @@ class Trials(unittest.TestCase):
         self.assertEqual(post(req, "/v1/me/feed"), 405)
         self.assertEqual(self.store.summary(WEB)["state"], "none")
 
+    def test_pairing_single_use_rotation_expiry_and_restore(self):
+        sessions = self.trial.sessions
+        handle, web = sessions.issue(ACCOUNT)
+        pair = FeedPairing(sessions)
+        first = pair.issue(web)["code"]
+        second = pair.issue(web)["code"]
+        with self.assertRaises(PermissionError):
+            pair.exchange(first)
+
+        def claim(_):
+            try:
+                return pair.exchange(second)
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            token, = filter(None, pool.map(claim, range(6)))
+        self.assertEqual(pair.resolve(token), WEB)
+        self.assertIsNone(sessions.resolve(token))
+        with restored_copy(self.store.ledger) as copy:
+            restored = FeedPairing(DeviceSessions(copy, lambda: self.now, 20))
+            self.assertIsNone(restored.resolve(token))
+        third = pair.issue(web)["code"]
+        self.assertIsNone(pair.resolve(token))
+        self.now += timedelta(minutes=2)
+        with self.assertRaises(PermissionError):
+            pair.exchange(third)
+        fourth = pair.issue(web)["code"]
+        sessions.revoke(ACCOUNT, handle)
+        with self.assertRaises(PermissionError):
+            pair.exchange(fourth)
+        handle, web = sessions.issue(ACCOUNT)
+        token = pair.exchange(pair.issue(web)["code"])
+        sessions.revoke(ACCOUNT, handle)
+        self.assertIsNone(pair.resolve(token))
+        _, web = sessions.issue(ACCOUNT)
+        self.now += timedelta(minutes=14)
+        token = pair.exchange(pair.issue(web)["code"])
+        self.now += timedelta(minutes=1)
+        self.assertIsNone(pair.resolve(token))
+
     def test_loopback_shop_to_mini_and_back(self):
         with make_server("127.0.0.1", 0, self.trial, handler_class=QuietRequest) as server:
             thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True)
@@ -298,6 +340,7 @@ class Trials(unittest.TestCase):
                 self.assertEqual(send("/v1/me/store", token=mini)["plans"][0]["currency"], "XTR")
                 self.assertEqual(send("/v1/me/store", token=web)["plans"][0]["currency"], "RUB")
                 send("/v1/me/feed", token=web, status=403)
+                send("/v1/me/pair", {}, web, 403)
                 for i, token in enumerate([web, mini]):
                     item = {"code":"d30", "request":str(i)*20, "revision":i}
                     order = send("/v1/me/checkout", item, token)
@@ -309,9 +352,19 @@ class Trials(unittest.TestCase):
                     self.assertEqual(send("/v1/me/subscription", token=web)["state"], "active")
                     raw, headers = send("/v1/me/feed", token=web)
                     self.assertEqual(raw.count(b".invalid:443"), 2)
+                    send("/v1/me/pair", {"account": ACCOUNT}, token, 400)
+                    code = send("/v1/me/pair", {}, token)["code"]
+                    payload = {"code": code}
+                    device = send("/v1/device/exchange", payload)["token"]
+                    send("/v1/device/exchange", payload, status=403)
+                    self.assertEqual(send("/v1/me/feed", token=device)[0], raw)
+                    send("/v1/me/checkout", item, device, 403)
+                    send("/v1/me/pair", {}, device, 403)
+                    send("/v1/me/store", token=device, status=403)
                     self.assertEqual(headers["Subscription-Userinfo"],
                                      f"expire={int(START.timestamp())+86400*30*(i+1)}")
                 self.trial.inventory = lambda: []
+                send("/v1/me/feed", token=device, status=503)
                 send("/v1/me/feed", token=mini, status=503)
                 send("/v1/me/checkout", {"code":"d30", "request":"z"*20, "revision":2}, web, 503)
                 self.assertEqual(self.store.summary(WEB)["revision"], 2)

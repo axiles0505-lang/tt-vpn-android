@@ -26,3 +26,8 @@ jobs:
           node-version: '24'
       - name: Validate cabinet JavaScript
         run: node --check platform/billing/web/cabinet.js
+      - name: Exercise both store views on loopback with Chrome
+        working-directory: platform/billing
+        run: |
+          python -m pip install playwright==1.51.0
+          python shop_browser_check.py

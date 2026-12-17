@@ -24,6 +24,30 @@ async function run() {
     await assert.rejects(mini.checkout({}));
   }
   assert.equal(opened, 1);
+  for (const host of [null, sdk]) {
+    const code = "c".repeat(32), device = "d".repeat(43);
+    let response = "hy2://synthetic@ams.invalid:443#AMS";
+    const transport = storeTransport(async (path, body, token) => {
+      if (path === (host ? "/v1/mini/session" : "/sample/session")) return {token:"cabinet"};
+      if (path === "/v1/me/pair") {
+        assert.equal(token, "cabinet");
+        assert.deepEqual(body, {});
+        return {code};
+      }
+      if (path === "/v1/device/exchange") {
+        assert.equal(token, undefined);
+        assert.deepEqual(body, {code});
+        return {token:device};
+      }
+      assert.equal(path, "/v1/me/feed");
+      assert.equal(token, device);
+      return response;
+    }, host);
+    await transport.login();
+    assert.equal(await transport.testDevice(), 1);
+    response = "";
+    await assert.rejects(transport.testDevice(), /unexpected feed/);
+  }
   let now = Date.UTC(2026, 11, 17);
   const plans = [{code:"d30", days:30}];
   const connect = offlineAccount({mini:plans, web:plans}, [], () => now);

@@ -4,6 +4,7 @@ No HTTP path for accepting payments, binding accounts or marking access active.
 import json
 import sqlite3
 
+from feed_pairing import FeedPairing
 from gateway_catalog import available, synthetic_feed
 from mini_auth import unique_object
 
@@ -33,7 +34,9 @@ def body(env, keys):
 
 
 def make_store_api(store, auth, inventory, begin):
+    pairing = FeedPairing(auth.sessions)
     routes = {"/v1/mini/session": "POST", "/v1/me/store": "GET",
+              "/v1/me/pair": "POST", "/v1/device/exchange": "POST",
               "/v1/me/feed": "GET", "/v1/me/checkout": "POST"}
 
     def app(env, start):
@@ -47,10 +50,21 @@ def make_store_api(store, auth, inventory, begin):
             if path == "/v1/mini/session":
                 token = auth.exchange(body(env, {"initData"})["initData"])
                 return respond(start, "200 OK", {"token": token})
+            if path == "/v1/device/exchange":
+                token = pairing.exchange(body(env, {"code"})["code"])
+                return respond(start, "200 OK", {"token": token})
             header = env.get("HTTP_AUTHORIZATION", "")
-            buyer = auth.resolve(header[7:]) if header.startswith("Bearer ") else None
+            token = header[7:] if header.startswith("Bearer ") else ""
+            buyer = auth.resolve(token)
+            if not buyer and path == "/v1/me/feed":
+                buyer = pairing.resolve(token)
             if not buyer:
                 raise PermissionError()
+            if path == "/v1/me/pair":
+                body(env, set())
+                if store.summary(buyer)["state"] != "active":
+                    raise PermissionError()
+                return respond(start, "200 OK", pairing.issue(token))
             if path == "/v1/me/store":
                 state = store.summary(buyer)
                 state["regions"] = available(inventory(), store.clock())
@@ -73,6 +87,8 @@ def make_store_api(store, auth, inventory, begin):
         except PermissionError:
             return respond(start, "403 Forbidden", {"error": "access_denied"})
         except (ValueError, RecursionError, TypeError):
+            if path in ("/v1/device/exchange", "/v1/me/pair"):
+                return respond(start, "400 Bad Request", {"error": "invalid_request"})
             if path == "/v1/mini/session":
                 return respond(start, "401 Unauthorized", {"error": "unauthorized"})
             return respond(start, "409 Conflict", {"error": "check_order"})

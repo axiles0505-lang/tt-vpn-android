@@ -20,6 +20,18 @@ function storeTransport(call, telegram) {
       if (result.channel !== mode) throw Error("channel");
       return result;
     },
+    async testDevice() {
+      const {code} = await call("/v1/me/pair", {}, token);
+      if (typeof code !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(code)) throw Error("code");
+      const device = await call("/v1/device/exchange", {code});
+      if (typeof device.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(device.token)
+          || device.token === token) throw Error("device");
+      const feed = await call("/v1/me/feed", null, device.token);
+      const rows = feed.trim().split("\n");
+      if (!rows.every(row => /^hy2:\/\/synthetic@[a-z]+\.invalid:443#\S+$/.test(row)))
+        throw Error("unexpected feed");
+      return rows.length;
+    },
     async checkout(order) {
       const result = await call("/v1/me/checkout", order, token);
       if (result.url !== undefined) {

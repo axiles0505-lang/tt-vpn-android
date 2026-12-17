@@ -24,7 +24,8 @@ function money(amount, currency) {
 function price(plan) { return money(plan.amount_minor, plan.currency); }
 
 async function call(path, body, token) {
-  const headers = {Accept: "application/json"};
+  const feed = path === "/v1/me/feed";
+  const headers = {Accept: feed ? "text/plain" : "application/json"};
   if (body) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = "Bearer " + token;
   const response = await fetch(path, {
@@ -33,7 +34,7 @@ async function call(path, body, token) {
     body: body ? JSON.stringify(body) : undefined
   });
   if (!response.ok) throw Error(String(response.status));
-  return response.json();
+  return feed ? response.text() : response.json();
 }
 
 async function connection(mode) {
@@ -201,6 +202,24 @@ el("locations").onclick = () => {
 };
 el("how").onclick = () => {
   const target = dialog("Подключение в TT VPN");
+  if (!portable) {
+    const test = make("button", "Проверить передачу серверов", "outline");
+    const result = make("p");
+    result.setAttribute("role", "status");
+    target.append(make("p", "Кабинет имитирует телефон. Каждый запуск заменяет предыдущий тестовый доступ этой сессии."), test, result);
+    test.onclick = async () => {
+      test.disabled = true;
+      result.textContent = "Проверяем одноразовый код…";
+      try {
+        const count = await client.testDevice();
+        result.textContent = "Тест пройден. Получено профилей — " + count + ". VPN выключен в этом тесте.";
+      } catch {
+        result.textContent = "Передача не подтверждена. Обновите статус подписки и повторите проверку.";
+      } finally {
+        test.disabled = false;
+      }
+    };
+  }
   target.append(make("p","Демо не выдаёт действующую ссылку. Для подключения понадобится подписка от сервера."),
     make("strong","В приложении на Android"),
     make("p","Нажмите «+» и добавьте подписку по ссылке или QR-коду. Проверьте список серверов и подтвердите импорт."),
