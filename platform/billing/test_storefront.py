@@ -214,6 +214,64 @@ class Trials(unittest.TestCase):
         self.assertEqual(self.store.summary(WEB)["state"], "none")
         self.assertEqual(accept(), accept())
 
+    def test_web_refund_before_receipt_does_not_activate(self):
+        ticket = self.store.create(WEB, "d30", "r"*20, 0)
+        record = {"id": "early", "amount_minor": 29900, "order": ticket.id,
+                  "merchant": "example", "status": "succeeded", "currency": "RUB",
+                  "refunded": True, "refunded_amount_minor": 29900}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.store.review_web_refund(
+                "early", lambda _: record, "example"), range(6)))
+        self.now += timedelta(minutes=1)
+        self.store.review_web_refund("early", lambda _: record, "example")
+        with self.assertRaises(ValueError):
+            self.store.web_receipt("early", lambda _: {**record, "refunded": False}, "example")
+        self.assertEqual(self.store.summary(WEB)["state"], "none")
+        self.assertEqual(self.store.ledger.pending_jobs(), [])
+        entry, = self.store.review_queue()
+        self.assertEqual((entry["channel"], entry["credit"]), ("web", "not_applied"))
+        self.assertEqual(entry["received_at"], START.isoformat())
+
+    def test_cross_channel_review_preserves_later_paid_days(self):
+        first = self.buy(WEB)
+        self.trial.verify()
+        self.now += timedelta(days=3)
+        second = self.buy(MINI, "d90", "b"*20, 1)
+        self.trial.verify()
+        with self.store.ledger.transaction() as db:
+            paid = dict(db.execute("SELECT order_id, id FROM payments").fetchall())
+        web_id = paid[first.id].removeprefix("web:")
+        tg_id = paid[second.id].removeprefix("mini:")
+        record = {"id": web_id, "amount_minor": 29900, "order": first.id,
+                  "merchant": "example", "status": "succeeded", "currency": "RUB",
+                  "refunded": True, "refunded_amount_minor": 29900}
+        self.store.review_web_refund(web_id, lambda _: record, "example")
+        self.bot({"refunded_payment": {"currency": "XTR", "total_amount": 500,
+                 "invoice_payload": second.id, "telegram_payment_charge_id": tg_id}})
+        reloaded = Store(SQLiteLedger(self.path), lambda: self.now)
+        web, = reloaded.review_queue(limit=1)
+        mini, = reloaded.review_queue(after=web["sequence"])
+        self.assertEqual([(x["channel"], x["credit"], x["account_revision"]) for x in (web, mini)],
+                         [("web", "applied", 2), ("mini", "applied", 2)])
+        self.assertEqual(reloaded.review_queue(after=mini["sequence"]), [])
+        self.assertEqual(reloaded.summary(WEB)["state"], "active")
+        self.assertEqual(reloaded.summary(WEB)["expires_at"],
+                         (START+timedelta(days=120)).isoformat())
+        self.assertEqual(reloaded.ledger.pending_jobs(), [])
+
+    def test_web_refund_rejects_unconfirmed_partial_and_mismatched_data(self):
+        ticket = self.store.create(WEB, "d30", "r"*20, 0)
+        record = {"id": "synthetic", "amount_minor": 29900, "order": ticket.id,
+                  "merchant": "example", "status": "succeeded", "currency": "RUB",
+                  "refunded": True, "refunded_amount_minor": 29900}
+        for change in ({"refunded_amount_minor": 100}, {"refunded": 1}, {"status": "pending"},
+                       {"currency": "XTR"}, {"merchant": "other"}, {"id": "other"},
+                       {"order": "unknown"}, {"amount_minor": 29900.0},
+                       {"refunded_amount_minor": 29900.0}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.store.review_web_refund("synthetic", lambda _: {**record, **change}, "example")
+        self.assertEqual(self.store.review_queue(), [])
+
     def test_telegram_init_data_replay_tamper_time_and_restore(self):
         raw = self.trial.launch()
         auth = self.trial.auth

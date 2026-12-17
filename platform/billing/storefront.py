@@ -178,16 +178,69 @@ class Store:
             receipt_id("mini", p["telegram_payment_charge_id"]), p["invoice_payload"],
             p["total_amount"], "XTR", True), payer)
 
-    def web_receipt(self, payment_id, read_provider, merchant):
-        """Re-read by provider ID. read_provider returns a normalized, trusted record."""
+    @staticmethod
+    def _read_web_payment(payment_id, read_provider, merchant):
+        if not isinstance(merchant, str) or not merchant.strip():
+            raise ValueError("Missing merchant")
         key = receipt_id("web", payment_id)
         p = read_provider(payment_id)
-        if (not isinstance(merchant, str) or not merchant.strip() or p["merchant"] != merchant
-                or p["id"] != payment_id or p["currency"] != "RUB" or p["status"] != "succeeded"
-                or p["refunded"] is not False):
+        if (not isinstance(p, dict) or p.get("merchant") != merchant
+                or p.get("id") != payment_id or p.get("currency") != "RUB"
+                or p.get("status") != "succeeded"
+                or type(p.get("amount_minor")) is not int or p["amount_minor"] <= 0):
+            raise ValueError("Payment needs reconciliation")
+        return key, p
+
+    def web_receipt(self, payment_id, read_provider, merchant):
+        """Re-read by provider ID. read_provider returns a normalized, trusted record."""
+        key, p = self._read_web_payment(payment_id, read_provider, merchant)
+        if p.get("refunded") is not False:
             raise ValueError("Payment needs reconciliation")
         return self._settle(VerifiedPayment(
-            key, p["order"], p["amount_minor"], "RUB", True), None)
+            key, p.get("order"), p["amount_minor"], "RUB", True), None)
+
+    def review_web_refund(self, payment_id, read_provider, merchant):
+        """Queue a verified full refund only; no provider write or access changes."""
+        key, p = self._read_web_payment(payment_id, read_provider, merchant)
+        refunded = p.get("refunded_amount_minor")
+        if (p.get("refunded") is not True or type(refunded) is not int
+                or refunded != p["amount_minor"]):
+            raise ValueError("Full refund not confirmed")
+        with self.ledger.transaction() as db:
+            ticket = self._ticket(db, p.get("order"))
+            if (ticket.buyer.channel != "web" or ticket.plan.currency != "RUB"
+                    or ticket.plan.amount_minor != p["amount_minor"]):
+                raise ValueError("Refund and order do not match")
+            existing = db.execute("SELECT order_id FROM payments WHERE id=?",
+                                  (key,)).fetchone()
+            if existing and existing[0] != ticket.id:
+                raise ValueError("Refund and recorded payment do not match")
+            db.execute("""INSERT INTO checkout_review VALUES (?,?,?,?)
+                       ON CONFLICT(charge,kind,order_id) DO NOTHING""",
+                       (key, "refund", ticket.id, utc(self.clock()).isoformat()))
+
+    def review_queue(self, *, limit=50, after=None):
+        """Read-only operator snapshot; never expose it through the storefront."""
+        if (type(limit) is not int or not 1 <= limit <= 100
+                or (after is not None and (type(after) is not int or after < 0))):
+            raise ValueError("Invalid review page")
+        with self.ledger.transaction() as db:
+            rows = db.execute("""SELECT r.rowid, r.kind, r.charge, r.order_id, r.received,
+                    o.amount, o.currency, p.id, a.revision, a.expiry
+                FROM checkout_review r JOIN orders o ON o.id=r.order_id
+                LEFT JOIN payments p ON p.order_id=o.id
+                LEFT JOIN accounts a ON a.id=o.account
+                WHERE r.rowid>? ORDER BY r.rowid LIMIT ?""",
+                (after or 0, limit)).fetchall()
+        return [
+            {"sequence": seq, "kind": kind, "charge": charge, "order": order,
+             "channel": "mini" if currency == "XTR" else "web",
+             "received_at": received, "amount_minor": amount, "currency": currency,
+             "credit": ("applied" if paid == charge else
+                        "other_charge_applied" if paid is not None else "not_applied"),
+             "account_revision": revision, "account_expires_at": expiry}
+            for seq, kind, charge, order, received, amount, currency, paid, revision, expiry in rows
+        ]
 
 
 def receipt_id(channel, value):
