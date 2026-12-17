@@ -30,8 +30,13 @@ def check(on_phone=None):
 
                 def issue():
                     page.get_by_text("Получить код для Android").click()
-                    page.wait_for_function("document.querySelector('#content code')?.textContent.length === 35")
-                    return page.locator("#content code").text_content()
+                    # The storefront intentionally forbids string evaluation. Wait
+                    # on a public status, never a selector containing the code.
+                    page.get_by_text("Введите код на тестовом устройстве").wait_for()
+                    value = page.locator("#content code").text_content()
+                    if not value or len(value) != 35 or not value.startswith("TT-"):
+                        raise RuntimeError("Missing or incomplete demo code")
+                    return value
 
                 for mode in ("web", "mini"):
                     page.click("#" + mode)
@@ -41,9 +46,9 @@ def check(on_phone=None):
                     if on_phone:
                         on_phone(trial, mode, issue)
                     else:
-                        assert issue().startswith("TT-")
+                        issue()
                     page.click("#close")
-                    page.wait_for_function("document.querySelector('#content code')?.textContent === ''")
+                    page.locator("#content code:empty").wait_for(state="attached")
                     print(mode, "received two synthetic profiles")
             finally:
                 browser.close()

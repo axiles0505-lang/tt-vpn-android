@@ -7,6 +7,10 @@ on:
       - '.github/workflows/android-smart-routing.yml'
       - 'platform/qa/**'
       - 'platform/client/**'
+      - 'platform/billing/shop_browser_check.py'
+      - 'platform/billing/web/store.js'
+      - 'platform/billing/web/shop.js'
+      - 'platform/billing/store_demo.py'
   workflow_dispatch:
 permissions:
   contents: read
