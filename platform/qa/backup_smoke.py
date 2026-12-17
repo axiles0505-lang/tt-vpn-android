@@ -19,7 +19,7 @@ FIXTURE = "sampleonly987654"
 
 def check_device():
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("TT_BACKUP_AVD") != "tt_smoke"
-            or APP != "com.ttvpn.platform.preview"
+            or APP != "com.ttvpn.platform.preview39"
             or not re.fullmatch(r"emulator-[0-9]+", adb("get-serialno"))
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("emu", "avd", "name").splitlines()[:1] != ["tt_smoke"]):

@@ -59,6 +59,8 @@ jobs:
         run: python tool/test_flutter_gradle.py
       - name: Test Android widget generator
         run: python tool/test_android_widget.py
+      - name: Test isolated preview identity
+        run: python tool/test_preview_identity.py
       - name: Generate native host
         run: python tool/prepare_host.py ${{ matrix.platform }}
       - run: flutter pub get
@@ -101,7 +103,7 @@ jobs:
           print("Live VPN traffic counters unavailable on pinned native core")
           PY
       - name: Android optimized release-mode development APK
-        run: flutter build apk --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview
+        run: flutter build apk --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview39
       - name: Verify APK contents and size
         shell: bash
         run: |
@@ -144,8 +146,8 @@ jobs:
           test -x "$apksigner"
           apk=build/app/outputs/flutter-apk/app-release.apk
           "$(dirname "$apksigner")/aapt" dump badging "$apk" > /tmp/tt-apk-badging.txt
-          grep -F "package: name='com.ttvpn.platform.preview'" /tmp/tt-apk-badging.txt
-          grep -F "application-label:'TT VPN Test'" /tmp/tt-apk-badging.txt
+          grep -F "package: name='com.ttvpn.platform.preview39'" /tmp/tt-apk-badging.txt
+          grep -F "application-label:'TT VPN Test 39'" /tmp/tt-apk-badging.txt
           sha256sum "$apk" >> apk-size-report.txt
           "$apksigner" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
@@ -164,7 +166,7 @@ jobs:
           TT_CI_X64: '1'
         run: |
           set -euo pipefail
-          flutter build apk --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview
+          flutter build apk --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview39
           apk=build/app/outputs/flutter-apk/app-release.apk
           sha256sum "$apk" > emulator.sha256
           python - <<'PY'

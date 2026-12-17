@@ -83,6 +83,7 @@ enum _Refresh {
   timeout,
   stopBatch,
   vpnStarted,
+  staleNativeStatus,
 }
 
 void main() {
@@ -142,10 +143,20 @@ void main() {
         var stored = jsonEncode(original);
         var starts = 0;
         var state = 'disconnected';
+        Completer<Map<String, String>>? pendingStatus;
+        Completer<Map<String, String>>? staleRead;
+        Completer<void>? profileCleared;
         messenger.setMockMethodCallHandler(events, (_) async => null);
         messenger.setMockMethodCallHandler(native, (call) async {
           if (call.method == 'getVersion') return 'synthetic';
-          if (call.method == 'getStatus') return {'state': state};
+          if (call.method == 'getStatus') {
+            final pending = pendingStatus;
+            if (pending != null) {
+              pendingStatus = null;
+              return pending.future;
+            }
+            return {'state': state};
+          }
           if (call.method == 'start' || call.method == 'requestPermission')
             starts++;
           return null;
@@ -160,6 +171,9 @@ void main() {
           }
           if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
           if (call.method == 'readTraffic') return null;
+          if (call.method == 'selectProfile' && call.arguments == null) {
+            profileCleared?.complete();
+          }
           return true;
         });
         addTearDown(() {
@@ -216,12 +230,33 @@ void main() {
             await tester.pumpAndSettle();
             expect(tester.widget<TextButton>(refresh).enabled, isTrue);
           }
+          if (scenario == _Refresh.staleNativeStatus) {
+            staleRead = pendingStatus = Completer<Map<String, String>>();
+            profileCleared = Completer<void>();
+          }
           client.reply.complete(switch (scenario) {
             _Refresh.partial => _Reply(200, '$link\ninvalid-record'),
             _Refresh.unavailable => _Reply(503, link),
             _Refresh.invalid => _Reply(200, 'not-a-subscription'),
             _ => _Reply(200, link),
           });
+          if (scenario == _Refresh.staleNativeStatus) {
+            await tester.pump();
+            await tester.runAsync(() => profileCleared!.future.timeout(
+              const Duration(seconds: 2),
+            ));
+            state = 'connected';
+            await messenger.handlePlatformMessage(
+              events.name,
+              events.codec.encodeSuccessEnvelope({
+                'type': 'status',
+                'state': state,
+              }),
+              null,
+            );
+            await tester.pump();
+            staleRead!.complete({'state': 'disconnected'});
+          }
           await tester.pumpAndSettle();
           expect(client.requested, hasLength(1));
           expect(starts, 0);
@@ -241,7 +276,9 @@ void main() {
           if (scenario == _Refresh.timeout ||
               scenario == _Refresh.unavailable ||
               scenario == _Refresh.invalid ||
-              scenario == _Refresh.vpnStarted) {
+              scenario == _Refresh.stopBatch ||
+              scenario == _Refresh.vpnStarted ||
+              scenario == _Refresh.staleNativeStatus) {
             expect(library, original['library']);
             expect(after.first['members'], groups.first['members']);
             expect(

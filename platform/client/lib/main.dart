@@ -40,7 +40,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.2 · TEST';
+const _version = '0.15.3 · TEST 39';
 
 void main() => runApp(const TTApp());
 
@@ -1284,21 +1284,36 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final accepted = <LocalProfile>[];
       var skipped = batch.skipped;
       for (final profile in batch.profiles) {
-        if (!mounted || !_foreground || !_idle) return;
+        if (!mounted || !_foreground || !_idle ||
+            (_refreshProgress != null && _cancelRefresh)) return;
         try {
           checkProfileSafety(profile.config);
           await _vpn.checkConfig(profile.config);
           accepted.add(LocalProfile(profile.label, profile.config));
         } catch (_) { skipped++; }
       }
-      if (!mounted || !_foreground || !_idle || accepted.isEmpty) throw StateError('No validated profiles');
+      if (!mounted || !_foreground || !_idle ||
+          (_refreshProgress != null && _cancelRefresh)) return;
+      if (accepted.isEmpty) throw StateError('No validated profiles');
       final staged = _profiles.fork();
       final added = staged.addBatch(accepted);
       // Disable the widget's staged connection before any library commit.
       final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
-      if (!mounted || cleared != true || !_foreground || !_idle) return;
-      _applyStatus(await _vpn.getStatus());
-      if (!mounted || !_foreground || !_idle || !_subscriptions.isCurrent(attempted)) return;
+      if (!mounted || cleared != true || !_foreground || !_idle ||
+          (_refreshProgress != null && _cancelRefresh)) return;
+      final revision = _nativeStatusRevision;
+      final status = await _vpn.getStatus().timeout(const Duration(seconds: 5));
+      // A connection event can overtake this query after the widget profile
+      // has been cleared. Keep the newer native state and do not commit a
+      // downloaded library against the stale disconnected snapshot.
+      if (!mounted || !_foreground || !_idle ||
+          revision != _nativeStatusRevision ||
+          !_subscriptions.isCurrent(attempted) ||
+          (_refreshProgress != null && _cancelRefresh)) return;
+      _applyStatus(status);
+      if (!mounted || !_foreground || !_idle ||
+          !_subscriptions.isCurrent(attempted) ||
+          (_refreshProgress != null && _cancelRefresh)) return;
       setState(() {
         if (added > 0) {
           _profiles.replaceFrom(staged);

@@ -31,8 +31,11 @@ with tempfile.TemporaryDirectory() as temp:
 
 if args.platform == "android":
     preview = os.environ.get("TT_PREVIEW") == "1"
-    app_id = "com.ttvpn.platform.preview" if preview else "com.ttvpn.platform"
-    app_label = "TT VPN Test" if preview else "TT VPN"
+    # Every unsigned preview slot gets a distinct package. GitHub runners
+    # create disposable developer certificates, so reusing one package name
+    # would turn a later test APK into an unsafe, uninstall-first update.
+    app_id = "com.ttvpn.platform.preview39" if preview else "com.ttvpn.platform"
+    app_label = "TT VPN Test 39" if preview else "TT VPN"
     settings = target / "settings.gradle.kts"
     s = settings.read_text(encoding="utf-8")
     s, count = re.subn(
