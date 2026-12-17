@@ -40,5 +40,7 @@ jobs:
       - run: flutter test
       - name: Verify the one-time exchange and failure paths against the local store
         run: python3 -B ../billing/pairing_check.py
+      - name: Reject stale imports and failed storage writes with a 0.14.3 library
+        run: flutter test --no-pub --dart-define=TT_APP_ID=com.ttvpn.platform.preview40 ../compatibility/pairing_flow_test.dart
       - name: Verify the 0.14.3 profile format, legacy migration and first refresh offline
         run: flutter test --no-pub ../compatibility/profile_upgrade_test.dart ../compatibility/subscription_refresh_test.dart
