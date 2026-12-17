@@ -40,7 +40,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.1 · TEST';
+const _version = '0.15.2 · TEST';
 
 void main() => runApp(const TTApp());
 
@@ -213,49 +213,93 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _foreground = true;
   Timer? _retryTimer;
   LocalProfile? _recoveryProfile;
+  bool _checkingRetry = false;
 
-  void _cancelRecovery() {
+  void _clearRetry() {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _checkingRetry = false;
+  }
+
+  void _cancelRecovery() {
+    _clearRetry();
     _recovery.cancel();
     _recoveryProfile = null;
   }
 
+  // Check again after every asynchronous preparation step. A timer or a
+  // completed status read does not by itself authorize a new VPN start.
   bool get _canRecover => mounted && _foreground && _android && _autoRecovery &&
-    _ready && !_busy && !_storeFailed && _status.state == VpnConnectionState.error &&
-    _recoveryProfile != null && identical(_recoveryProfile, _profiles.selected);
+    _ready && !_storeFailed && !_writeFailed && !_resumeStatusUnconfirmed &&
+    _status.state == VpnConnectionState.error && _recovery.armed &&
+    _recovery.retryable(_status.message) && _recoveryProfile != null &&
+    identical(_recoveryProfile, _profiles.selected);
 
   void _maybeRecover() {
-    if (!_canRecover || _retryTimer != null) return;
+    if (_busy || !_canRecover || _retryTimer != null) return;
     final delay = _recovery.nextDelay(_status.message);
     if (delay == null) return;
     setState(() {
       _retryTimer = Timer(delay, () {
         if (!mounted) return;
         setState(() => _retryTimer = null);
-        if (!_canRecover || _recovery.nextDelay(_status.message) == null ||
-            !_recovery.consume()) return;
+        if (_busy || !_canRecover) return;
         unawaited(_run(_retryConnection, recovering: true));
       });
     });
   }
 
   Future<void> _retryConnection() async {
-    final current = await _vpn.getStatus();
-    _applyStatus(current);
-    if (!mounted || !_foreground || !_autoRecovery || !_recovery.armed ||
-        current.state != VpnConnectionState.error ||
-        !_recovery.retryable(current.message) ||
-        !identical(_recoveryProfile, _profiles.selected)) {
-      _cancelRecovery();
-      return;
+    setState(() => _checkingRetry = true);
+    final revision = _nativeStatusRevision;
+    try {
+      final effective = await _effectiveProfile().timeout(const Duration(seconds: 5));
+      if (!_canRecover || revision != _nativeStatusRevision || effective == null) return;
+      if (!await _readStartStatus(retry: true)) return;
+      if (!_canRecover || !_recovery.consume()) return;
+      setState(() => _checkingRetry = false);
+      // The native service checks existing consent. Never prompt on a retry.
+      await _startAndReadStatus(effective);
+    } catch (_) {
+      if (_checkingRetry) _cancelRecovery();
+      rethrow;
+    } finally {
+      _checkingRetry = false;
     }
-    final effective = await _effectiveProfile();
-    if (effective == null || !mounted || !_foreground || !_recovery.armed ||
-        !_autoRecovery || _status.state != VpnConnectionState.error) return;
-    // Native start rechecks OS permission; recovery never opens a consent dialog.
-    await _vpn.start(config: effective, name: 'TT VPN');
-    _applyStatus(await _vpn.getStatus());
+  }
+
+  // Events may overtake a platform query. Discard its result on both success
+  // and failure if a newer event or cancellation arrived in the meantime.
+  Future<bool> _readStartStatus({bool retry = false}) async {
+    final revision = _nativeStatusRevision;
+    bool current() => mounted && revision == _nativeStatusRevision &&
+        (!retry || _canRecover);
+    try {
+      final status = await _vpn.getStatus().timeout(const Duration(seconds: 5));
+      if (!current()) return false;
+      _applyStatus(status);
+      return true;
+    } catch (_) {
+      if (!current()) return false;
+      _cancelRecovery();
+      setState(() => _resumeStatusUnconfirmed = true);
+      rethrow;
+    }
+  }
+
+  Future<void> _startAndReadStatus(String config) async {
+    try {
+      await _vpn.start(config: config, name: 'TT VPN');
+    } on PlatformException catch (error) {
+      // Only start_failed publishes a retryable service failure. In
+      // particular, permission_required may arrive without a status event.
+      if (error.code != 'start_failed') _cancelRecovery();
+      rethrow;
+    } catch (_) {
+      _cancelRecovery();
+      rethrow;
+    }
+    await _readStartStatus();
   }
 
   @override
@@ -276,11 +320,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       unawaited(_readStatusOnResume());
       unawaited(_pollTraffic());
     }
-    if (!_foreground && _retryTimer != null) {
-      _retryTimer?.cancel();
-      if (mounted) setState(() => _retryTimer = null);
+    if (!_foreground && mounted && (_retryTimer != null || _checkingRetry ||
+        _status.state == VpnConnectionState.error)) {
+      setState(_cancelRecovery);
     }
-    if (_foreground) { _maybeRecover(); unawaited(_refreshProtection()); }
+    if (_foreground) unawaited(_refreshProtection());
   }
   bool _compact = false;
   bool _showAdvanced = false;
@@ -543,6 +587,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted && revision == _saveRevision) {
         setState(() {
           _writeFailed = true;
+          _cancelRecovery();
           _message = tt('Изменения не сохранены. Повторите запись.', 'Changes are unsaved. Retry saving.');
         });
         unawaited(_syncWidgetProfile());
@@ -605,8 +650,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _nativeStatusRevision++;
     _resumeStatusUnconfirmed = false;
     if (value.state == VpnConnectionState.disconnected ||
-        (value.state == VpnConnectionState.error && !_recovery.retryable(value.message))) {
+        (value.state == VpnConnectionState.error &&
+         (!_foreground || !_recovery.retryable(value.message)))) {
       _cancelRecovery();
+    } else if (value.state != VpnConnectionState.error) {
+      // An active native handoff supersedes any previous retry countdown.
+      _clearRetry();
     }
     if (value.state == VpnConnectionState.connected) {
       if (!_elapsed.isRunning) { _elapsed.reset(); _elapsed.start(); }
@@ -728,6 +777,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }, onError: (Object _) {
       if (mounted) setState(() {
         _ready = false;
+        _cancelRecovery();
         _protectionRequest++;
         _systemAlwaysOn = null;
         _systemLockdown = null;
@@ -1749,9 +1799,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _recovery.arm();
       _recoveryProfile = _profiles.selected;
     }
-    await _vpn.start(config: effective, name: 'TT VPN');
-    final status = await _vpn.getStatus();
-    _applyStatus(status);
+    await _startAndReadStatus(effective);
   }
 
   Future<void> _disconnect() async {
@@ -1905,9 +1953,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 20),
             Center(child: Text(title.toUpperCase(),
               style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 1.1))),
-            if (_retryTimer != null) Center(child: TextButton(
+            if (_retryTimer != null || _checkingRetry) Center(child: TextButton(
               onPressed: () => setState(_cancelRecovery),
-              child: Text(tt('Повторная попытка ${_recovery.attempts + 1}/3 · отменить', 'Retry ${_recovery.attempts + 1}/3 · cancel')))),
+              child: Text(_checkingRetry
+                ? tt('Проверка перед повтором · отменить', 'Checking before retry · cancel')
+                : tt('Повторная попытка ${_recovery.attempts + 1}/3 · отменить', 'Retry ${_recovery.attempts + 1}/3 · cancel')))),
             const SizedBox(height: 6),
             Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
               fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
@@ -2051,7 +2101,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   () => _openTcpTests(_profiles.items) : null),
               if (_android) SwitchListTile(contentPadding: EdgeInsets.zero,
                 title: Text(tt('Повтор подключения при ошибке', 'Retry on connection error')),
-                subtitle: Text(tt('До 3 попыток при ошибке запуска, только в открытом приложении. Не блокирует трафик при обрыве.', 'Up to 3 startup retries, only while the app is open. Does not block traffic on failure.')),
+                subtitle: Text(tt('До 3 попыток при ошибке запуска или смены сети. Если свернуть приложение, ожидающий повтор отменится. При обрыве трафик не блокируется.', 'Up to 3 retries on startup or network handoff errors. Leaving the app cancels a pending retry. Traffic is not blocked on failure.')),
                 value: _autoRecovery,
                 onChanged: _busy ? null : (value) {
                   setState(() { _autoRecovery = value; if (!value) _cancelRecovery(); });

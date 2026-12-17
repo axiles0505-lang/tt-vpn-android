@@ -1,4 +1,4 @@
-/// Foreground, opt-in recovery. Only known native startup errors are retryable.
+/// Foreground, opt-in recovery. Only known startup and network path failures are retryable.
 /// Explicit disconnect, permission revocation and cleanup errors are not.
 class RecoveryPolicy {
   static const delays = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 10)];
@@ -13,6 +13,7 @@ class RecoveryPolicy {
     'The native core could not start the VPN. Check the configuration and Android VPN permission.',
     'The native core did not establish the Android VPN tunnel.',
     'Android could not start the foreground VPN service. Start it while the app is visible.',
+    'Android could not update the VPN network path.',
   }.contains(message);
 
   Duration? nextDelay(String? message) {
@@ -22,6 +23,9 @@ class RecoveryPolicy {
   bool consume() {
     if (!_armed || _used >= delays.length) return false;
     _used++;
+    // The last permitted start consumes the session. Do not leave manual
+    // subscription refresh blocked if this attempt also fails.
+    if (_used == delays.length) cancel();
     return true;
   }
 }

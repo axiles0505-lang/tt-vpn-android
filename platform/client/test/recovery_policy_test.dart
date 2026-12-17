@@ -11,6 +11,7 @@ void main() {
       expect(policy.nextDelay(recoverable), Duration(seconds: seconds));
       expect(policy.consume(), isTrue);
     }
+    expect(policy.armed, isFalse);
     expect(policy.consume(), isFalse);
     expect(policy.nextDelay(recoverable), isNull);
   });
@@ -25,6 +26,7 @@ void main() {
     }
     policy.cancel();
     expect(policy.nextDelay(recoverable), isNull);
+    expect(policy.armed, isFalse);
     expect(policy.consume(), isFalse);
   });
 }

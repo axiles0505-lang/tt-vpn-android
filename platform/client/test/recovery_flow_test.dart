@@ -1,0 +1,295 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/main.dart';
+import 'package:tt_vpn/profile_library.dart';
+import 'package:tt_vpn/saved_subscription.dart';
+import 'package:tt_vpn/subscription_batch.dart';
+import 'package:tt_vpn/subscription_catalog.dart';
+
+const startupError = {
+  'state': 'error',
+  'message': 'The native core did not establish the Android VPN tunnel.',
+};
+const networkError = {
+  'state': 'error',
+  'message': 'Android could not update the VPN network path.',
+};
+const connected = {'state': 'connected'};
+const disconnected = {'state': 'disconnected'};
+const revoked = {
+  'state': 'error',
+  'message': 'Android revoked VPN permission.'
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const native = MethodChannel('dev.idy.sing_box_flutter/methods');
+  const events = MethodChannel('dev.idy.sing_box_flutter/events');
+  const bridge = MethodChannel('com.ttvpn.platform/widget');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  late Map<String, String> status, startResult;
+  late int starts, permissions;
+  late bool enabled;
+  Completer<Map<String, String>>? pending;
+  String? failure;
+
+  String snapshot() {
+    final library = ProfileLibrary();
+    final selected = library.add(
+        'Demo',
+        parseSubscriptionBatch('hy2://synthetic@demo.invalid:443')
+            .profiles
+            .single
+            .config);
+    final sources = SubscriptionCatalog()
+      ..put(SavedSubscription(Uri.parse('https://unit.invalid/sub')),
+          members: [selected]);
+    return jsonEncode({
+      'autoProbe': false,
+      'autoRecovery': enabled,
+      'library': library.snapshot(),
+      'subscriptions': sources.snapshot(library),
+    });
+  }
+
+  setUp(() {
+    status = disconnected;
+    startResult = startupError;
+    starts = permissions = 0;
+    enabled = true;
+    failure = null;
+    pending = null;
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    messenger.setMockMethodCallHandler(native, (call) async {
+      switch (call.method) {
+        case 'getVersion':
+          return 'synthetic';
+        case 'getStatus':
+          final read = pending;
+          if (read != null) {
+            pending = null;
+            return read.future;
+          }
+          return status;
+        case 'requestPermission':
+          permissions++;
+          return true;
+        case 'start':
+          starts++;
+          if (failure != null) throw PlatformException(code: failure!);
+          status = startResult;
+          return null;
+        case 'stop':
+          status = disconnected;
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'loadProfiles') return snapshot();
+      if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
+      if (call.method == 'readTraffic') return null;
+      return true;
+    });
+  });
+
+  tearDown(() {
+    for (final channel in [native, events, bridge]) {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
+
+  Future<void> emit(WidgetTester tester, Map<String, String> value) async {
+    status = value;
+    await messenger.handlePlatformMessage(events.name,
+        events.codec.encodeSuccessEnvelope({'type': 'status', ...value}), null);
+    await tester.pump();
+  }
+
+  Future<void> launch(WidgetTester tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.view.physicalSize = const Size(400, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const TTApp());
+    await tester.pumpAndSettle();
+    expect(starts, 0);
+    await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+    await tester.pump();
+    // Flush the EventChannel cancellation in the platform zone before reinitializing.
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(permissions, 1);
+    expect(starts, 1);
+  }
+
+  Future<void> finish(WidgetTester tester, int count) async {
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+    expect(starts, count);
+    expect(permissions, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }
+
+  testWidgets('network monitor failure retries only the user-started session',
+      (tester) async {
+    startResult = connected;
+    await launch(tester);
+    await emit(tester, networkError);
+    expect(find.textContaining('Повторная попытка 1/3'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    await finish(tester, 2);
+  });
+
+  testWidgets('a stale status reply cannot replace a newer connected event',
+      (tester) async {
+    await launch(tester);
+    final read = pending = Completer<Map<String, String>>();
+    await tester.pump(const Duration(seconds: 2));
+    expect(pending, isNull);
+    await emit(tester, connected);
+    read.complete(startupError);
+    await tester.pumpAndSettle();
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    await finish(tester, 1);
+  });
+
+  testWidgets('cancel is available during the pending status check',
+      (tester) async {
+    await launch(tester);
+    final read = pending = Completer<Map<String, String>>();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(pending, isNull);
+    await tester.tap(find.textContaining('отменить'));
+    read.complete(startupError);
+    await tester.pumpAndSettle();
+    await finish(tester, 1);
+  });
+
+  testWidgets('three failed retries release the subscription refresh control',
+      (tester) async {
+    await launch(tester);
+    for (final seconds in [2, 5, 10]) {
+      await tester.pump(Duration(seconds: seconds));
+      await tester.pumpAndSettle();
+    }
+    expect(starts, 4);
+    expect(find.textContaining('Повторная попытка'), findsNothing);
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    final refresh = tester
+        .widget<TextButton>(find.widgetWithText(TextButton, 'Обновить все'));
+    expect(refresh.enabled, isTrue);
+    await finish(tester, 4);
+  });
+
+  testWidgets('no replay of pending retry after leaving the foreground',
+      (tester) async {
+    await launch(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(const Duration(seconds: 4));
+    expect(starts, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await finish(tester, 1);
+  });
+
+  testWidgets(
+      'permission loss on native start is terminal without another prompt',
+      (tester) async {
+    await launch(tester);
+    failure = 'permission_required';
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    await finish(tester, 2);
+  });
+
+  testWidgets('revocation cancels the queued timer', (tester) async {
+    await launch(tester);
+    await emit(tester, revoked);
+    expect(find.textContaining('Повторная попытка'), findsNothing);
+    await finish(tester, 1);
+  });
+
+  testWidgets('a successful native handoff cancels a stale countdown',
+      (tester) async {
+    await launch(tester);
+    await emit(tester, connected);
+    expect(find.textContaining('Повторная попытка'), findsNothing);
+    await finish(tester, 1);
+  });
+
+  testWidgets('a late read after revocation cannot start a second tunnel',
+      (tester) async {
+    await launch(tester);
+    final read = pending = Completer<Map<String, String>>();
+    await tester.pump(const Duration(seconds: 2));
+    expect(pending, isNull);
+    await emit(tester, revoked);
+    read.complete(startupError);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('отменить'), findsNothing);
+    await finish(tester, 1);
+  });
+
+  testWidgets('timeout terminates the check and ignores a late answer',
+      (tester) async {
+    await launch(tester);
+    final read = pending = Completer<Map<String, String>>();
+    await tester.pump(const Duration(seconds: 2));
+    expect(pending, isNull);
+    status = connected;
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    read.complete(startupError);
+    await tester.pumpAndSettle();
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    await finish(tester, 1);
+  });
+
+  testWidgets('user can cancel the timer before any preparation',
+      (tester) async {
+    await launch(tester);
+    await tester.tap(find.textContaining('Повторная попытка 1/3'));
+    await tester.pumpAndSettle();
+    await emit(tester, startupError);
+    await finish(tester, 1);
+  });
+
+  testWidgets('an idle service during a check is a stop, never a new attempt',
+      (tester) async {
+    await launch(tester);
+    status = disconnected;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('VPN ОТКЛЮЧЁН'), findsOneWidget);
+    await finish(tester, 1);
+  });
+
+  testWidgets('standard disconnect disarms subsequent network errors',
+      (tester) async {
+    startResult = connected;
+    await launch(tester);
+    await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('VPN ОТКЛЮЧЁН'), findsOneWidget);
+    await emit(tester, networkError);
+    await finish(tester, 1);
+  });
+
+  testWidgets('retries are opt-in', (tester) async {
+    enabled = false;
+    await launch(tester);
+    await emit(tester, networkError);
+    await finish(tester, 1);
+  });
+}
