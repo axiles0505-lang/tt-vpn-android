@@ -17,6 +17,7 @@ import 'qr_import.dart';
 import 'profile_export.dart';
 import 'backup_prompt.dart';
 import 'portable_backup.dart';
+import 'pairing_dialog.dart';
 import 'profile_safety.dart';
 import 'subscription_health.dart';
 import 'qr_scanner_page.dart';
@@ -40,7 +41,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.3 · TEST 39';
+const _version = '0.15.4 · TEST 40';
 
 void main() => runApp(const TTApp());
 
@@ -543,22 +544,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _saveProfiles({bool reset = false, BackupMerge? merge}) async {
+  Future<void> _saveProfiles({bool reset = false, ProfileLibrary? staged,
+      SubscriptionCatalog? stagedSources}) async {
     if (!_android || !_storeLoaded || (_storeFailed && !reset)) {
-      if (merge != null) throw StateError('Storage unavailable');
+      if (staged != null) throw StateError('Storage unavailable');
       return;
     }
     final revision = ++_saveRevision;
     try {
       final encoded = jsonEncode({
-        'library': (merge?.library ?? _profiles).snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 3,
+        'library': (staged ?? _profiles).snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 3,
         'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
         'fontSize': appFontSize.value.name,
         'language': appLanguage.value.name,
         'networkOptions': _networkOptions.toJson(),
         'extraNetwork': _extraNetwork.toJson(),
-        'subscriptions': (merge?.sources ?? _subscriptions).snapshot(merge?.library ?? _profiles),
+        'subscriptions': (stagedSources ?? _subscriptions).snapshot(staged ?? _profiles),
         if (_routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
@@ -568,11 +570,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       final saved = await _widgetChannel.invokeMethod<bool>('saveProfiles', encoded);
       if (saved != true) throw StateError('Profile storage unavailable');
-      if (merge != null) {
+      if (staged != null) {
         if (revision != _saveRevision) throw StateError('Data changed during restore');
         if (mounted) setState(() {
-          _profiles.replaceFrom(merge.library);
-          _subscriptions = merge.sources;
+          _profiles.replaceFrom(staged);
+          if (stagedSources != null) _subscriptions = stagedSources;
         });
       }
       if (mounted && revision == _saveRevision && (reset || _writeFailed)) {
@@ -583,7 +585,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         unawaited(_syncWidgetProfile());
       }
     } catch (_) {
-      if (merge != null) rethrow;
+      if (staged != null) rethrow;
       if (mounted && revision == _saveRevision) {
         setState(() {
           _writeFailed = true;
@@ -816,6 +818,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  // Both protected imports persist a complete staged snapshot before publishing it.
+  Future<bool> _commitImport(ProfileLibrary staged, {SubscriptionCatalog? sources}) async {
+    final revision = _nativeStatusRevision;
+    final save = _saveRevision;
+    bool current() => _canManageSubscriptions && _idle && _foreground &&
+        !_writeFailed && save == _saveRevision && revision == _nativeStatusRevision;
+    if (!current()) return false;
+    _widgetRevision++;
+    if (await _widgetChannel.invokeMethod<bool>('selectProfile', null) != true) {
+      throw StateError('Could not pause widget');
+    }
+    if (!current()) return false;
+    final status = await _vpn.getStatus().timeout(const Duration(seconds: 5));
+    if (!current()) return false;
+    _applyStatus(status);
+    if (!_idle || !_ready) return false;
+    await _saveProfiles(staged: staged, stagedSources: sources);
+    return true;
+  }
+
+  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview40' &&
+      _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
+
+  Future<void> _pairTrial() async {
+    if (!_canPair) return;
+    final save = _saveRevision;
+    final status = _nativeStatusRevision;
+    bool current() => _canPair && save == _saveRevision && status == _nativeStatusRevision;
+    try {
+      final staged = await _privateDialog<ProfileLibrary>((_) => PairingDialog(
+        existing: _profiles.items.length,
+        stage: (preview) async {
+          for (final item in preview.profiles) {
+            if (!current()) throw StateError('State changed');
+            await _vpn.checkConfig(item.config).timeout(const Duration(seconds: 5));
+          }
+          if (!current()) throw StateError('State changed');
+          return _profiles.fork()..addBatch(preview.profiles);
+        },
+      ));
+      if (!mounted || staged == null) return;
+      if (!current() || !await _commitImport(staged)) {
+        _showNotice(tt('Состояние изменилось. Импорт отменён.', 'State changed. Import cancelled.'));
+        return;
+      }
+      _showNotice(tt('Тестовые серверы добавлены. VPN не запускался.',
+          'Demo servers added. VPN was not started.'));
+    } catch (_) {
+      _showNotice(tt('Не удалось завершить импорт. Проверьте хранилище и состояние VPN.',
+          'Import failed. Check storage and VPN status.'));
+    }
+  }
+
   Future<void> _portableBackup({required bool create}) async {
     if (!_android || !_canManageSubscriptions || !_idle || _writeFailed) return;
     if (await _widgetChannel.invokeMethod<bool>('backupSupported') != true) {
@@ -876,13 +931,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Восстановить', 'Restore'))),
         ]));
       if (confirmed != true || !_canManageSubscriptions || !_idle || !_foreground) return;
-      _widgetRevision++;
-      if (await _widgetChannel.invokeMethod<bool>('selectProfile', null) != true) {
-        throw StateError('Could not pause widget');
-      }
-      _applyStatus(await _vpn.getStatus());
-      if (!_canManageSubscriptions || !_idle || !_foreground) return;
-      await _saveProfiles(merge: merge);
+      if (!await _commitImport(merge.library, sources: merge.sources)) return;
       if (mounted) _showNotice(tt('Копия восстановлена. Подключение только вручную.',
           'Backup restored. Connect manually when ready.'));
     } on PlatformException catch (error) {
@@ -1430,6 +1479,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_android) IconButton(icon: const Icon(Icons.qr_code_scanner),
           tooltip: tt('Сканировать QR-код', 'Scan QR code'),
           onPressed: canAdd ? () => _run(_scanQr) : null),
+        if (_android && _appId == 'com.ttvpn.platform.preview40')
+          TextButton.icon(icon: const Icon(Icons.pin_outlined),
+            label: Text(tt('Код TT VPN · демо', 'TT VPN code · demo')),
+            onPressed: _canPair && !_busy ? () => _run(_pairTrial) : null),
         if (sources.isNotEmpty && _refreshProgress == null)
           TextButton.icon(icon: const Icon(Icons.sync), label: Text(tt('Обновить все', 'Refresh all')),
             onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ?

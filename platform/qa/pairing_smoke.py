@@ -1,0 +1,123 @@
+"""Exercise the local shop in Chrome and the installed preview on a disposable AVD."""
+from datetime import timedelta
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from android_smoke import (APP, adb, find_text, launch_preview, matching_node,
+                           tap, tap_node, wait_for)
+from backup_smoke import check_device, require_restored_home
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "billing"))
+from shop_browser_check import check
+from store_demo import device_bridge
+
+
+def private_field(root):
+    if matching_node(root, "Код кабинета") is None:
+        return None
+    fields = [n for n in root.iter("node") if n.get("package") == APP
+              and n.get("class") == "android.widget.EditText"]
+    if len(fields) == 1 and all(fields[0].get(k) == "true" for k in ("enabled", "password")):
+        return fields[0]
+    return None
+
+
+def enter(code):
+    if not re.fullmatch(r"TT-[A-Za-z0-9_-]{32}", code):
+        raise RuntimeError("Unexpected demo input")
+    tap("Код TT VPN")
+    tap_node(wait_for(private_field, "one private pairing field"))
+    # Feed the ephemeral fixture via stdin. Never put it in host arguments,
+    # diagnostics, screenshots or a browser URL.
+    subprocess.run(["adb", "shell", "-T", "sh"], input="input text " + code + "\n",
+                   text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=True, timeout=15)
+    tap("Показать серверы")
+
+
+def rejected(reason):
+    find_text(reason)
+    find_text("Профили не изменены")
+    tap("Закрыть")
+
+
+def web_failures(trial, issue):
+    code = issue()
+    enter(code)
+    find_text("Проверка серверов")
+    tap("Отмена")
+    enter(code)
+    rejected("Код недействителен")
+    print("Android cancelled preview and rejected replay", flush=True)
+
+    code = issue()
+    clock = trial.sessions.clock
+    try:
+        trial.sessions.clock = lambda: clock() + timedelta(minutes=2)
+        enter(code)
+        rejected("Код недействителен")
+    finally:
+        trial.sessions.clock = clock
+
+    enter(issue())
+    find_text("Проверка серверов")
+    issue()  # A new grant invalidates the previously previewed feed.
+    tap("Импортировать")
+    rejected("Код недействителен")
+    print("Android rejected expired code and revoked access", flush=True)
+
+    enter(issue())
+    find_text("Проверка серверов")
+    inventory = trial.inventory
+    try:
+        trial.inventory = lambda: []
+        tap("Импортировать")
+        rejected("Стенд недоступен")
+    finally:
+        trial.inventory = inventory
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    require_restored_home()
+    print("Unavailable feed preserved original selection and count", flush=True)
+    tap("Подписки")
+
+
+def exercise(trial, mode, issue):
+    check_device()
+    inventory = trial.inventory
+    try:
+        # Distinct fixtures let us check additive persistence across both modes.
+        trial.inventory = lambda: inventory()[:1] if mode == "web" else inventory()[1:]
+        tap("Подписки")
+        if mode == "web":
+            web_failures(trial, issue)
+        enter(issue())
+        find_text("Проверка серверов")
+        find_text("TT Demo · Нидерланды" if mode == "web" else "TT Demo · Германия")
+        find_text("Новых серверов 1")
+        tap("Импортировать")
+        find_text("Тестовые серверы добавлены")
+        adb("shell", "am", "force-stop", APP)
+        launch_preview()
+        find_text("TTDemo")
+        find_text("VPN отключён")
+        find_text("Все серверы · 2" if mode == "web" else "Все серверы · 3")
+        print(mode, "Android import persisted with original selection and VPN off", flush=True)
+    finally:
+        trial.inventory = inventory
+
+
+def paired(trial, mode, issue):
+    with device_bridge(trial):
+        adb("reverse", "--no-rebind", "tcp:38740", "tcp:38740")
+        try:
+            exercise(trial, mode, issue)
+        finally:
+            adb("reverse", "--remove", "tcp:38740", required=False)
+
+
+if __name__ == "__main__":
+    check_device()
+    require_restored_home()
+    check(on_phone=paired)

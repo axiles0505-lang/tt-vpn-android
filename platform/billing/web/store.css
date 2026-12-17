@@ -70,6 +70,7 @@ dialog::backdrop{background:#000a;backdrop-filter:blur(4px)}
 #close{position:absolute;right:11px;top:11px;width:44px;padding:0}
 #sheetTitle{padding-right:30px;margin-bottom:19px}
 #content p{margin:10px 0;overflow-wrap:anywhere}
+#content code:not(:empty){display:block;overflow-wrap:anywhere;user-select:all;font-size:1.04rem;line-height:1.55;padding:12px;background:#101116;border-radius:10px;margin-top:12px}
 #content strong{display:block;margin-top:20px}
 #actions{margin-top:22px}
 #cancel{margin:5px auto -12px}

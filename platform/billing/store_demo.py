@@ -1,11 +1,14 @@
 """Disposable test shop. No payment transport or external services."""
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
 from pathlib import Path
 import secrets
+import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from urllib.parse import urlencode
 from wsgiref.simple_server import make_server
 
@@ -118,10 +121,30 @@ class Trial:
         return self.api(env, start)
 
 
+@contextmanager
+def device_bridge(demo):
+    """Forward only this listener to the disposable device. Never expose checkout."""
+    def device(env, start):
+        if (env["PATH_INFO"] not in ("/v1/device/exchange", "/v1/me/feed")
+                or "HTTP_ORIGIN" in env):
+            return respond(start, "403 Forbidden", {"error": "device_only"})
+        return demo(env, start)
+
+    with make_server("127.0.0.1", 38740, device, handler_class=QuietRequest) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            thread.join(3)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         demo = Trial(Path(tmp) / "trial.db")
-        with make_server("127.0.0.1", 0, demo, handler_class=QuietRequest) as server:
+        bridge = device_bridge(demo) if sys.argv[1:] == ["--android"] else nullcontext()
+        with bridge, make_server("127.0.0.1", 0, demo, handler_class=QuietRequest) as server:
             print(f"TT VPN demo http://127.0.0.1:{server.server_port}/", flush=True)
             server.timeout = 0.3
             while True:

@@ -20,9 +20,15 @@ function storeTransport(call, telegram) {
       if (result.channel !== mode) throw Error("channel");
       return result;
     },
+    async pair() {
+      const {code, expires_at} = await call("/v1/me/pair", {}, token);
+      const ttl = Date.parse(expires_at) - Date.now();
+      if (typeof code !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(code) ||
+          !Number.isFinite(ttl) || ttl <= 0) throw Error("code");
+      return {code, ttl: Math.min(ttl, 120000)};
+    },
     async testDevice() {
-      const {code} = await call("/v1/me/pair", {}, token);
-      if (typeof code !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(code)) throw Error("code");
+      const {code} = await this.pair();
       const device = await call("/v1/device/exchange", {code});
       if (typeof device.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(device.token)
           || device.token === token) throw Error("device");

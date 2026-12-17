@@ -32,7 +32,7 @@ async function run() {
       if (path === "/v1/me/pair") {
         assert.equal(token, "cabinet");
         assert.deepEqual(body, {});
-        return {code};
+        return {code, expires_at: new Date(Date.now()+90000).toISOString()};
       }
       if (path === "/v1/device/exchange") {
         assert.equal(token, undefined);
@@ -44,6 +44,8 @@ async function run() {
       return response;
     }, host);
     await transport.login();
+    const issued = await transport.pair();
+    assert.ok(issued.code === code && issued.ttl > 0 && issued.ttl <= 90000);
     assert.equal(await transport.testDevice(), 1);
     response = "";
     await assert.rejects(transport.testDevice(), /unexpected feed/);

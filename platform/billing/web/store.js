@@ -120,7 +120,8 @@ function draw(next) {
   text("orderTitle", renewing ? "Продление" : "Ваш заказ");
   text("pay", renewing ? "Продлить в демо" : "Оформить в демо");
   text("method", channel === "web" ? "На сайте" : "Telegram Stars");
-  text("accessText", "В демо доступны инструкции. Подключение к VPN не выполняется.");
+  text("accessText", portable ? "Автономное демо. Доступны инструкции." :
+    "Для тестового приложения доступен одноразовый код. VPN не запускается.");
   show("account", true);
   show("locations", true);
   show("waiting", waiting);
@@ -203,12 +204,48 @@ el("locations").onclick = () => {
 el("how").onclick = () => {
   const target = dialog("Подключение в TT VPN");
   if (!portable) {
+    const issue = make("button", "Получить код для Android", "primary");
+    const field = make("code");
+    const sheet = el("sheet");
+    let timer, closed = false;
+    const clear = () => {
+      clearTimeout(timer);
+      field.textContent = "";
+    };
+    const hide = () => { if (document.hidden && sheet.open) sheet.close(); };
+    document.addEventListener("visibilitychange", hide);
+    sheet.addEventListener("close", () => {
+      closed = true;
+      clear();
+      document.removeEventListener("visibilitychange", hide);
+    }, {once: true});
     const test = make("button", "Проверить передачу серверов", "outline");
     const result = make("p");
     result.setAttribute("role", "status");
-    target.append(make("p", "Кабинет имитирует телефон. Каждый запуск заменяет предыдущий тестовый доступ этой сессии."), test, result);
+    target.append(make("p", "На изолированном стенде откройте «Подписки» → «Код TT VPN · демо». Код действует до двух минут. Новый код или проверка заменит предыдущий доступ."), issue, field, result,
+      make("strong", "Имитация в браузере"), test);
+    issue.onclick = async () => {
+      clear();
+      issue.disabled = test.disabled = true;
+      result.textContent = "Получаем код…";
+      try {
+        const {code, ttl} = await client.pair();
+        if (closed || !sheet.open || document.hidden) return;
+        field.textContent = "TT-" + code;
+        result.textContent = "Введите код на тестовом устройстве. Не пересылайте его.";
+        timer = setTimeout(() => {
+          clear();
+          result.textContent = "Срок кода истёк. Запросите новый.";
+        }, ttl);
+      } catch {
+        result.textContent = "Код не получен. Проверьте статус подписки.";
+      } finally {
+        issue.disabled = test.disabled = false;
+      }
+    };
     test.onclick = async () => {
-      test.disabled = true;
+      clear();
+      issue.disabled = test.disabled = true;
       result.textContent = "Проверяем одноразовый код…";
       try {
         const count = await client.testDevice();
@@ -216,11 +253,11 @@ el("how").onclick = () => {
       } catch {
         result.textContent = "Передача не подтверждена. Обновите статус подписки и повторите проверку.";
       } finally {
-        test.disabled = false;
+        issue.disabled = test.disabled = false;
       }
     };
   }
-  target.append(make("p","Демо не выдаёт действующую ссылку. Для подключения понадобится подписка от сервера."),
+  if (portable) target.append(make("p","Демо не выдаёт действующую ссылку. Для подключения понадобится подписка от сервера."),
     make("strong","В приложении на Android"),
     make("p","Нажмите «+» и добавьте подписку по ссылке или QR-коду. Проверьте список серверов и подтвердите импорт."),
     make("p","Выберите сервер и нажмите кнопку подключения. Не передавайте ссылку или QR-код другим людям."));

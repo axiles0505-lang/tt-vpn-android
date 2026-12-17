@@ -22,7 +22,7 @@ from mini_auth import MiniAuth
 from sqlite_ledger import SQLiteLedger
 from staging_check import QuietRequest
 from staging_restore import restored_copy
-from store_demo import Trial, USER, ACCOUNT
+from store_demo import Trial, USER, ACCOUNT, device_bridge
 from storefront import Store, Buyer, stars_invoice
 
 WEB = Buyer(ACCOUNT)
@@ -38,6 +38,19 @@ class Trials(unittest.TestCase):
         self.path = Path(tmp.name) / "trial.db"
         self.trial = Trial(self.path, lambda: self.now)
         self.store = self.trial.store
+
+    def test_device_port_is_limited_to_native_feed_and_exchange(self):
+        with device_bridge(self.trial):
+            for path, headers in (("/sample/session", {}), ("/v1/me/checkout", {}),
+                                  ("/v1/me/pair", {}), ("/v1/me/feed?x=1", {}),
+                                  ("/v1/me/feed", {"Origin": "http://127.0.0.1:38740"})):
+                with self.subTest(path=path):
+                    conn = HTTPConnection("127.0.0.1", 38740, timeout=3)
+                    try:
+                        conn.request("GET", path, headers=headers)
+                        self.assertEqual(conn.getresponse().status, 403)
+                    finally:
+                        conn.close()
 
     def buy(self, buyer=WEB, code="d30", req="a"*20, revision=0):
         ticket = self.store.create(buyer, code, req, revision)

@@ -9,7 +9,7 @@ from staging_check import QuietRequest
 from store_demo import Trial
 
 
-def check():
+def check(on_phone=None):
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         trial = Trial(Path(tmp) / "demo.db")
         with make_server("127.0.0.1", 0, trial, handler_class=QuietRequest) as server:
@@ -27,12 +27,23 @@ def check():
                 page.wait_for_selector("#check")
                 assert trial.verify() == "confirmed"
                 page.click("#check")
+
+                def issue():
+                    page.get_by_text("Получить код для Android").click()
+                    page.wait_for_function("document.querySelector('#content code')?.textContent.length === 35")
+                    return page.locator("#content code").text_content()
+
                 for mode in ("web", "mini"):
                     page.click("#" + mode)
                     page.click("#how")
                     page.get_by_text("Проверить передачу серверов").click()
                     page.get_by_text("Получено профилей — 2").wait_for()
+                    if on_phone:
+                        on_phone(trial, mode, issue)
+                    else:
+                        assert issue().startswith("TT-")
                     page.click("#close")
+                    page.wait_for_function("document.querySelector('#content code')?.textContent === ''")
                     print(mode, "received two synthetic profiles")
             finally:
                 browser.close()
