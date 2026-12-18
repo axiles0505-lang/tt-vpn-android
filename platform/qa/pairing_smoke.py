@@ -43,7 +43,7 @@ def rejected(reason):
     tap("Закрыть")
 
 
-def web_failures(trial, issue):
+def web_failures(trial, issue, expanded):
     code = issue()
     enter(code)
     find_text("Проверка серверов")
@@ -72,6 +72,13 @@ def web_failures(trial, issue):
     find_text("Проверка серверов")
     inventory = trial.inventory
     try:
+        trial.inventory = expanded
+        tap("Импортировать")
+        rejected("Список изменился")
+        print("Android rejected a changed feed at confirmation", flush=True)
+        trial.inventory = inventory
+        enter(issue())
+        find_text("Проверка серверов")
         trial.inventory = lambda: []
         tap("Импортировать")
         rejected("Стенд недоступен")
@@ -91,7 +98,7 @@ def exercise(trial, mode, issue):
         trial.inventory = lambda: inventory()[:1] if mode == "web" else inventory()[1:]
         tap("Подписки")
         if mode == "web":
-            web_failures(trial, issue)
+            web_failures(trial, issue, inventory)
         enter(issue())
         find_text("Проверка серверов")
         find_text("TT Demo · Нидерланды" if mode == "web" else "TT Demo · Германия")
@@ -104,6 +111,14 @@ def exercise(trial, mode, issue):
         find_text("VPN отключён")
         find_text("Все серверы · 2" if mode == "web" else "Все серверы · 3")
         print(mode, "Android import persisted with original selection and VPN off", flush=True)
+        if mode == "web":
+            tap("Подписки")
+            enter(issue())
+            find_text("Новых серверов 0")
+            tap("Закрыть")
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            find_text("Все серверы · 2")
+            print("Fresh code for a known server did not create a duplicate", flush=True)
     finally:
         trial.inventory = inventory
 

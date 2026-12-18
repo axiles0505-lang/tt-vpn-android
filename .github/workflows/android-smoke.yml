@@ -11,6 +11,9 @@ on:
       - 'platform/billing/web/store.js'
       - 'platform/billing/web/shop.js'
       - 'platform/billing/store_demo.py'
+      - 'platform/billing/feed_pairing.py'
+      - 'platform/billing/gateway_catalog.py'
+      - 'platform/billing/store_api.py'
   workflow_dispatch:
 permissions:
   contents: read

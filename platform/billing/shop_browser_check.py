@@ -50,6 +50,27 @@ def check(on_phone=None):
                     page.click("#close")
                     page.locator("#content code:empty").wait_for(state="attached")
                     print(mode, "received two synthetic profiles")
+
+                inventory = trial.inventory
+                try:
+                    # Lose capacity between opening the sheet and requesting a code.
+                    page.click("#how")
+                    trial.inventory = lambda: []
+                    page.get_by_text("Получить код для Android").click()
+                    page.get_by_text("Список серверов временно недоступен").wait_for()
+                    page.locator("#content code:empty").wait_for(state="attached")
+                    page.click("#close")
+                    for mode in ("web", "mini"):
+                        page.click("#" + mode)
+                        page.get_by_text("Подписка сохранена").wait_for()
+                        page.locator("#how").wait_for(state="hidden")
+                        page.locator("#pay").wait_for(state="hidden")
+                finally:
+                    trial.inventory = inventory
+                page.click("#reload")
+                page.wait_for_selector("#how")
+                page.get_by_text("Подписка активна").wait_for()
+                print("Both storefronts recovered after unavailable inventory")
             finally:
                 browser.close()
                 server.shutdown()

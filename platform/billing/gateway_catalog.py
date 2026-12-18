@@ -18,14 +18,27 @@ REGIONS = {"ams": ("Нидерланды", "Амстердам"), "fra": ("Ге�
 
 
 def available(nodes, now):
-    # A missing probe or overfull server is not a safe default.
-    ready = {}
+    # One .invalid endpoint per trial region. Pick its latest observation
+    # before filtering, so an older success cannot hide a new outage.
+    now = utc(now)
+    latest = {}
     for node in nodes:
-        if (node.online is True and node.region in REGIONS
-                and isinstance(node.checked_at, datetime) and node.checked_at.utcoffset() is not None
-                and type(node.load) is int and 0 <= node.load < 85
-                and timedelta(0) <= utc(now) - utc(node.checked_at) < timedelta(minutes=2)):
-            ready[node.region] = min(ready.get(node.region, 100), node.load)
+        if (not isinstance(node, Node) or not isinstance(node.region, str)
+                or node.region not in REGIONS or not isinstance(node.checked_at, datetime)
+                or node.checked_at.utcoffset() is None):
+            continue
+        at = utc(node.checked_at)
+        if not timedelta(0) <= now - at < timedelta(minutes=2):
+            continue
+        load = (node.load if node.online is True and type(node.load) is int
+                and 0 <= node.load < 85 else None)
+        previous = latest.get(node.region)
+        if previous is None or at > previous[0]:
+            latest[node.region] = (at, load)
+        elif at == previous[0] and load != previous[1]:
+            # Conflicting observations with identical timestamps are ambiguous.
+            latest[node.region] = (at, None)
+    ready = {region: load for region, (_, load) in latest.items() if load is not None}
     return [{"id": k, "country": REGIONS[k][0], "city": REGIONS[k][1]}
             for k in sorted(ready, key=lambda k: (ready[k], k))]
 

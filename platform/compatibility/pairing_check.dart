@@ -26,6 +26,8 @@ Future<void> main(List<String> args) async {
     'offline': PairingFailure.unavailable,
     'redirect': PairingFailure.unavailable,
     'changed': PairingFailure.changed,
+    'reranked': PairingFailure.changed,
+    'lost_capacity': PairingFailure.unavailable,
     'malformed': PairingFailure.invalid,
   };
   PairingFailure? failure;

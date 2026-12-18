@@ -64,6 +64,9 @@ def make_store_api(store, auth, inventory, begin):
                 body(env, set())
                 if store.summary(buyer)["state"] != "active":
                     raise PermissionError()
+                if not available(inventory(), store.clock()):
+                    # Preserve any existing grant while no list can be issued.
+                    raise RuntimeError("No demo capacity")
                 return respond(start, "200 OK", pairing.issue(token))
             if path == "/v1/me/store":
                 state = store.summary(buyer)

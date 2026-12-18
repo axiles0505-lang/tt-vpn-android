@@ -128,10 +128,12 @@ function draw(next) {
   const available = next.regions.length > 0;
   show("offer", !waiting && available);
   if (!available && !waiting) {
-    text("notice", "Свободных серверов сейчас нет. Оформление временно приостановлено.");
+    text("notice", active ?
+      "Свободных серверов сейчас нет. Подписка сохранена. Обновите статус позже." :
+      "Свободных серверов сейчас нет. Оформление временно приостановлено.");
     show("reload", true);
   }
-  show("connected", active);
+  show("connected", active && available);
   if (waiting || !available) return;
   el("plans").replaceChildren();
   const base = next.plans[0];
@@ -237,8 +239,10 @@ el("how").onclick = () => {
           clear();
           result.textContent = "Срок кода истёк. Запросите новый.";
         }, ttl);
-      } catch {
-        result.textContent = "Код не получен. Проверьте статус подписки.";
+      } catch (error) {
+        result.textContent = error.message === "503" ?
+          "Список серверов временно недоступен. Повторите позже." :
+          "Код не получен. Проверьте статус подписки.";
       } finally {
         issue.disabled = test.disabled = false;
       }

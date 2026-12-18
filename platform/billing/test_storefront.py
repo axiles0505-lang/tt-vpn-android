@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from io import BytesIO
+from itertools import permutations
 import json
 from pathlib import Path
 import shutil
@@ -339,6 +340,28 @@ class Trials(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             synthetic_feed(self.store, WEB, bad)
 
+    def test_out_of_order_probes_never_revive_or_promote_an_unhealthy_endpoint(self):
+        # The trial has exactly one synthetic address per region.
+        old = Node("ams", 1, True, START - timedelta(seconds=20))
+        fra = Node("fra", 22, True, START)
+        for latest in [Node("ams", 10, False, START), Node("ams", 85, True, START),
+                       Node("ams", True, True, START), Node("ams", -1, True, START),
+                       Node("ams", 80, True, START)]:
+            expected = ["fra", "ams"] if latest.load == 80 else ["fra"]
+            for samples in permutations([old, fra, latest]):
+                self.assertEqual([r["id"] for r in available(samples, START)], expected)
+
+    def test_simultaneous_conflicting_checks_require_a_newer_sample(self):
+        other_zone = START.astimezone(timezone(timedelta(hours=3)))
+        healthy = Node("ams", 20, True, START)
+        conflicting = Node("ams", 20, False, other_zone)
+        newer = Node("ams", 25, True, START + timedelta(seconds=1))
+        self.assertEqual(len(available([healthy, healthy], START)), 1)
+        for samples in permutations([healthy, conflicting, healthy]):
+            self.assertEqual(available(samples, START), [])
+            for batch in ([*samples, newer], [newer, *samples]):
+                self.assertEqual([r["id"] for r in available(batch, newer.checked_at)], ["ams"])
+
     def test_client_cannot_choose_price_account_or_confirm_payment(self):
         _, token = self.trial.sessions.issue(ACCOUNT)
         req = {"code": "d30", "request": "a"*20, "revision": 0}
@@ -456,11 +479,19 @@ class Trials(unittest.TestCase):
                     send("/v1/me/store", token=device, status=403)
                     self.assertEqual(headers["Subscription-Userinfo"],
                                      f"expire={int(START.timestamp())+86400*30*(i+1)}")
-                self.trial.inventory = lambda: []
+                original = self.trial.inventory
+                self.trial.inventory = lambda: [
+                    Node("ams", 5, True, START-timedelta(seconds=5)), Node("ams", 8, False, START)]
+                for cabinet in (web, mini):
+                    self.assertEqual(send("/v1/me/store", token=cabinet)["regions"], [])
+                    send("/v1/me/pair", {}, cabinet, 503)
                 send("/v1/me/feed", token=device, status=503)
                 send("/v1/me/feed", token=mini, status=503)
                 send("/v1/me/checkout", {"code":"d30", "request":"z"*20, "revision":2}, web, 503)
                 self.assertEqual(self.store.summary(WEB)["revision"], 2)
+                self.trial.inventory = original
+                # Refusing to issue a useless replacement must not rotate the current grant.
+                self.assertEqual(send("/v1/me/feed", token=device)[0], raw)
             finally:
                 server.shutdown()
                 thread.join(3)

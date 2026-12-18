@@ -8,6 +8,7 @@ from threading import Thread
 from wsgiref.simple_server import make_server
 
 from feed_pairing import FeedPairing
+from gateway_catalog import Node
 from staging_check import QuietRequest
 from store_api import respond
 from store_demo import ACCOUNT, USER, Trial
@@ -23,6 +24,7 @@ def check(dart):
         requests = []
 
         def bridge(env, start):
+            nonlocal now
             path = env["PATH_INFO"]
             if env.get("QUERY_STRING") or path not in ("/v1/device/exchange", "/v1/me/feed"):
                 requests.append("unexpected")
@@ -37,6 +39,14 @@ def check(dart):
                     return respond(start, "302 Found", {}, extra=[("Location", "/blocked")])
                 if mode == "changed":
                     demo.inventory = lambda: Trial.inventory(demo)[:1]
+                if mode in ("lost_capacity", "reranked"):
+                    samples = Trial.inventory(demo)
+                    now += timedelta(seconds=1)
+                    if mode == "reranked":
+                        samples.append(Node("ams", 80, True, now))
+                    else:
+                        samples.extend([Node("ams", 85, True, now), Node("fra", 20, False, now)])
+                    demo.inventory = lambda: samples
                 if mode == "malformed":
                     return respond(start, "200 OK", b"untrusted", "text/plain",
                                    [("Subscription-Userinfo", "expire=253402300799")])
@@ -46,7 +56,7 @@ def check(dart):
             Thread(target=server.serve_forever, daemon=True).start()
             try:
                 for mode in ("success", "replay", "expired", "cancel", "revoked",
-                             "offline", "changed", "redirect", "malformed"):
+                             "offline", "changed", "redirect", "malformed", "lost_capacity", "reranked"):
                     requests.clear()
                     demo.inventory = lambda: Trial.inventory(demo)
                     if mode != "replay":
