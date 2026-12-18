@@ -13,22 +13,26 @@ import 'package:tt_vpn/subscription_batch.dart';
 import 'package:tt_vpn/subscription_usage.dart';
 
 class _Headers extends Fake implements HttpHeaders {
+  _Headers({this.expired = false});
+  final bool expired;
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {}
 
   @override
   List<String>? operator [](String name) => name == 'subscription-userinfo'
-      ? ['upload=1; download=2; total=50']
+      ? [expired ? 'upload=49; download=2; total=50; expire=1'
+                 : 'upload=1; download=2; total=50']
       : null;
 }
 
 class _Reply extends Stream<List<int>> implements HttpClientResponse {
-  _Reply(this.statusCode, this.body);
+  _Reply(this.statusCode, this.body, {bool expired = false})
+      : headers = _Headers(expired: expired);
   @override
   final int statusCode;
   final String body;
   @override
-  final headers = _Headers();
+  final _Headers headers;
   @override
   StreamSubscription<List<int>> listen(
     void Function(List<int>)? onData, {
@@ -78,6 +82,11 @@ class _Client extends Fake implements HttpClient {
 enum _Refresh {
   complete,
   partial,
+  coreRejectsOne,
+  coreTimeout,
+  expiredAndExhausted,
+  backgroundRoundTrip,
+  attemptRefused,
   unavailable,
   invalid,
   timeout,
@@ -95,6 +104,7 @@ void main() {
   const events = MethodChannel('dev.idy.sing_box_flutter/events');
   const bridge = MethodChannel('com.ttvpn.platform/widget');
   const link = 'hy2://synthetic@delta.invalid:443#Delta';
+  const second = 'hy2://synthetic@epsilon.invalid:443#Epsilon';
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final fixture = File('../compatibility/profiles-0.14.3.json')
@@ -145,6 +155,8 @@ void main() {
         }
         var stored = jsonEncode(original);
         var attemptedWrites = 0;
+        var checked = 0;
+        final delayedCheck = Completer<void>();
         var starts = 0;
         var state = 'disconnected';
         Completer<Map<String, String>>? pendingStatus;
@@ -153,6 +165,12 @@ void main() {
         messenger.setMockMethodCallHandler(events, (_) async => null);
         messenger.setMockMethodCallHandler(native, (call) async {
           if (call.method == 'getVersion') return 'synthetic';
+          if (call.method == 'checkConfig' && ++checked == 2) {
+            if (scenario == _Refresh.coreTimeout) await delayedCheck.future;
+            if (scenario == _Refresh.coreRejectsOne) {
+              throw PlatformException(code: 'invalid');
+            }
+          }
           if (call.method == 'getStatus') {
             final pending = pendingStatus;
             if (pending != null) {
@@ -169,6 +187,9 @@ void main() {
           if (call.method == 'loadProfiles') return stored;
           if (call.method == 'saveProfiles') {
             attemptedWrites++;
+            if (attemptedWrites == 1 && scenario == _Refresh.attemptRefused) {
+              return false;
+            }
             if (attemptedWrites == 2) {
               if (scenario == _Refresh.storageRefused) return false;
               if (scenario == _Refresh.storageError) {
@@ -206,6 +227,27 @@ void main() {
           await tester.pumpWidget(const TTApp());
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 350));
+          if (scenario == _Refresh.attemptRefused) {
+            await tester.pumpAndSettle();
+            expect(client.requested, isEmpty);
+            expect(attemptedWrites, 1);
+            expect(stored == jsonEncode(original), isTrue);
+            await tester.tap(find.byIcon(Icons.tune).last);
+            await tester.pumpAndSettle();
+            final compact = find.text('Компактный главный экран');
+            await tester.scrollUntilVisible(compact, 340,
+                scrollable: find.byType(Scrollable).first);
+            await tester.pumpAndSettle();
+            await tester.tap(compact);
+            await tester.pumpAndSettle();
+            expect(attemptedWrites, 2);
+            expect(jsonDecode(stored)['subscriptions'], groups);
+            expect(jsonDecode(stored)['library'], original['library']);
+            expect(client.requested, isEmpty);
+            expect(starts, 0);
+            await tester.pumpWidget(const SizedBox.shrink());
+            return;
+          }
           expect(client.requested, [Uri.parse('https://unit.invalid/sub/0')]);
           expect(client.request.followRedirects, isFalse);
           expect(jsonDecode(stored)['library'], original['library']);
@@ -243,6 +285,12 @@ void main() {
             await tester.pumpAndSettle();
             expect(tester.widget<TextButton>(refresh).enabled, isTrue);
           }
+          if (scenario == _Refresh.backgroundRoundTrip) {
+            tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+            await tester.pump();
+            tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            await tester.pump();
+          }
           final waitForCommit = scenario == _Refresh.staleNativeStatus ||
               scenario == _Refresh.cancelAtCommit;
           if (waitForCommit) {
@@ -250,11 +298,22 @@ void main() {
             profileCleared = Completer<void>();
           }
           client.reply.complete(switch (scenario) {
+            _Refresh.coreRejectsOne || _Refresh.coreTimeout => _Reply(200, '$link\n$second'),
+            _Refresh.expiredAndExhausted => _Reply(200, link, expired: true),
             _Refresh.partial => _Reply(200, '$link\ninvalid-record'),
             _Refresh.unavailable => _Reply(503, link),
             _Refresh.invalid => _Reply(200, 'not-a-subscription'),
             _ => _Reply(200, link),
           });
+          if (scenario == _Refresh.coreTimeout) {
+            await tester.pump();
+            expect(checked, 2);
+            await tester.pump(const Duration(seconds: 6));
+            await tester.pumpAndSettle();
+            expect(attemptedWrites, 1);
+            expect(tester.widget<TextButton>(refresh).enabled, isTrue);
+            delayedCheck.complete();
+          }
           if (waitForCommit) {
             await tester.pump();
             await tester.runAsync(() => profileCleared!.future.timeout(
@@ -292,6 +351,13 @@ void main() {
           expect(data['appRouting'], original['appRouting']);
           expect(data['networkOptions'], original['networkOptions']);
           expect(after.first['source']['lastAttempt'], isNotNull);
+          if (scenario == _Refresh.backgroundRoundTrip) expect(checked, 0);
+          if (scenario == _Refresh.coreRejectsOne) expect(checked, 2);
+          if (scenario == _Refresh.expiredAndExhausted) {
+            expect(find.text('Срок подписки истёк'), findsOneWidget);
+            expect(find.text('Лимит трафика исчерпан'), findsOneWidget);
+            expect(find.text('Осталось 0 Б'), findsOneWidget);
+          }
           final failedWrite = scenario == _Refresh.storageRefused ||
               scenario == _Refresh.storageError;
           if (failedWrite) {
@@ -302,6 +368,8 @@ void main() {
             expect(find.text('Demo beta'), findsOneWidget);
           }
           if (scenario == _Refresh.timeout ||
+              scenario == _Refresh.coreTimeout ||
+              scenario == _Refresh.backgroundRoundTrip ||
               failedWrite ||
               scenario == _Refresh.cancelAtCommit ||
               scenario == _Refresh.unavailable ||
@@ -324,7 +392,8 @@ void main() {
             expect(library['items'].last['label'], 'Delta');
             expect(
               after.first['members'],
-              unorderedEquals(scenario == _Refresh.partial ? [0, 1, 3] : [3]),
+              unorderedEquals(scenario == _Refresh.partial ||
+                  scenario == _Refresh.coreRejectsOne ? [0, 1, 3] : [3]),
             );
             expect(after.first['source']['usage']['total'], 50);
             expect(
@@ -349,6 +418,13 @@ void main() {
             expect(find.text('Demo gamma'), findsOneWidget);
             expect(client.requested, hasLength(1));
             expect(jsonDecode(stored), data);
+            if (scenario == _Refresh.expiredAndExhausted) {
+              await tester.tap(find.byIcon(Icons.layers_outlined).last);
+              await tester.pumpAndSettle();
+              expect(find.text('Срок подписки истёк'), findsOneWidget);
+              expect(find.text('Лимит трафика исчерпан'), findsOneWidget);
+              expect(find.text('Осталось 0 Б'), findsOneWidget);
+            }
             expect(starts, 0);
             await tester.pumpWidget(const SizedBox.shrink());
           }
