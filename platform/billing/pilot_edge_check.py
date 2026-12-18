@@ -78,7 +78,7 @@ def health(proc, send, expected):
     raise RuntimeError("local test process not ready")
 
 
-def check(nginx):
+def check(nginx, managed=False):
     with TemporaryDirectory(prefix="tt-nginx-pilot-") as work, ExitStack() as stack:
         root = Path(work)
         state = root / "state"
@@ -108,29 +108,51 @@ def check(nginx):
         require(stat.S_IMODE(state.stat().st_mode) == 0o700 and stat.S_IMODE(db.stat().st_mode) == 0o600,
                 "database or state directory is not owner-only")
         pilot = Pilot(db)
-        _, code = pilot.invite(2, 112233)
+        owner, code = pilot.invite(2, 112233)
         _, denied_code = pilot.invite()
         tls_secret = root / "fixture-bot"
         tls_secret.write_bytes(SECRET)
         tls_secret.chmod(0o600)
         output = stack.enter_context((root / "backend-errors.log").open("w"))
-        upstream = stack.enter_context(process([*base, "--state-dir", str(state), "serve", "--origin", origin,
-                    "--port", str(backend_port), "--cert", str(back_cert), "--key", str(back_key),
-                    "--bot-token-file",str(tls_secret)], stderr=output))
-        # Verify the backend cert's DNS identity before running the proxy. Use
-        # the same SNI as Nginx without touching DNS or overriding TLS checks.
-        server_ready = False
-        for _ in range(60):
-            require(upstream.poll() is None, "private pilot exited")
-            try:
-                with socket.create_connection(("127.0.0.1", backend_port), .5) as raw:
-                    with ssl.create_default_context(cafile=str(back_cert)).wrap_socket(
-                            raw, server_hostname="tt-pilot-backend.internal"):
-                        server_ready = True
-                        break
-            except (ConnectionRefusedError, TimeoutError):
-                time.sleep(.05)
-        require(server_ready, "failed to establish verified upstream TLS")
+        back_key.chmod(0o600)
+        launch_origin = [sys.executable, "-B", str(script.with_name("pilot_wsgi.py")), "--state-dir", str(state)] \
+            if managed else [*base, "--state-dir", str(state), "serve"]
+        start_args = [*launch_origin, "--origin", origin, "--port", str(backend_port),
+                      "--cert", str(back_cert), "--key", str(back_key), "--bot-token-file", str(tls_secret)]
+
+        def verify_upstream(upstream):
+            # Real TLS with expected DNS SAN via SNI, without changing DNS.
+            for _ in range(60):
+                require(upstream.poll() is None, "private pilot exited")
+                try:
+                    with socket.create_connection(("127.0.0.1", backend_port), .5) as raw:
+                        with ssl.create_default_context(cafile=str(back_cert)).wrap_socket(
+                                raw, server_hostname="tt-pilot-backend.internal"):
+                            return
+                except (ConnectionRefusedError, TimeoutError):
+                    time.sleep(.05)
+            raise RuntimeError("failed to establish verified upstream TLS")
+
+        if managed:
+            # With an unsafe state file the process must fail before listening.
+            symlink_state = root / "symlink-db"; symlink_state.mkdir(mode=0o700)
+            new_target = root / "unsafe.sqlite"
+            (symlink_state / "private-pilot.sqlite").symlink_to(new_target)
+            bad = start_args.copy()
+            bad[bad.index("--state-dir")+1] = str(symlink_state)
+            bad_db = subprocess.run(bad, timeout=5, capture_output=True)
+            require(bad_db.returncode != 0 and not new_target.exists(), "managed backend allowed a symlink database")
+
+        def start_upstream():
+            upstream = stack.enter_context(process(start_args, stderr=output))
+            verify_upstream(upstream)
+            return upstream
+
+        def stop_upstream(upstream):
+            upstream.terminate()  # SIGTERM from the supervisor, never SIGKILL.
+            require(upstream.wait(12) == 0, "graceful Gunicorn shutdown failed")
+
+        upstream = start_upstream()
 
         source = Path(__file__).with_name("pilot_nginx.conf").read_text()
         def render(listen_port, upstream_ca):
@@ -189,12 +211,34 @@ def check(nginx):
                 "same-origin web request was rejected")
         require(send("/pilot/api/web/cancel", method="POST", body={}, headers={**browser,"Origin":"http://" + host})[0] == 403,
                 "foreign Origin could change an authenticated session")
+        signed_launch=launch(112233,int(time.time()),"edge-test")
         status, _, proof = send("/pilot/api/mini/enter", method="POST",
-                                 body={"initData":launch(112233,int(time.time()),"edge-test")}, headers=browser)
+                                 body={"initData":signed_launch}, headers=browser)
         require(status == 200, "a signed invited Mini App launch failed through the edge")
         mini = {"Authorization":"Bearer " + json.loads(proof)["token"]}
         status, _, info = send("/pilot/api/mini/status",headers=mini)
         require(status == 200 and json.loads(info)["requested"], "Mini App did not see website request")
+        if managed:
+            stop_upstream(upstream)
+            require(send("/pilot/")[0] == 502, "Nginx did not fail closed during backend downtime")
+            upstream = start_upstream()
+            require(send("/pilot/")[0] == 200, "edge did not recover after backend restart")
+            for ch,headers in (("web",browser),("mini",mini)):
+                status,_,data=send(f"/pilot/api/{ch}/status",headers=headers)
+                require(status==200 and json.loads(data)["requested"], "session or request did not survive restart")
+            require(send(enter,method="POST",body={"invite":code},headers={"Origin":origin})[0]==403,
+                    "restart resurrected a consumed invite")
+            require(send("/pilot/api/mini/enter", method="POST",
+                         body={"initData":signed_launch}, headers={"Origin":origin})[0]==403,
+                    "restart accepted a replayed signed launch")
+            pilot.revoke(owner)
+            stop_upstream(upstream)
+            upstream = start_upstream()
+            for ch,headers in (("web",browser),("mini",mini)):
+                require(send(f"/pilot/api/{ch}/status",headers=headers)[0]==403, "revoked session survived restart")
+            require(not pilot.pending(), "revoked request returned after restart")
+            print("PASS Gunicorn restart: graceful SIGTERM, edge 502 during downtime, same TLS and private state,")
+            print("live Web/Mini App sessions and request persisted; spent invitation, replay and revocation stayed denied")
         # A burst of malformed invitations may never bypass rate limiting or consume a valid invitation.
         probes = [send(enter, method="POST", body={"invite":"not valid"},headers={"Origin":origin})[0] for _ in range(10)]
         require(all(code in (403,429) for code in probes) and 429 in probes, "entry rate limit was not enforced")
@@ -205,4 +249,6 @@ def check(nginx):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nginx", default="nginx")
-    check(parser.parse_args().nginx)
+    parser.add_argument("--managed", action="store_true")
+    args = parser.parse_args()
+    check(args.nginx,args.managed)

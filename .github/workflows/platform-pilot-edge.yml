@@ -1,7 +1,7 @@
 name: TT HTTPS pilot deployment preflight
 on:
   push:
-    branches: [tt-vpn-android-rc, 'qa/pilot-https-edge']
+    branches: [tt-vpn-android-rc, 'qa/pilot-https-edge', 'qa/pilot-managed-wsgi']
     paths:
       - 'platform/billing/**'
       - '.github/workflows/platform-pilot-edge.yml'
@@ -17,7 +17,13 @@ jobs:
       - name: Make Nginx available on the disposable runner
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends nginx
+          sudo apt-get install -y --no-install-recommends nginx python3-venv
       - name: Exercise the closed pilot with separate edge and upstream HTTPS
         working-directory: platform/billing
         run: python3 -B pilot_edge_check.py
+      - name: Exercise graceful managed WSGI stop, restart and persistent sessions
+        working-directory: platform/billing
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tt-pilot-wsgi"
+          "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes --no-deps -r requirements-pilot-wsgi.txt
+          "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -B pilot_edge_check.py --managed

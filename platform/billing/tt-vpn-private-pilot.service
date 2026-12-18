@@ -1,0 +1,30 @@
+# Example unit for a dedicated Linux pilot host. Replace the example origin,
+# paths and service identity as needed. Do not start it on a production host
+# until the owner has approved the isolated deployment.
+[Unit]
+Description=TT VPN invitation-only pilot requests
+After=network.target
+
+[Service]
+Type=simple
+User=tt-vpn-pilot
+Group=tt-vpn-pilot
+StateDirectory=tt-vpn-pilot
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/tt-vpn-pilot/platform/billing
+ExecStart=/opt/tt-vpn-pilot/venv/bin/python -B /opt/tt-vpn-pilot/platform/billing/pilot_wsgi.py --state-dir /var/lib/tt-vpn-pilot --origin https://pilot.example.invalid --cert /etc/tt-vpn-pilot/backend-chain.pem --key /etc/tt-vpn-pilot/backend-key.pem --bot-token-file /etc/tt-vpn-pilot/bot-token
+Restart=on-failure
+RestartSec=2s
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=25s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
