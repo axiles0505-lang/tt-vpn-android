@@ -1,9 +1,9 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from xml.etree import ElementTree as ET
 
-from android_smoke import (APP, check_launch_status, filtered_errors, import_field,
-                           install_preview, matching_node, tap_node)
+from android_smoke import (APP, check_launch_status, close_pixel_launcher_anr, filtered_errors,
+                           import_field, install_preview, matching_node, tap_node, wait_for)
 
 
 class PreviewTests(unittest.TestCase):
@@ -73,3 +73,72 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             tap_node(ET.Element("node", package="other", bounds="[0,0][12,12]"))
         adb.assert_not_called()
+
+
+class StartupRecoveryTests(unittest.TestCase):
+    focus = ("  mCurrentFocus=Window{f6aa05 u0 Application Not Responding: "
+             "com.google.android.apps.nexuslauncher}")
+    xml = b'''<hierarchy><node package="android" resource-id="android:id/aerr_close"
+             class="android.widget.Button" clickable="true" enabled="true"
+             bounds="[20,30][60,50]"/></hierarchy>'''
+
+    @patch.dict("android_smoke.os.environ", {"GITHUB_ACTIONS": "true"})
+    @patch("android_smoke.adb")
+    def test_only_exact_focused_system_button_on_ci_emulator_is_clicked(self, adb):
+        root = ET.fromstring(self.xml)
+        adb.side_effect = ["1", self.focus, ""]
+        self.assertTrue(close_pixel_launcher_anr(root))
+        adb.assert_has_calls([
+            call("shell", "getprop", "ro.kernel.qemu"),
+            call("shell", "dumpsys", "window", "windows"),
+            call("shell", "input", "tap", "40", "40"),
+        ])
+
+        for focus in (
+            self.focus.replace("com.google.android.apps.nexuslauncher", APP),
+            self.focus.replace("mCurrentFocus", "otherWindow"),
+            self.focus.replace("nexuslauncher", "nexuslauncher.other"),
+            "mCurrentFocus=Window{f6aa05 u0 Error Dialog}",
+        ):
+            adb.reset_mock()
+            adb.side_effect = ["1", focus]
+            self.assertFalse(close_pixel_launcher_anr(root))
+            self.assertEqual(adb.call_count, 2)
+
+        for attr, value in (("resource-id", "android:id/aerr_wait"), ("package", APP),
+                            ("clickable", "false"), ("enabled", "false")):
+            adb.reset_mock()
+            invalid = ET.fromstring(self.xml)
+            invalid[0].set(attr, value)
+            self.assertFalse(close_pixel_launcher_anr(invalid))
+            adb.assert_not_called()
+
+    @patch.dict("android_smoke.os.environ", {"GITHUB_ACTIONS": "false"})
+    @patch("android_smoke.adb")
+    def test_no_dialog_action_outside_ci(self, adb):
+        self.assertFalse(close_pixel_launcher_anr(ET.fromstring(self.xml)))
+        adb.assert_not_called()
+
+    @patch.dict("android_smoke.os.environ", {"GITHUB_ACTIONS": "true"})
+    @patch("android_smoke.adb", return_value="0")
+    def test_no_dialog_action_on_physical_phone(self, adb):
+        self.assertFalse(close_pixel_launcher_anr(ET.fromstring(self.xml)))
+        adb.assert_called_once_with("shell", "getprop", "ro.kernel.qemu")
+
+    @patch("android_smoke.close_pixel_launcher_anr", return_value=True)
+    @patch("android_smoke.sleep")
+    @patch("android_smoke.adb")
+    def test_recovery_requires_fresh_expected_ui_and_is_not_repeated(self, adb, sleep, close):
+        initial = self.xml.replace(b"</hierarchy>",
+            f'<node package="{APP}" text="expected" /></hierarchy>'.encode())
+        valid = f'<hierarchy><node package="{APP}" text="expected" /></hierarchy>'.encode()
+        # Even if the first dump exposes a match behind a modal, discard it.
+        dumps = iter((initial, self.xml, valid))
+        adb.side_effect = lambda *args, **kw: (
+            next(dumps) if args[:2] == ("exec-out", "cat") else "ok")
+        selector = lambda root: matching_node(root, "expected")
+        self.assertEqual(wait_for(selector, "expected UI", recover_launcher_anr=True)
+                         .get("text"), "expected")
+        self.assertEqual(sum(call.args[:2] == ("exec-out", "cat")
+                             for call in adb.call_args_list), 3)
+        close.assert_called_once()

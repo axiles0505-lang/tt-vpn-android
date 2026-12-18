@@ -1,7 +1,8 @@
 """Smoke test only the app's own controls on a fresh CI emulator.
 
-Never connect to a real VPN or open the Android permission dialog. Retain
-only demo screenshots and a short launch error classification. Never upload logcat.
+Never connect to a real VPN or open the Android permission dialog. The only
+non-app action is the narrowly scoped Pixel Launcher ANR recovery on CI.
+Retain only demo screenshots and a short launch error classification. Never upload logcat.
 """
 import os
 import re
@@ -13,6 +14,9 @@ from xml.etree import ElementTree
 
 APP = "com.ttvpn.platform.preview43"
 OUT = Path("smoke-results")
+PIXEL_LAUNCHER_ANR = re.compile(
+    r"^\s*mCurrentFocus=Window\{[0-9a-f]+ u0 Application Not Responding: "
+    r"com\.google\.android\.apps\.nexuslauncher\}\s*$", re.MULTILINE)
 
 
 def adb(*args, raw=False, required=True):
@@ -54,8 +58,30 @@ def import_field(root):
     return fields[0]
 
 
-def wait_for(selector, description, timeout=45):
+def close_pixel_launcher_anr(root):
+    # Only the system-owned Close app button in the focused Pixel Launcher ANR.
+    # Do not suppress Android fault dialogs globally or click on other apps.
+    buttons = [node for node in root.iter("node")
+               if node.get("package") == "android"
+               and node.get("resource-id") == "android:id/aerr_close"
+               and node.get("class") == "android.widget.Button"
+               and node.get("clickable") == node.get("enabled") == "true"]
+    if len(buttons) != 1 or os.environ.get("GITHUB_ACTIONS") != "true":
+        return False
+    if adb("shell", "getprop", "ro.kernel.qemu") != "1":
+        return False
+    focus = adb("shell", "dumpsys", "window", "windows")
+    if not PIXEL_LAUNCHER_ANR.search(focus):
+        return False
+    x, y = node_center(buttons[0])
+    adb("shell", "input", "tap", str(x), str(y))
+    print("Dismissed known Pixel Launcher ANR on the disposable emulator", flush=True)
+    return True
+
+
+def wait_for(selector, description, timeout=45, *, recover_launcher_anr=False):
     deadline = monotonic() + timeout
+    recovered_launcher = False
     while monotonic() < deadline:
         # Never reuse a previous dump when UIAutomator cannot reach idle.
         path = f"/sdcard/tt-smoke-{monotonic_ns()}.xml"
@@ -67,6 +93,10 @@ def wait_for(selector, description, timeout=45):
             continue
         finally:
             adb("shell", "rm", "-f", path, required=False)
+        if recover_launcher_anr and not recovered_launcher and close_pixel_launcher_anr(root):
+            recovered_launcher = True
+            sleep(1)
+            continue  # Discard the dialog dump; require the intended app in a fresh one.
         match = selector(root)
         if match is not None:
             return match
@@ -180,7 +210,8 @@ def main():
     install_preview("companion", "x86_64", replace=True)
     adb("logcat", "-c")
     launch_preview()
-    find_text("Первое подключение")
+    wait_for(lambda root: matching_node(root, "Первое подключение"), "Первое подключение",
+             recover_launcher_anr=True)
     find_text("VPN отключён")
     snapshot("home")
     tap("Подписки")
