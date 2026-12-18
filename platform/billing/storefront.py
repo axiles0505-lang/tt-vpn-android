@@ -151,6 +151,19 @@ class Store:
             db.execute("UPDATE checkouts_v1 SET approval=? WHERE id=?", (qid, ticket.id))
             return {"pre_checkout_query_id": qid, "ok": True}
 
+    @staticmethod
+    def _review_locked(db, ticket, charge, kind, now):
+        # A provider identifier must never be reassigned to a different order,
+        # including a charge first seen as a refund or a late notification.
+        conflict = db.execute("""SELECT 1 FROM payments WHERE id=? AND order_id<>?
+            UNION ALL SELECT 1 FROM checkout_review WHERE charge=? AND order_id<>?
+            LIMIT 1""", (charge, ticket.id, charge, ticket.id)).fetchone()
+        if conflict:
+            raise ValueError("Conflicting payment identifier")
+        db.execute("""INSERT INTO checkout_review VALUES (?,?,?,?)
+            ON CONFLICT(charge,kind,order_id) DO NOTHING""",
+                   (charge, kind, ticket.id, now.isoformat()))
+
     def _settle(self, payment, payer):
         validate_receipt(payment)
         with self.ledger.transaction() as db:
@@ -159,13 +172,26 @@ class Store:
             if (ticket.buyer.tg_id != payer or
                     (payer is not None and not ticket.approval)):
                 raise ValueError("Wrong payer or channel")
-            if db.execute("SELECT 1 FROM checkout_review WHERE charge=? AND kind='refund'",
+            if (payment.amount_minor, payment.currency) != (ticket.plan.amount_minor, ticket.plan.currency):
+                raise ValueError("Order or amount mismatch")
+            if db.execute("SELECT 1 FROM checkout_review WHERE charge=?",
                           (payment.provider_id,)).fetchone():
-                raise ValueError("Charge previously refunded")
-            if not ticket.paid:
-                # Quarantine late/conflicting receipts for reconciliation upstream.
-                self._check_current(db, ticket, now)
-            return self.ledger._apply_locked(db, payment, now)
+                raise ValueError("Payment held for review")
+            if ticket.paid:
+                # Only a replay of the exact charge is idempotent.
+                if db.execute("SELECT 1 FROM payments WHERE order_id=? AND id=?",
+                              (ticket.id, payment.provider_id)).fetchone():
+                    return self.ledger._apply_locked(db, payment, now)
+            else:
+                try:
+                    self._check_current(db, ticket, now)
+                except ValueError:
+                    pass  # The verified receipt arrived after the checkout closed.
+                else:
+                    return self.ledger._apply_locked(db, payment, now)
+            self._review_locked(db, ticket, payment.provider_id, "charge", now)
+        # Commit the hold before reporting the rejection to the adapter.
+        raise ValueError("Payment held for review")
 
     def successful_stars(self, message):
         """Trusted bot transport only. Never accept a browser's invoice status."""
@@ -194,7 +220,8 @@ class Store:
     def web_receipt(self, payment_id, read_provider, merchant):
         """Re-read by provider ID. read_provider returns a normalized, trusted record."""
         key, p = self._read_web_payment(payment_id, read_provider, merchant)
-        if p.get("refunded") is not False:
+        refund = p.get("refunded_amount_minor", 0)
+        if p.get("refunded") is not False or type(refund) is not int or refund != 0:
             raise ValueError("Payment needs reconciliation")
         return self._settle(VerifiedPayment(
             key, p.get("order"), p["amount_minor"], "RUB", True), None)
@@ -211,13 +238,7 @@ class Store:
             if (ticket.buyer.channel != "web" or ticket.plan.currency != "RUB"
                     or ticket.plan.amount_minor != p["amount_minor"]):
                 raise ValueError("Refund and order do not match")
-            existing = db.execute("SELECT order_id FROM payments WHERE id=?",
-                                  (key,)).fetchone()
-            if existing and existing[0] != ticket.id:
-                raise ValueError("Refund and recorded payment do not match")
-            db.execute("""INSERT INTO checkout_review VALUES (?,?,?,?)
-                       ON CONFLICT(charge,kind,order_id) DO NOTHING""",
-                       (key, "refund", ticket.id, utc(self.clock()).isoformat()))
+            self._review_locked(db, ticket, key, "refund", utc(self.clock()))
 
     def review_queue(self, *, limit=50, after=None):
         """Read-only operator snapshot; never expose it through the storefront."""

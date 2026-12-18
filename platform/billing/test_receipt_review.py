@@ -1,0 +1,136 @@
+"""Reconcile synthetic repeat deliveries without calling a payment provider."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+
+from sqlite_ledger import SQLiteLedger
+from staging_restore import restored_copy
+from store_demo import ACCOUNT, USER, Trial
+from storefront import Buyer, Store
+
+
+class ReceiptReview(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "review.db"
+        self.now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        self.trial = Trial(self.path, lambda: self.now)
+        self.store = self.trial.store
+        self.web, self.mini = Buyer(ACCOUNT), Buyer(ACCOUNT, USER)
+
+    def deliver(self, ticket, charge, store=None, **changes):
+        def fixture(_):
+            return {"id": charge, "order": ticket.id, "amount_minor": ticket.plan.amount_minor,
+                    "currency": "RUB", "status": "succeeded", "refunded": False,
+                    "merchant": "example", **changes}
+        return (store or self.store).web_receipt(charge, fixture, "example")
+
+    def test_late_web_charge_survives_restart_restore_and_clock_rollback(self):
+        ticket = self.store.create(self.web, "d30", "a"*20, 0)
+        self.now = ticket.until
+        with self.assertRaises(ValueError):
+            self.deliver(ticket, "late")
+        entry, = self.store.review_queue()
+        self.assertEqual((entry["channel"], entry["kind"], entry["credit"]),
+                         ("web", "charge", "not_applied"))
+        self.assertEqual(entry["received_at"], self.now.isoformat())
+        self.now -= timedelta(seconds=1)
+        with restored_copy(self.store.ledger) as copy:
+            for db in (SQLiteLedger(self.path), copy):
+                reopened = Store(db, lambda: self.now)
+                with self.assertRaises(ValueError):
+                    self.deliver(ticket, "late", reopened)
+                self.assertEqual(reopened.review_queue(), [entry])
+                self.assertEqual(reopened.summary(self.web)["state"], "none")
+                self.assertEqual(db.pending_jobs(), [])
+
+    def test_second_charge_concurrent_delivery_only_one_credit_and_one_review(self):
+        ticket = self.store.create(self.web, "d30", "b"*20, 0)
+
+        def result(charge):
+            try:
+                self.deliver(ticket, charge)
+                return "recorded"
+            except ValueError:
+                return "review"
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(result, ["first", "second"] * 4))
+        self.assertEqual(results.count("recorded"), 4)
+        self.assertEqual(results.count("review"), 4)
+        self.assertEqual(len(self.store.ledger.pending_jobs()), 1)
+        row, = self.store.review_queue()
+        self.assertEqual(row["credit"], "other_charge_applied")
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.assertEqual(self.store.summary(self.mini)["revision"], 1)
+        later = self.store.create(self.mini, "d90", "c"*20, 1)
+        self.trial.begin(later)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        after = self.store.summary(self.web)
+        self.assertEqual(after["expires_at"], (self.now + timedelta(days=120)).isoformat())
+        self.now += timedelta(minutes=5)
+        self.assertEqual(sorted(map(result, ["first", "second"])), ["recorded", "review"])
+        self.assertEqual(len(self.store.review_queue()), 1)
+        self.assertEqual(self.store.review_queue()[0]["received_at"], row["received_at"])
+        self.assertEqual(self.store.summary(self.web)["expires_at"], after["expires_at"])
+        self.assertEqual(self.store.ledger.pending_jobs(), [])
+
+    def test_inconsistent_refunded_amount_never_credits_or_enters_review(self):
+        ticket = self.store.create(self.web, "d30", "d"*20, 0)
+        for value in (1, -1, 29900, True, 0.0, False, None, "0"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.deliver(ticket, "conflict", refunded_amount_minor=value)
+        self.assertEqual(self.store.review_queue(), [])
+        self.assertEqual(self.store.summary(self.web)["state"], "none")
+        self.assertEqual(self.deliver(ticket, "clean", refunded_amount_minor=0).revision, 1)
+
+    def test_refused_review_write_can_be_replayed_without_access(self):
+        ticket = self.store.create(self.web, "d30", "e"*20, 0)
+        self.now = ticket.until
+        with self.store.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER reject_review AFTER INSERT ON checkout_review
+                          BEGIN SELECT RAISE(FAIL, 'fixture write failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.deliver(ticket, "delayed")
+        self.assertEqual(self.store.review_queue(), [])
+        with self.store.ledger.transaction() as db:
+            db.execute("DROP TRIGGER reject_review")
+        with self.assertRaises(ValueError):
+            self.deliver(ticket, "delayed")
+        self.assertEqual(len(self.store.review_queue()), 1)
+        self.assertEqual(self.store.summary(self.web)["state"], "none")
+        self.assertEqual(self.store.ledger.pending_jobs(), [])
+
+    def test_mismatched_or_reused_identifiers_cannot_create_a_second_review(self):
+        first = self.store.create(self.web, "d30", "f"*20, 0)
+        self.now = first.until
+        with self.assertRaises(ValueError):
+            self.deliver(first, "late", amount_minor=1)
+        self.assertEqual(self.store.review_queue(), [])
+        with self.assertRaises(ValueError):
+            self.deliver(first, "late")
+        other = self.store.create(Buyer("synthetic-other"), "d30", "g"*20, 0)
+        with self.assertRaises(ValueError):
+            self.deliver(other, "late")
+        self.assertIsNone(self.store.ledger.account_state(other.buyer.account))
+        item, = self.store.review_queue()
+        self.assertEqual(item["order"], first.id)
+
+    def test_late_precheckout_cannot_auto_apply_an_already_held_stars_charge(self):
+        ticket = self.store.create(self.mini, "d30", "h"*20, 0)
+        fields = {"currency": "XTR", "total_amount": ticket.plan.amount_minor,
+                  "invoice_payload": ticket.id}
+        message = {"chat": {"type": "private", "id": USER}, "from": {"id": USER},
+                   "successful_payment": {**fields, "telegram_payment_charge_id": "unapproved"}}
+        raw = json.dumps({"update_id": 1, "message": message}).encode()
+        self.assertEqual(self.trial.bot.handle(self.trial.delivery, raw)["state"], "review")
+        self.store.approve_stars({"id": "later", "from": {"id": USER}, **fields})
+        self.assertEqual(self.trial.bot.handle(self.trial.delivery, raw)["state"], "review")
+        self.assertEqual(len(self.store.review_queue()), 1)
+        self.assertEqual(self.store.summary(self.web)["state"], "none")
+        self.assertEqual(self.store.ledger.pending_jobs(), [])

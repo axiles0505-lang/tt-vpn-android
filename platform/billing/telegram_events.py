@@ -74,5 +74,4 @@ class BotEvents:
                     or type(payment["total_amount"]) is not int
                     or payment["total_amount"] != ticket.plan.amount_minor):
                 raise ValueError("Invalid review event")
-            db.execute("INSERT OR IGNORE INTO checkout_review VALUES (?,?,?,?)",
-                       (charge, kind, ticket.id, utc(self.store.clock()).isoformat()))
+            self.store._review_locked(db, ticket, charge, kind, utc(self.store.clock()))
