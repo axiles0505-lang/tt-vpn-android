@@ -44,46 +44,57 @@ class SettingsSections extends StatelessWidget {
     dense: true,
   );
 
+  // Keep the label and current value readable even when the OS and the
+  // in-app text multipliers are both enabled. The menu may wrap as well.
+  Widget _choice<T extends Enum>(IconData icon, String title, T selected,
+      Map<T, String> labels, ValueChanged<T>? change) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    child: LayoutBuilder(builder: (context, bounds) {
+      final stacked = bounds.maxWidth < 320 * MediaQuery.textScalerOf(context).scale(16) / 16;
+      final heading = Row(children: [
+        Icon(icon, color: ttMuted(context)),
+        const SizedBox(width: 14),
+        Expanded(child: Text(title, style: Theme.of(context).textTheme.titleMedium)),
+      ]);
+      final field = Semantics(label: title, child: DropdownButton<T>(
+        isExpanded: true,
+        itemHeight: null,
+        value: selected,
+        items: [
+          for (final entry in labels.entries)
+            DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+        ],
+        onChanged: change == null ? null : (value) {
+          if (value != null) change(value);
+        },
+      ));
+      if (stacked) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          heading, const SizedBox(height: 4), field,
+        ]);
+      }
+      return Row(children: [Expanded(child: heading), const SizedBox(width: 12),
+        Expanded(child: field)]);
+    }),
+  );
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _group(context, tt('ИНТЕРФЕЙС', 'INTERFACE'), [
-        ListTile(leading: const Icon(Icons.language),
-          title: Text(tt('Язык', 'Language')),
-          trailing: DropdownButton<AppLanguage>(
-            value: appLanguage.value,
-            items: const [
-              DropdownMenuItem(value: AppLanguage.ru, child: Text('Русский')),
-              DropdownMenuItem(value: AppLanguage.en, child: Text('English')),
-            ],
-            onChanged: onLanguage == null ? null : (value) {
-              if (value != null) onLanguage!(value);
-            },
-          )),
-        ListTile(leading: const Icon(Icons.dark_mode_outlined),
-          title: Text(tt('Тема оформления', 'Theme')),
-          trailing: DropdownButton<ThemeMode>(
-            value: themeMode,
-            items: [
-              DropdownMenuItem(value: ThemeMode.dark, child: Text(tt('Тёмная', 'Dark'))),
-              DropdownMenuItem(value: ThemeMode.light, child: Text(tt('Светлая', 'Light'))),
-              DropdownMenuItem(value: ThemeMode.system, child: Text(tt('Системная', 'System'))),
-            ],
-            onChanged: onTheme == null ? null : (value) {
-              if (value != null) onTheme!(value);
-            },
-          )),
-        ListTile(leading: const Icon(Icons.text_fields),
-          title: Text(tt('Размер шрифта', 'Font size')),
-          trailing: DropdownButton<AppFontSize>(value: fontSize,
-            items: [
-              DropdownMenuItem(value: AppFontSize.small, child: Text(tt('Маленький', 'Small'))),
-              DropdownMenuItem(value: AppFontSize.normal, child: Text(tt('Обычный', 'Normal'))),
-              DropdownMenuItem(value: AppFontSize.large, child: Text(tt('Крупный', 'Large'))),
-              DropdownMenuItem(value: AppFontSize.extraLarge, child: Text(tt('Очень крупный', 'Extra large'))),
-            ], onChanged: onFontSize == null ? null : (value) {
-              if (value != null) onFontSize!(value);
-            })),
+        _choice(Icons.language, tt('Язык', 'Language'), appLanguage.value,
+            const {AppLanguage.ru: 'Русский', AppLanguage.en: 'English'}, onLanguage),
+        _choice(Icons.dark_mode_outlined, tt('Тема оформления', 'Theme'), themeMode, {
+          ThemeMode.dark: tt('Тёмная', 'Dark'),
+          ThemeMode.light: tt('Светлая', 'Light'),
+          ThemeMode.system: tt('Системная', 'System'),
+        }, onTheme),
+        _choice(Icons.text_fields, tt('Размер шрифта', 'Font size'), fontSize, {
+          AppFontSize.small: tt('Маленький', 'Small'),
+          AppFontSize.normal: tt('Обычный', 'Normal'),
+          AppFontSize.large: tt('Крупный', 'Large'),
+          AppFontSize.extraLarge: tt('Очень крупный', 'Extra large'),
+        }, onFontSize),
         SwitchListTile(title: Text(tt('Компактный главный экран', 'Compact home screen')),
           subtitle: Text(tt('Уменьшить кнопку подключения и отступы', 'Reduce the connection button and spacing')),
           value: compact, onChanged: onCompact),

@@ -12,7 +12,7 @@ from time import monotonic, monotonic_ns, sleep
 from shlex import quote
 from xml.etree import ElementTree
 
-APP = "com.ttvpn.platform.preview44"
+APP = "com.ttvpn.platform.preview45"
 OUT = Path("smoke-results")
 PIXEL_LAUNCHER_ANR = re.compile(
     r"^\s*mCurrentFocus=Window\{[0-9a-f]+ u0 Application Not Responding: "

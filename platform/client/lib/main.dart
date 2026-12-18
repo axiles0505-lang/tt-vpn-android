@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.8 · TEST 44';
+const _version = '0.15.9 · TEST 45';
 
 void main() => runApp(const TTApp());
 
@@ -893,7 +893,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview44';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview45';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1190,10 +1190,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     final confirmed = await showDialog<bool>(context: context,
       builder: (context) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         title: Text(tt('Импорт серверов', 'Import servers')),
         content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(tt('Новых: $added. Пропущено несовместимых: $skipped.', 'New: $added. Incompatible entries skipped: $skipped.')),
+          Text(tt('Новых серверов $added', 'New servers $added')),
+          if (skipped > 0) Text(tt('Пропущено несовместимых $skipped', 'Incompatible entries skipped $skipped')),
           if (demo)
             Text(tt('Учебные адреса не подключаются к VPN. Подписка не создаётся. Прежние профили останутся.',
                 'Sample addresses cannot connect to VPN. No subscription will be created. Existing profiles are kept.'))
@@ -1201,7 +1203,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(height: 8),
           for (final profile in staged.items.where((item) =>
               !_profiles.items.any((old) => old.config == item.config)))
-            Text(profile.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+            Text(profile.label),
         ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
@@ -1700,7 +1702,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           tt('БЫСТРЫЙ ВЫБОР', 'QUICK SELECTION'), style: const TextStyle(fontWeight: FontWeight.bold)),
       for (final item in shortcuts.take(3)) ListTile(contentPadding: EdgeInsets.zero,
         leading: Icon(_profiles.isFavorite(item) ? Icons.star_rounded : Icons.public),
-        title: Text(item.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(item.label),
         onTap: enabled ? () => _selectProfileFromList(item) : null),
       OutlinedButton.icon(icon: const Icon(Icons.search),
         onPressed: enabled ? _chooseProfile : null,
@@ -1733,7 +1735,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       key: ValueKey(_subscriptions.sources.indexOf(source)),
       tilePadding: EdgeInsets.zero,
       initiallyExpanded: _subscriptions.sources.length == 1,
-      title: Text(source.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Text(source.displayTitle),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(tt('${members.length} серверов · ${source.uri.host}', '${members.length} servers · ${source.uri.host}')),
         if (usage != null) SubscriptionSummary(usage),
@@ -1771,7 +1773,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         for (final item in members)
           ListTile(contentPadding: EdgeInsets.zero,
             leading: Icon(identical(_profiles.selected, item) ? Icons.check_circle : Icons.public),
-            title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+            title: Text(item.label),
             subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей проверки', 'No recent check') :
               'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms'),
             onTap: _canManageSubscriptions && !_busy ? () => _selectProfileFromList(item) : null),
@@ -1950,7 +1952,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   unawaited(_saveProfiles());
                 }),
               leading: Icon(identical(item, _profiles.selected) ? Icons.check_circle : Icons.public),
-              title: Text(item.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+              title: Text(item.label),
               subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей успешной проверки', 'No recent successful test') : tt('HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс', 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms')),
               onTap: () {
                 Navigator.pop(sheetContext);
@@ -2224,8 +2226,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: ClipRRect(borderRadius: BorderRadius.circular(11),
               child: Image.memory(brandArtwork, fit: BoxFit.cover, gaplessPlayback: true))),
           const SizedBox(width: 10),
-          const Flexible(child: FittedBox(fit: BoxFit.scaleDown,
-            child: Text('VPN', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)))),
+          Flexible(child: FittedBox(fit: BoxFit.scaleDown,
+            child: Text(switch (_tab) {
+              1 => tt('Приложения', 'Apps'),
+              2 => tt('Подписки', 'Subscriptions'),
+              3 => tt('Настройки', 'Settings'),
+              _ => 'VPN',
+            }, style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: _tab == 0 ? 2 : 0)))),
         ]),
         actions: [
           if (_tab == 0) PopupMenuButton<String>(
@@ -2314,8 +2321,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ? tt('Проверка перед повтором · отменить', 'Checking before retry · cancel')
                 : tt('Повторная попытка ${_recovery.attempts + 1}/3 · отменить', 'Retry ${_recovery.attempts + 1}/3 · cancel')))),
             const SizedBox(height: 6),
-            Center(child: Text(_duration, style: const TextStyle(fontSize: 34,
-              fontWeight: FontWeight.w300, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]))),
+            Center(child: FittedBox(fit: BoxFit.scaleDown, child: Text(_duration,
+              style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w300,
+                letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()])))),
             if (_connected && !_resumeStatusUnconfirmed) Text(_verified
               ? tt('HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}', 'HTTPS: ${_probe!.responseTime.inMilliseconds} ms · IP: ${_probe!.address}')
               : _probing ? tt('Проверка интернета (не переподключение)…', 'Checking internet (not reconnecting)…')
@@ -2336,7 +2344,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(tt('СЕРВЕР', 'SERVER'), style: TextStyle(fontSize: 10, color: ttMuted(context), letterSpacing: 1)),
-                Text(_profiles.selected?.label ?? tt('Выберите профиль', 'Select profile'), maxLines: 2, overflow: TextOverflow.ellipsis,
+                Text(_profiles.selected?.label ?? tt('Выберите профиль', 'Select profile'),
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                 if (_profile != null) Text(_offlineSample ? tt('Демо без подключения', 'Offline demo') : _protocol,
                   style: TextStyle(fontSize: 12, color: ttMuted(context))),

@@ -3,6 +3,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
@@ -61,12 +62,14 @@ void main() {
   );
 
   const appId = String.fromEnvironment('TT_APP_ID');
-  for (final (offline, legacy) in [
-    (false, false), (false, true),
-    if (appId.isNotEmpty) ...[(true, false), (true, true)],
+  for (final (offline, legacy, accessible) in [
+    (false, false, false), (false, true, false),
+    if (appId.isNotEmpty) ...[
+      (true, false, false), (true, true, false), (true, false, true),
+    ],
   ]) {
     testWidgets(
-      'preview, cancel, storage error and retry (legacy $legacy, built-in $offline)',
+      'preview, cancel, storage error and retry (legacy $legacy, built-in $offline, large text $accessible)',
       (tester) async {
         const native = MethodChannel('dev.idy.sing_box_flutter/methods');
         const events = MethodChannel('dev.idy.sing_box_flutter/events');
@@ -112,7 +115,11 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
-        tester.view.physicalSize = const Size(400, 900);
+        if (accessible) {
+          tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        }
+        tester.view.physicalSize = accessible ? const Size(320, 740) : const Size(400, 900);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
@@ -123,14 +130,23 @@ void main() {
             // Let the storage error toast leave the last row unobstructed.
             await tester.pump(const Duration(seconds: 5));
             await tester.pumpAndSettle();
-            if (step == 'cancel' || step == 'duplicate') {
+            if (accessible && step == 'cancel') {
+              await tester.ensureVisible(find.text('Добавить подписку'));
+              await tester.pumpAndSettle();
+              tester.semantics.tap(find.semantics.byLabel('Добавить подписку'));
+              await tester.pumpAndSettle();
+            } else if (step == 'cancel' || step == 'duplicate') {
               await tester.tap(find.byIcon(Icons.layers_outlined).last);
               await tester.pumpAndSettle();
             }
             final demo = find.text('Демосерверы без кода');
             await tester.ensureVisible(demo);
             await tester.pumpAndSettle();
-            await tester.tap(demo);
+            if (accessible) {
+              tester.semantics.tap(find.semantics.byLabel(RegExp('Демосерверы без кода')));
+            } else {
+              await tester.tap(demo);
+            }
           } else {
             await tester.tap(find.byTooltip('Импорт и экспорт'));
             await tester.pumpAndSettle();
@@ -147,12 +163,12 @@ void main() {
               );
             }
             expect(saved == initial, isTrue);
-            await tester.tap(
-              find.descendant(
-                of: dialog,
-                matching: find.text(step == 'cancel' ? 'Отмена' : 'Добавить'),
-              ),
-            );
+            final action = step == 'cancel' ? 'Отмена' : 'Добавить';
+            if (accessible) {
+              tester.semantics.tap(find.semantics.byLabel(action));
+            } else {
+              await tester.tap(find.descendant(of: dialog, matching: find.text(action)));
+            }
           }
           await tester.pumpAndSettle();
           if (step == 'cancel' || step == 'denied') {
@@ -184,6 +200,10 @@ void main() {
         expect(find.text(legacy ? 'Demo beta' : labels.first), findsOneWidget);
         if (!legacy) {
           expect(find.text('Демо без подключения'), findsOneWidget);
+          if (accessible) {
+            final power = find.semantics.byLabel('Подключиться');
+            expect(power.evaluate().single.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+          }
           await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
           await tester.pumpAndSettle();
           expect(widgetConfigs, 0);
