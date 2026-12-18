@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +22,8 @@ void main() {
   String? saved;
   var starts = 0;
   bool failSave = false;
+  bool refusePause = false;
+  Completer<bool>? delayedWrite;
   bool failRead = false;
   int loads = 0;
   int writes = 0;
@@ -29,6 +32,8 @@ void main() {
     saved = null;
     starts = 0;
     failSave = false;
+    refusePause = false;
+    delayedWrite = null;
     failRead = false;
     loads = 0;
     writes = 0;
@@ -47,9 +52,15 @@ void main() {
         if (failRead) throw PlatformException(code: 'profile_storage');
         return saved;
       }
-      if (call.method == 'selectProfile') widgetSelections.add(call.arguments);
+      if (call.method == 'selectProfile') {
+        widgetSelections.add(call.arguments);
+        if (refusePause && call.arguments == null) return false;
+      }
       if (call.method == 'saveProfiles') {
         writes++;
+        if (writes == 1 && delayedWrite != null && !await delayedWrite!.future) {
+          return false;
+        }
         if (failSave) return false;
         saved = call.arguments as String;
       }
@@ -63,6 +74,7 @@ void main() {
     }
   });
   Future<void> start(WidgetTester tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -165,6 +177,191 @@ void main() {
     expect(retry, findsNothing);
     expect(find.text('Подписки · 1'), findsOneWidget);
     expect(writes, 0);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  Future<void> tapSetting(WidgetTester tester, String label) async {
+    final control = find.text(label);
+    if (control.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+          control, label.startsWith('Компактный') ? -380 : 380,
+          scrollable: find.byType(Scrollable).first);
+    }
+    await tester.ensureVisible(control);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(control);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+  }
+
+  const resetAll = 'Сброс локальных профилей';
+  const removeOne = 'Удалить выбранный профиль';
+  for (final action in [resetAll, removeOne]) {
+    testWidgets('a failed $action cannot corrupt a later settings write',
+        (tester) async {
+      final original = snapshot();
+      saved = jsonEncode(original);
+      await start(tester);
+      await tester.tap(find.byIcon(Icons.tune).last);
+      await tester.pumpAndSettle();
+      await tapSetting(tester, action);
+      expect(writes, 0);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(writes, 0);
+      failSave = true;
+      await tapSetting(tester, action);
+      await tester.tap(find.text('Удалить'));
+      await tester.pumpAndSettle();
+      expect(writes, 1);
+      expect(saved, jsonEncode(original));
+      expect(widgetSelections.last, isA<String>());
+      expect(find.text('Повторить'), findsNothing);
+      failSave = false;
+      await tapSetting(tester, 'Компактный главный экран');
+      final persisted = jsonDecode(saved!);
+      expect(writes, 2);
+      expect(persisted['library'], original['library']);
+      expect(persisted['subscriptions'], original['subscriptions']);
+      expect(persisted['compact'], isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await start(tester);
+      expect(find.text('Saved NL'), findsOneWidget);
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('$action requires a paused widget and current Android status',
+        (tester) async {
+      final original = snapshot();
+      saved = jsonEncode(original);
+      await start(tester);
+      await tester.tap(find.byIcon(Icons.tune).last);
+      await tester.pumpAndSettle();
+      refusePause = true;
+      await tapSetting(tester, action);
+      await tester.tap(find.text('Удалить'));
+      await tester.pumpAndSettle();
+      expect(writes, 0);
+      refusePause = false;
+      await tapSetting(tester, action);
+      await messenger.handlePlatformMessage(
+        events.name,
+        events.codec.encodeSuccessEnvelope(
+            {'type': 'status', 'state': 'disconnected'}),
+        null,
+      );
+      await tester.pump();
+      await tester.tap(find.text('Удалить'));
+      await tester.pumpAndSettle();
+      expect(writes, 0);
+      expect(saved, jsonEncode(original));
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('$action persists only the confirmed scope', (tester) async {
+      final original = snapshot();
+      final library = ProfileLibrary()..restore(original['library']);
+      final selected = library.selected!;
+      final other = library.add('Other',
+          parseSubscriptionBatch('hy2://demo@other.invalid:443').profiles.single.config);
+      library.toggleFavorite(other);
+      library.select(selected);
+      final groups = SubscriptionCatalog()..restore(original['subscriptions'], library);
+      groups.put(groups.sources.single, members: [other]);
+      saved = jsonEncode({
+        ...original,
+        'library': library.snapshot(),
+        'subscriptions': groups.snapshot(library),
+        'appRouting': {'mode': 'all', 'packages': <String>[]},
+      });
+      await start(tester);
+      await tester.tap(find.byIcon(Icons.tune).last);
+      await tester.pumpAndSettle();
+      await tapSetting(tester, action);
+      expect(writes, 0);
+      await tester.tap(find.text('Удалить'));
+      await tester.pumpAndSettle();
+      expect(writes, 1);
+      final persisted = jsonDecode(saved!);
+      if (action == resetAll) {
+        expect(persisted['library']['items'], isEmpty);
+        expect(persisted['subscriptions'], isEmpty);
+        expect(persisted.containsKey('appRouting'), isFalse);
+        expect(widgetSelections.last, isNull);
+      } else {
+        expect(persisted['library']['items'], hasLength(1));
+        expect(persisted['library']['items'].single['favorite'], isTrue);
+        expect(persisted['library']['selected'], 0);
+        expect(persisted['subscriptions'].single['members'], [0]);
+        expect(persisted['appRouting']['mode'], 'all');
+        expect(widgetSelections.last, isA<String>());
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await start(tester);
+      expect(find.text('Saved NL'), findsNothing);
+      expect(find.text(action == resetAll ? 'Первое подключение' : 'Other'), findsOneWidget);
+      expect(writes, 1);
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final success in [true, false]) {
+    testWidgets('settings changed during a pending reset use the final library ($success)',
+        (tester) async {
+      final original = snapshot();
+      saved = jsonEncode(original);
+      delayedWrite = Completer<bool>();
+      await start(tester);
+      await tester.tap(find.byIcon(Icons.tune).last);
+      await tester.pumpAndSettle();
+      await tapSetting(tester, resetAll);
+      await tester.tap(find.text('Удалить'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tapSetting(tester, 'Компактный главный экран');
+      expect(writes, 1);
+      expect(saved, jsonEncode(original));
+      delayedWrite!.complete(success);
+      await tester.pumpAndSettle();
+      expect(writes, 2);
+      final data = jsonDecode(saved!);
+      expect(data['compact'], isTrue);
+      expect(data['library'], success ? ProfileLibrary().snapshot() : original['library']);
+      expect(data['subscriptions'], success ? isEmpty : original['subscriptions']);
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('manual import publishes only after a successful storage write',
+      (tester) async {
+    await start(tester);
+    for (final rejected in [true, false]) {
+      failSave = rejected;
+      await tapSetting(tester, 'Ввести вручную');
+      await tester.enterText(find.byType(TextField), 'hy2://synthetic@demo.invalid:443#Trial');
+      await tester.tap(find.text('Далее'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('Импорт серверов'), findsOneWidget);
+      await tester.tap(find.text('Добавить'));
+      await tester.pumpAndSettle();
+      if (rejected) {
+        expect(saved, isNull);
+        expect(find.text('Trial'), findsNothing);
+        expect(find.text('Первое подключение'), findsOneWidget);
+        expect(widgetSelections.whereType<String>(), isEmpty);
+      } else {
+        expect(find.text('Trial'), findsOneWidget);
+        expect(jsonDecode(saved!)['library']['items'].single['label'], 'Trial');
+        expect(widgetSelections.last, isA<String>());
+      }
+    }
+    expect(writes, 2);
     expect(starts, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });

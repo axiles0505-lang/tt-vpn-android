@@ -189,6 +189,32 @@ void main() {
         findsOneWidget);
   }
 
+  testWidgets('idle selection requires storage and never starts the VPN',
+      (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    alternate = true;
+    await tester.pumpWidget(const TTApp());
+    await tester.pumpAndSettle();
+    for (final refuse in [true, false]) {
+      rejectWrite = refuse;
+      final other = find.text('Alternate');
+      await tester.ensureVisible(other);
+      await tester.pumpAndSettle();
+      await tester.tap(other);
+      await tester.pumpAndSettle();
+      if (refuse) {
+        expect(saved, isNull);
+        expect(find.descendant(of: find.byType(ListTile), matching: other), findsOneWidget);
+      } else {
+        expect(jsonDecode(saved!)['library']['selected'], 0);
+        expect(find.descendant(of: find.byType(ListTile), matching: find.text('Demo')), findsOneWidget);
+      }
+    }
+    expect(writes, 2);
+    expect(stops + starts + permissions, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a confirmed stop permits exactly one switch and saves selection',
       (tester) async {
     await switchDialog(tester);

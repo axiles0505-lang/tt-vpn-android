@@ -11,7 +11,7 @@ from time import monotonic, monotonic_ns, sleep
 from shlex import quote
 from xml.etree import ElementTree
 
-APP = "com.ttvpn.platform.preview41"
+APP = "com.ttvpn.platform.preview42"
 OUT = Path("smoke-results")
 
 

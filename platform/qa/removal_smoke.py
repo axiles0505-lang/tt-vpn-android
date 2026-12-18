@@ -1,0 +1,75 @@
+"""Verify removal only after the disposable pairing test. Never tap a VPN action."""
+import re
+from time import sleep
+
+from android_smoke import APP, adb, launch_preview, matching_node, tap, tap_node, wait_for
+from backup_smoke import check_device
+
+
+def expected_home(root, count):
+    if matching_node(root, "VPN отключён") is None:
+        return None
+    if count == 0:
+        return True if matching_node(root, "Первое подключение") is not None else None
+    total = matching_node(root, f"Все серверы · {count}")
+    if total is None or not any(re.search(fr"Все серверы · {count}(?![0-9])",
+                                          total.get(key, ""), re.I)
+                                for key in ("text", "content-desc")):
+        return None
+    has_initial = matching_node(root, "TTDemo") is not None
+    if count == 3 and has_initial:
+        return True
+    if count == 2 and not has_initial and matching_node(root, "Нидерланды") is not None:
+        return True
+    return None
+
+
+def confirmation(root, reset, label):
+    title = "Сбросить профили?" if reset else "Удалить сервер?"
+    if matching_node(root, title) is None:
+        return None
+    if not reset and matching_node(root, "TTDemo") is None:
+        return None
+    matches = [node for node in root.iter("node") if node.get("package") == APP
+               and node.get("clickable") == node.get("enabled") == "true"
+               and any(node.get(a, "").strip() == label for a in ("text", "content-desc"))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def open_confirmation(reset):
+    label = "Сброс локальных профилей" if reset else "Удалить выбранный профиль"
+    tap("Настройки")
+    width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1])
+
+    def locate(root):
+        target = matching_node(root, label, clickable=True)
+        if target is not None:
+            return target
+        if matching_node(root, "Настройки") is None:
+            return None
+        adb("shell", "input", "swipe", str(width // 2), str(height * 7 // 10),
+            str(width // 2), str(height * 4 // 10), "650")
+        sleep(0.5)
+        return None
+
+    tap_node(wait_for(locate, "profile removal control", timeout=70))
+
+
+def exercise():
+    check_device()
+    for reset, label, before, after in (
+            (False, "Отмена", 3, 3), (False, "Удалить", 3, 2), (True, "Удалить", 2, 0)):
+        wait_for(lambda root: expected_home(root, before), "known synthetic profile set")
+        open_confirmation(reset)
+        check_device()
+        tap_node(wait_for(lambda root: confirmation(root, reset, label), "exact confirmation"))
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_for(lambda root: expected_home(root, after), "expected library after removal")
+        adb("shell", "am", "force-stop", APP)
+        launch_preview()
+        wait_for(lambda root: expected_home(root, after), "cold read after removal")
+        print("Android profile count after restart", before, "to", after, "VPN off", flush=True)
+
+
+if __name__ == "__main__":
+    exercise()

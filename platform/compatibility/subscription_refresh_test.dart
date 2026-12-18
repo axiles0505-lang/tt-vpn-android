@@ -84,6 +84,9 @@ enum _Refresh {
   stopBatch,
   vpnStarted,
   staleNativeStatus,
+  storageRefused,
+  storageError,
+  cancelAtCommit,
 }
 
 void main() {
@@ -141,6 +144,7 @@ void main() {
           groups.last['source']['lastAttempt'] = null;
         }
         var stored = jsonEncode(original);
+        var attemptedWrites = 0;
         var starts = 0;
         var state = 'disconnected';
         Completer<Map<String, String>>? pendingStatus;
@@ -163,7 +167,16 @@ void main() {
         });
         messenger.setMockMethodCallHandler(bridge, (call) async {
           if (call.method == 'loadProfiles') return stored;
-          if (call.method == 'saveProfiles') stored = call.arguments as String;
+          if (call.method == 'saveProfiles') {
+            attemptedWrites++;
+            if (attemptedWrites == 2) {
+              if (scenario == _Refresh.storageRefused) return false;
+              if (scenario == _Refresh.storageError) {
+                throw PlatformException(code: 'profile_storage');
+              }
+            }
+            stored = call.arguments as String;
+          }
           if (call.method == 'listApps') {
             return [
               {'package': 'example.app.synthetic', 'label': 'Demo'},
@@ -230,7 +243,9 @@ void main() {
             await tester.pumpAndSettle();
             expect(tester.widget<TextButton>(refresh).enabled, isTrue);
           }
-          if (scenario == _Refresh.staleNativeStatus) {
+          final waitForCommit = scenario == _Refresh.staleNativeStatus ||
+              scenario == _Refresh.cancelAtCommit;
+          if (waitForCommit) {
             staleRead = pendingStatus = Completer<Map<String, String>>();
             profileCleared = Completer<void>();
           }
@@ -240,20 +255,24 @@ void main() {
             _Refresh.invalid => _Reply(200, 'not-a-subscription'),
             _ => _Reply(200, link),
           });
-          if (scenario == _Refresh.staleNativeStatus) {
+          if (waitForCommit) {
             await tester.pump();
             await tester.runAsync(() => profileCleared!.future.timeout(
               const Duration(seconds: 2),
             ));
-            state = 'connected';
-            await messenger.handlePlatformMessage(
-              events.name,
-              events.codec.encodeSuccessEnvelope({
-                'type': 'status',
-                'state': state,
-              }),
-              null,
-            );
+            if (scenario == _Refresh.cancelAtCommit) {
+              await tester.tap(find.text('Стоп'));
+            } else {
+              state = 'connected';
+              await messenger.handlePlatformMessage(
+                events.name,
+                events.codec.encodeSuccessEnvelope({
+                  'type': 'status',
+                  'state': state,
+                }),
+                null,
+              );
+            }
             await tester.pump();
             staleRead!.complete({'state': 'disconnected'});
           }
@@ -273,7 +292,18 @@ void main() {
           expect(data['appRouting'], original['appRouting']);
           expect(data['networkOptions'], original['networkOptions']);
           expect(after.first['source']['lastAttempt'], isNotNull);
+          final failedWrite = scenario == _Refresh.storageRefused ||
+              scenario == _Refresh.storageError;
+          if (failedWrite) {
+            expect(attemptedWrites, 2);
+            expect(find.text('Delta'), findsNothing);
+            expect(find.text('Повторить'), findsNothing);
+            expect(find.text('Demo alpha'), findsOneWidget);
+            expect(find.text('Demo beta'), findsOneWidget);
+          }
           if (scenario == _Refresh.timeout ||
+              failedWrite ||
+              scenario == _Refresh.cancelAtCommit ||
               scenario == _Refresh.unavailable ||
               scenario == _Refresh.invalid ||
               scenario == _Refresh.stopBatch ||

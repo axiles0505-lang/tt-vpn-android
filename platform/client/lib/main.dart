@@ -41,7 +41,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.5 · TEST 41';
+const _version = '0.15.6 · TEST 42';
 
 void main() => runApp(const TTApp());
 
@@ -473,6 +473,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _storeFailed = false;
   bool _writeFailed = false;
   int _saveRevision = 0;
+  Completer<void>? _pendingLibraryWrite;
   int _widgetRevision = 0;
   bool get _android => defaultTargetPlatform == TargetPlatform.android;
   bool get _verified => _ready && !_resumeStatusUnconfirmed && _connected && _probeFresh;
@@ -546,10 +547,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _saveProfiles({bool reset = false, ProfileLibrary? staged,
       SubscriptionCatalog? stagedSources}) async {
+    // Preference changes can arrive while a native write is in flight. Encode
+    // them against the committed library, never the pre-commit snapshot.
+    while (_pendingLibraryWrite != null) {
+      if (staged != null) throw StateError('Concurrent library change');
+      await _pendingLibraryWrite!.future;
+      if (!mounted) return;
+    }
     if (!_android || !_storeLoaded || (_storeFailed && !reset)) {
       if (staged != null) throw StateError('Storage unavailable');
       return;
     }
+    if (reset && (staged == null || staged.items.isNotEmpty ||
+        stagedSources == null || stagedSources.sources.isNotEmpty)) {
+      throw StateError('Invalid reset');
+    }
+    if (staged != null) _pendingLibraryWrite = Completer<void>();
     final revision = ++_saveRevision;
     try {
       final encoded = jsonEncode({
@@ -558,10 +571,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'theme': widget.themePreference.value.name,
         'fontSize': appFontSize.value.name,
         'language': appLanguage.value.name,
-        'networkOptions': _networkOptions.toJson(),
-        'extraNetwork': _extraNetwork.toJson(),
+        'networkOptions': (reset ? const NetworkOptions() : _networkOptions).toJson(),
+        'extraNetwork': (reset ? const ExtraNetwork() : _extraNetwork).toJson(),
         'subscriptions': (stagedSources ?? _subscriptions).snapshot(staged ?? _profiles),
-        if (_routing != null) 'appRouting': {
+        if (!reset && _routing != null) 'appRouting': {
           'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
         },
       });
@@ -575,6 +588,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (mounted) setState(() {
           _profiles.replaceFrom(staged);
           if (stagedSources != null) _subscriptions = stagedSources;
+          if (reset) _clearLocalOptions();
         });
       }
       if (mounted && revision == _saveRevision && (reset || _writeFailed)) {
@@ -593,6 +607,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           _message = tt('Изменения не сохранены. Повторите запись.', 'Changes are unsaved. Retry saving.');
         });
         unawaited(_syncWidgetProfile());
+      }
+    } finally {
+      if (staged != null) {
+        final pending = _pendingLibraryWrite!;
+        _pendingLibraryWrite = null;
+        pending.complete();
       }
     }
   }
@@ -820,13 +840,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  // Both protected imports persist a complete staged snapshot before publishing it.
-  Future<bool> _commitImport(ProfileLibrary staged, {SubscriptionCatalog? sources}) async {
+  // Persist the entire candidate before publishing any change to the library.
+  Future<bool> _commitLibrary(ProfileLibrary staged, {SubscriptionCatalog? sources,
+      bool reset = false, bool Function()? allowed}) async {
     final revision = _nativeStatusRevision;
     final save = _saveRevision;
-    bool current() => _canManageSubscriptions && _idle && _foreground &&
-        !_writeFailed && save == _saveRevision && revision == _nativeStatusRevision;
+    bool current() => mounted && _ready && (reset || !_storeFailed) &&
+        _idle && _foreground && !_writeFailed && save == _saveRevision &&
+        revision == _nativeStatusRevision && (allowed == null || allowed());
     if (!current()) return false;
+    if (!_android) {
+      setState(() {
+        _profiles.replaceFrom(staged);
+        if (sources != null) _subscriptions = sources;
+        if (reset) _clearLocalOptions();
+      });
+      return true;
+    }
     _widgetRevision++;
     if (await _widgetChannel.invokeMethod<bool>('selectProfile', null) != true) {
       throw StateError('Could not pause widget');
@@ -836,11 +866,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!current()) return false;
     _applyStatus(status);
     if (!_idle || !_ready) return false;
-    await _saveProfiles(staged: staged, stagedSources: sources);
+    await _saveProfiles(staged: staged, stagedSources: sources, reset: reset);
     return true;
   }
 
-  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview41' &&
+  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview42' &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
   Future<void> _pairTrial() async {
@@ -861,7 +891,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         },
       ));
       if (!mounted || staged == null) return;
-      if (!current() || !await _commitImport(staged)) {
+      if (!current() || !await _commitLibrary(staged)) {
         _showNotice(tt('Состояние изменилось. Импорт отменён.', 'State changed. Import cancelled.'));
         return;
       }
@@ -933,7 +963,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Восстановить', 'Restore'))),
         ]));
       if (confirmed != true || !_canManageSubscriptions || !_idle || !_foreground) return;
-      if (!await _commitImport(merge.library, sources: merge.sources)) return;
+      if (!await _commitLibrary(merge.library, sources: merge.sources)) return;
       if (mounted) _showNotice(tt('Копия восстановлена. Подключение только вручную.',
           'Backup restored. Connect manually when ready.'));
     } on PlatformException catch (error) {
@@ -1079,9 +1109,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<bool> _acceptBatch(SubscriptionBatch batch,
       {void Function(List<LocalProfile>)? onAccepted}) async {
-    if (!_canManageSubscriptions) return false;
+    if (!_canManageSubscriptions || _writeFailed) return false;
     final selectedBefore = _profiles.selected;
-    bool current() => _canManageSubscriptions && identical(selectedBefore, _profiles.selected);
+    final save = _saveRevision;
+    final revision = _nativeStatusRevision;
+    bool current() => _canManageSubscriptions && !_writeFailed && save == _saveRevision &&
+        revision == _nativeStatusRevision && identical(selectedBefore, _profiles.selected);
     if (batch.profiles.isEmpty) {
       _showNotice(tt('Совместимые серверы не найдены. Проверьте протокол и формат ссылки или JSON.', 'No compatible servers found. Check the protocol and link or JSON format.'));
       return false;
@@ -1134,17 +1167,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
         ]));
-    if (confirmed != true || !current()) return false;
+    if (confirmed != true || !current() || !_foreground) return false;
     if (selectedBefore != null && !identical(staged.selected, selectedBefore)) return false;
     if (_connected && selectedBefore == null) return false;
-    setState(() {
-      _profiles.replaceFrom(staged);
-      onAccepted?.call(matched());
-      _message = tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.');
-    });
-    await _saveProfiles();
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_message)));
-    return !_writeFailed;
+    try {
+      if (_connected) {
+        // Adding to a running session must not change its selected profile.
+        if (_android) {
+          await _saveProfiles(staged: staged);
+        } else {
+          setState(() => _profiles.replaceFrom(staged));
+        }
+      } else if (!await _commitLibrary(staged)) {
+        _showNotice(tt('Состояние изменилось. Импорт отменён.', 'State changed. Import cancelled.'));
+        return false;
+      }
+    } catch (_) {
+      _showNotice(tt('Серверы не добавлены. Проверьте хранилище и состояние VPN.',
+          'Servers not added. Check storage and VPN status.'));
+      return false;
+    }
+    if (!mounted) return false;
+    onAccepted?.call(matched());
+    _showNotice(tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.'));
+    return true;
   }
 
   void _showNotice(String message) {
@@ -1303,12 +1349,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ]));
     if (remember != true || !_canManageSubscriptions) return;
     final now = DateTime.now().toUtc();
-    setState(() {
-      final existing = _subscriptions.get(uri);
-      _subscriptions.put((existing ?? SavedSubscription(uri)).attempted(now)
+    final existing = _subscriptions.get(uri);
+    final sources = _subscriptions.fork()..put((existing ?? SavedSubscription(uri)).attempted(now)
         .succeeded(now, usage: batch.usage), members: members);
-    });
-    await _saveProfiles();
+    try {
+      await _saveProfiles(staged: _profiles.fork(), stagedSources: sources);
+    } catch (_) {
+      _showNotice(tt('Серверы в библиотеке. Сохранить ссылку подписки не удалось.',
+          'Servers are in your library. The subscription URL could not be saved.'));
+    }
   }
 
   bool get _canRefreshSubscription => mounted && _android && _ready &&
@@ -1324,58 +1373,50 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshSavedSubscription(SavedSubscription source) async {
-    if (!mounted || !_subscriptions.isCurrent(source) || !_foreground || !_idle || !_ready || _storeFailed) return;
+    if (!mounted || !_subscriptions.isCurrent(source) || !_foreground || !_idle ||
+        !_ready || _storeFailed || _writeFailed || _resumeStatusUnconfirmed) return;
+    final revision = _nativeStatusRevision;
     final attempted = source.attempted(DateTime.now().toUtc());
     setState(() => _subscriptions.replace(source, attempted));
     await _saveProfiles();
-    if (!mounted || _writeFailed || !_foreground || !_idle) return;
+    final save = _saveRevision;
+    bool current() => _canManageSubscriptions && _foreground && _idle &&
+        !_writeFailed && !_resumeStatusUnconfirmed && revision == _nativeStatusRevision &&
+        save == _saveRevision && _subscriptions.isCurrent(attempted) &&
+        (_refreshProgress == null || !_cancelRefresh);
+    if (!current()) return;
     try {
       final batch = await fetchSubscriptionBatch(source.uri);
-      if (!mounted || !_foreground || !_idle || !_subscriptions.isCurrent(attempted)) return;
+      if (!current()) return;
       final accepted = <LocalProfile>[];
       var skipped = batch.skipped;
       for (final profile in batch.profiles) {
-        if (!mounted || !_foreground || !_idle ||
-            (_refreshProgress != null && _cancelRefresh)) return;
+        if (!current()) return;
         try {
           checkProfileSafety(profile.config);
           await _vpn.checkConfig(profile.config);
           accepted.add(LocalProfile(profile.label, profile.config));
         } catch (_) { skipped++; }
       }
-      if (!mounted || !_foreground || !_idle ||
-          (_refreshProgress != null && _cancelRefresh)) return;
+      if (!current()) return;
       if (accepted.isEmpty) throw StateError('No validated profiles');
       final staged = _profiles.fork();
       final added = staged.addBatch(accepted);
-      // Disable the widget's staged connection before any library commit.
-      final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
-      if (!mounted || cleared != true || !_foreground || !_idle ||
-          (_refreshProgress != null && _cancelRefresh)) return;
-      final revision = _nativeStatusRevision;
-      final status = await _vpn.getStatus().timeout(const Duration(seconds: 5));
-      // A connection event can overtake this query after the widget profile
-      // has been cleared. Keep the newer native state and do not commit a
-      // downloaded library against the stale disconnected snapshot.
-      if (!mounted || !_foreground || !_idle ||
-          revision != _nativeStatusRevision ||
-          !_subscriptions.isCurrent(attempted) ||
-          (_refreshProgress != null && _cancelRefresh)) return;
-      _applyStatus(status);
-      if (!mounted || !_foreground || !_idle ||
-          !_subscriptions.isCurrent(attempted) ||
-          (_refreshProgress != null && _cancelRefresh)) return;
-      setState(() {
-        if (added > 0) {
-          _profiles.replaceFrom(staged);
-        }
-        final configs = accepted.map((p) => p.config).toSet();
-        _subscriptions.refresh(attempted, attempted.succeeded(DateTime.now().toUtc(), usage: batch.usage),
-          _profiles.items.where((p) => configs.contains(p.config)), complete: skipped == 0);
-        _message = tt('Обновлено: новых $added, пропущено $skipped. Старые серверы сохранены.',
-          'Refreshed: $added new, $skipped skipped. Existing servers retained.');
-      });
-      await _saveProfiles();
+      final configs = accepted.map((p) => p.config).toSet();
+      final sources = _subscriptions.fork()..refresh(attempted,
+        attempted.succeeded(DateTime.now().toUtc(), usage: batch.usage),
+        staged.items.where((p) => configs.contains(p.config)), complete: skipped == 0);
+      try {
+        if (!await _commitLibrary(staged, sources: sources, allowed: current)) return;
+      } catch (_) {
+        if (_refreshProgress != null) _cancelRefresh = true;
+        _showNotice(tt('Обновление не сохранено. Проверьте хранилище и состояние VPN.',
+            'Refresh not saved. Check storage and VPN status.'));
+        return;
+      }
+      if (mounted) setState(() => _message = tt(
+          'Обновлено: новых $added, пропущено $skipped. Старые серверы сохранены.',
+          'Refreshed: $added new, $skipped skipped. Existing servers retained.'));
     } catch (_) {
       if (mounted) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
         'Subscription refresh failed. Existing servers retained; check source availability and library capacity.'));
@@ -1481,7 +1522,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_android) IconButton(icon: const Icon(Icons.qr_code_scanner),
           tooltip: tt('Сканировать QR-код', 'Scan QR code'),
           onPressed: canAdd ? () => _run(_scanQr) : null),
-        if (_android && _appId == 'com.ttvpn.platform.preview41')
+        if (_android && _appId == 'com.ttvpn.platform.preview42')
           TextButton.icon(icon: const Icon(Icons.pin_outlined),
             label: Text(tt('Код TT VPN · демо', 'TT VPN code · demo')),
             onPressed: _canPair && !_busy ? () => _run(_pairTrial) : null),
@@ -1678,9 +1719,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         await _connect(switching: true);
       });
     } else if (_idle) {
-      setState(() => _profiles.select(item));
-      await _saveProfiles();
-      unawaited(_syncWidgetProfile());
+      await _run(() => _selectWhileIdle(item));
+    }
+  }
+
+  Future<void> _selectWhileIdle(LocalProfile item, {bool connect = false}) async {
+    if (!_canManageSubscriptions || !_idle || !_foreground || _writeFailed ||
+        _resumeStatusUnconfirmed || !_profiles.items.contains(item)) return;
+    final revision = _nativeStatusRevision;
+    try {
+      if (!await _commitLibrary(_profiles.fork()..select(item))) {
+        _showNotice(tt('Смена отменена. Проверьте состояние VPN.',
+            'Switch cancelled. Check VPN status.'));
+        return;
+      }
+    } catch (_) {
+      _showNotice(tt('Новый выбор не сохранён. Проверьте хранилище.',
+          'Selection not saved. Check storage.'));
+      return;
+    }
+    // The single status check in _commitLibrary is the only expected event.
+    if (connect && _canSwitch && identical(item, _profiles.selected) &&
+        _nativeStatusRevision == revision + (_android ? 1 : 0)) {
+      await _connect();
     }
   }
 
@@ -1710,11 +1771,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               onTap: () {
                 Navigator.pop(sheetContext);
                 if (mounted && !_busy && _idle) {
-                  setState(() => _profiles.select(recommended));
-                  unawaited(_run(() async {
-                    await _saveProfiles();
-                    await _connect();
-                  }));
+                  unawaited(_run(() => _selectWhileIdle(recommended, connect: true)));
                 }
               }),
           if (recommended == null && items.isNotEmpty)
@@ -1812,30 +1869,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _resetProfiles() async {
-    if (_busy || !_idle) return;
+  void _clearLocalOptions() {
+    _routing = null;
+    _networkOptions = const NetworkOptions();
+    _extraNetwork = const ExtraNetwork();
+    _smartHistory.clear();
+    _journal.clear();
+    _routingRevision++;
+    _probeEpoch++;
+    _probe = null;
+    _probeMessage = '';
+  }
+
+  bool get _canRemove => mounted && _ready && !_busy && _idle &&
+      _foreground && !_resumeStatusUnconfirmed && !_writeFailed;
+
+  Future<void> _confirmRemoval({required bool all}) async {
+    if (!_canRemove || (!all && _storeFailed)) return;
+    final selected = _profiles.selected;
+    if (!all && selected == null) return;
+    final status = _nativeStatusRevision;
+    final save = _saveRevision;
     final confirm = await showDialog<bool>(context: context,
-      builder: (context) => AlertDialog(title: Text(tt('Сбросить профили?', 'Reset profiles?')),
-        content: Text(tt('Все локальные конфигурации будут удалены из приложения и его хранилища. Подписка не изменится.', 'All local configurations will be removed from the app and its storage. Your subscription will not change.')),
+      builder: (context) => AlertDialog(
+        title: Text(all ? tt('Сбросить профили?', 'Reset profiles?') :
+            tt('Удалить сервер?', 'Delete server?')),
+        content: SingleChildScrollView(child: Text(all
+          ? tt('Будут удалены все местные профили, избранное, ссылки подписок и сетевые настройки. Оплаченный срок сохранится.',
+               'All local profiles, favorites, subscription URLs and network settings will be removed. Your paid term will not change.')
+          : tt('«${selected!.label}» будет удалён из библиотеки и всех групп. При обновлении подписки сервер может вернуться.',
+               '“${selected.label}” will be removed from the library and all groups. A subscription refresh can add it again.'))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           TextButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Удалить', 'Delete'))),
         ]));
-    if (confirm != true || !mounted || _busy || !_idle) return;
-    setState(() {
-      while (_profiles.selected != null) { _profiles.removeSelected(); }
-      _routing = null;
-      _networkOptions = const NetworkOptions();
-      _extraNetwork = const ExtraNetwork();
-      _subscriptions.clear();
-      _smartHistory.clear();
-      _journal.clear();
-      _routingRevision++;
-      _probeEpoch++;
-      _probe = null;
-      _probeMessage = '';
+    if (confirm != true || !mounted) return;
+    final cancelled = tt('Состояние изменилось. Удаление отменено.',
+        'State changed. Deletion cancelled.');
+    if (!_canRemove || status != _nativeStatusRevision || save != _saveRevision ||
+        !identical(selected, _profiles.selected)) {
+      _showNotice(cancelled);
+      return;
+    }
+    await _run(() async {
+      final staged = all ? ProfileLibrary() : (_profiles.fork()..removeSelected());
+      final sources = all ? SubscriptionCatalog() : (_subscriptions.fork()..removeProfile(selected!));
+      try {
+        if (!await _commitLibrary(staged, sources: sources, reset: all)) {
+          _showNotice(cancelled);
+        }
+      } catch (_) {
+        _showNotice(tt('Удаление не выполнено. Проверьте хранилище и состояние VPN.',
+            'Deletion failed. Check storage and VPN status.'));
+      }
     });
-    await _run(() => _saveProfiles(reset: true));
   }
 
   Future<void> _checkInternet({bool automatic = false}) async {
@@ -2171,8 +2258,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               onCompact: (value) { setState(() => _compact = value); unawaited(_saveProfiles()); },
               showAdvanced: _showAdvanced,
               onAdvanced: (value) { setState(() => _showAdvanced = value); unawaited(_saveProfiles()); },
-              canReset: !_busy && _idle && (_profiles.selected != null || _storeFailed),
-              onReset: () => unawaited(_resetProfiles()),
+              canReset: _canRemove && (_profiles.selected != null || _storeFailed ||
+                  _subscriptions.sources.isNotEmpty),
+              onReset: () => unawaited(_confirmRemoval(all: true)),
               coreVersion: _core,
               appVersion: _version),
             if (_android) _panel(Column(children: [
@@ -2193,11 +2281,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Text(tt('Библиотека: ${formatTraffic(_profiles.estimatedStorageBytes)} / 25 МиБ (оценка)', 'Library: ${formatTraffic(_profiles.estimatedStorageBytes)} / 25 MiB (estimate)')),
               Text(tt('Добавление и выбор профилей — в разделе VPN.', 'Add and select profiles in the VPN tab.')),
               if (_profile != null) TextButton(
-                onPressed: !_busy && _idle ? () {
-                  setState(_profiles.removeSelected);
-                  unawaited(_saveProfiles());
-                  unawaited(_syncWidgetProfile());
-                } : null,
+                onPressed: _canRemove ? () => _confirmRemoval(all: false) : null,
                 child: Text(tt('Удалить выбранный профиль', 'Delete selected profile'))),
               if (_ready) OutlinedButton(onPressed: _busy ? null : () => _run(_initialize),
                 child: Text(tt('Проверить движок', 'Check core'))),

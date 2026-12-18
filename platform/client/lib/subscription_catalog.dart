@@ -13,6 +13,22 @@ class SubscriptionCatalog {
   bool isCurrent(SavedSubscription source) => identical(get(source.uri), source);
   bool canAdd(Uri uri) => _sources.containsKey(uri) || _sources.length < maxSources;
 
+  /// Preserve the immutable source and profile identities used by a batch.
+  /// Membership sets are mutable and must never leak changes into the live catalog.
+  SubscriptionCatalog fork() {
+    final copy = SubscriptionCatalog();
+    for (final source in _sources.values) {
+      copy.put(source, members: _members[source.uri] ?? const <LocalProfile>[]);
+    }
+    return copy;
+  }
+
+  void removeProfile(LocalProfile item) {
+    for (final group in _members.values) {
+      group.remove(item);
+    }
+  }
+
   List<LocalProfile> members(SavedSubscription source, ProfileLibrary library) =>
       library.items.where((p) => _members[source.uri]?.contains(p) == true).toList();
 

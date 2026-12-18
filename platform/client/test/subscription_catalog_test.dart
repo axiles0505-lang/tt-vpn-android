@@ -8,6 +8,20 @@ String config(String host) => jsonEncode({'inbounds': [{'type': 'tun'}],
   'outbounds': [{'type': 'hysteria2', 'server': host, 'password': 'test-only'}]});
 
 void main() {
+  test('removing a shared profile from a draft leaves both live groups intact', () {
+    final library = ProfileLibrary();
+    final a = library.add('A', config('a.invalid'));
+    final b = library.add('B', config('b.invalid'));
+    final x = SavedSubscription(Uri.parse('https://x.invalid/sub'));
+    final y = SavedSubscription(Uri.parse('https://y.invalid/sub'));
+    final original = SubscriptionCatalog()..put(x, members: [a, b])..put(y, members: [a]);
+    final draft = original.fork()..removeProfile(a)..put(y, members: [b]);
+    expect(draft.isCurrent(x), isTrue);
+    expect(draft.members(x, library), [b]);
+    expect(draft.members(y, library), [b]);
+    expect(original.members(x, library), [a, b]);
+    expect(original.members(y, library), [a]);
+  });
   test('multiple sources, shared server, round-trip encrypted snapshot indices', () {
     final library = ProfileLibrary();
     final a = library.add('A', config('a.example'));
