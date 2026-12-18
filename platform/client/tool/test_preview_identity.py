@@ -5,8 +5,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
-APP = "com.ttvpn.platform.preview40"
-LABEL = "TT VPN Test 40"
+APP = "com.ttvpn.platform.preview41"
+LABEL = "TT VPN Test 41"
 
 
 class PreviewIdentityTests(unittest.TestCase):
@@ -26,10 +26,12 @@ class PreviewIdentityTests(unittest.TestCase):
         main = (ROOT / "lib/main.dart").read_text()
         self.assertEqual(main.count("_appId == '" + APP + "'"), 2)
         self.assertIn("platform/qa/pairing_smoke.py", smoke)
+        checks = (REPO / ".github/workflows/client-source-checks.yml").read_text()
+        self.assertIn("--dart-define=TT_APP_ID=" + APP + " ../compatibility/pairing_flow_test.dart", checks)
 
-    def test_version_and_visible_label_identify_slot_40(self):
-        self.assertIn("version: 0.15.4+40", (ROOT / "pubspec.yaml").read_text())
-        self.assertIn("0.15.4 · TEST 40", (ROOT / "lib/main.dart").read_text())
+    def test_version_and_visible_label_identify_slot_41(self):
+        self.assertIn("version: 0.15.5+41", (ROOT / "pubspec.yaml").read_text())
+        self.assertIn("0.15.5 · TEST 41", (ROOT / "lib/main.dart").read_text())
 
 
 if __name__ == "__main__":

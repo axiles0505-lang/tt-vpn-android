@@ -68,8 +68,8 @@ jobs:
               grep 'certificate SHA-256 digest:' signer.txt | awk '{print $NF}' > cert.sha256
               test -s cert.sha256
               "$tools/aapt" dump badging "$apk" > metadata.txt
-              grep -F "package: name='com.ttvpn.platform.preview40' " metadata.txt | cut -d' ' -f1-4 > identity.txt
-              grep -F "application-label:'TT VPN Test 40'" metadata.txt
+              grep -F "package: name='com.ttvpn.platform.preview41' " metadata.txt | cut -d' ' -f1-4 > identity.txt
+              grep -F "application-label:'TT VPN Test 41'" metadata.txt
             )
           done
           cmp package/identity.txt companion/identity.txt

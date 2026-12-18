@@ -36,11 +36,21 @@ void main() {
   late Map<String, String> status, startResult;
   late int starts, permissions;
   late bool enabled;
+  late bool alternate, rejectWrite, pauseWidget;
+  late int stops, writes;
+  String? saved;
+  Completer<bool>? permissionResult;
+  Completer<void>? stopResult;
   Completer<Map<String, String>>? pending;
   String? failure;
 
   String snapshot() {
     final library = ProfileLibrary();
+    if (alternate) {
+      library.add('Alternate',
+          parseSubscriptionBatch('hy2://synthetic@alternate.invalid:443')
+              .profiles.single.config);
+    }
     final selected = library.add(
         'Demo',
         parseSubscriptionBatch('hy2://synthetic@demo.invalid:443')
@@ -62,6 +72,12 @@ void main() {
     status = disconnected;
     startResult = startupError;
     starts = permissions = 0;
+    stops = writes = 0;
+    alternate = rejectWrite = false;
+    pauseWidget = true;
+    saved = null;
+    permissionResult = null;
+    stopResult = null;
     enabled = true;
     failure = null;
     pending = null;
@@ -79,6 +95,7 @@ void main() {
           return status;
         case 'requestPermission':
           permissions++;
+          if (permissionResult != null) return permissionResult!.future;
           return true;
         case 'start':
           starts++;
@@ -86,12 +103,22 @@ void main() {
           status = startResult;
           return null;
         case 'stop':
+          stops++;
+          if (stopResult != null) await stopResult!.future;
           status = disconnected;
       }
       return null;
     });
     messenger.setMockMethodCallHandler(bridge, (call) async {
-      if (call.method == 'loadProfiles') return snapshot();
+      if (call.method == 'loadProfiles') return saved ?? snapshot();
+      if (call.method == 'selectProfile' && call.arguments == null) {
+        return pauseWidget;
+      }
+      if (call.method == 'saveProfiles') {
+        writes++;
+        if (rejectWrite) return false;
+        saved = call.arguments as String;
+      }
       if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
       if (call.method == 'readTraffic') return null;
       return true;
@@ -136,6 +163,134 @@ void main() {
     expect(permissions, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   }
+
+  Future<void> switchDialog(WidgetTester tester) async {
+    startResult = connected;
+    alternate = true;
+    await launch(tester);
+    final other = find.text('Alternate');
+    await tester.ensureVisible(other);
+    await tester.pumpAndSettle();
+    await tester.tap(other);
+    await tester.pumpAndSettle();
+    expect(find.text('Сменить сервер?'), findsOneWidget);
+  }
+
+  Future<void> confirmSwitch(WidgetTester tester) async {
+    await tester.tap(find.text('Переподключиться'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+  }
+
+  void originalSelection() {
+    expect(writes, 0);
+    expect(saved, isNull);
+    expect(find.descendant(of: find.byType(ListTile), matching: find.text('Alternate')),
+        findsOneWidget);
+  }
+
+  testWidgets('a confirmed stop permits exactly one switch and saves selection',
+      (tester) async {
+    await switchDialog(tester);
+    await confirmSwitch(tester);
+    await tester.pumpAndSettle();
+    expect(stops, 1);
+    expect(writes, 1);
+    final library = jsonDecode(saved!)['library'];
+    expect(library['items'][library['selected']]['label'], 'Alternate');
+    expect(library['items'], hasLength(2));
+    expect(starts, 2);
+    expect(permissions, 2);
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final event in [connected, revoked]) {
+    testWidgets('a late stop reply cannot override ${event["state"]} during a switch',
+        (tester) async {
+      await switchDialog(tester);
+      final read = pending = Completer<Map<String, String>>();
+      await confirmSwitch(tester);
+      expect(stops, 1);
+      expect(pending, isNull);
+      await emit(tester, event);
+      read.complete(disconnected);
+      await tester.pumpAndSettle();
+      originalSelection();
+      expect(find.text(event == connected ? 'VPN ПОДКЛЮЧЁН' : 'ОШИБКА ПОДКЛЮЧЕНИЯ'),
+          findsOneWidget);
+      await finish(tester, 1);
+    });
+  }
+
+  testWidgets('a changed session invalidates an open switch confirmation',
+      (tester) async {
+    await switchDialog(tester);
+    await emit(tester, disconnected);
+    await emit(tester, connected);
+    await confirmSwitch(tester);
+    await tester.pumpAndSettle();
+    expect(stops, 0);
+    originalSelection();
+    await finish(tester, 1);
+  });
+
+  testWidgets('widget refusal keeps the running session and selection',
+      (tester) async {
+    await switchDialog(tester);
+    pauseWidget = false;
+    await confirmSwitch(tester);
+    await tester.pumpAndSettle();
+    expect(stops, 0);
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    originalSelection();
+    await finish(tester, 1);
+  });
+
+  testWidgets('storage refusal does not publish or start the new profile',
+      (tester) async {
+    await switchDialog(tester);
+    rejectWrite = true;
+    await confirmSwitch(tester);
+    await tester.pumpAndSettle();
+    expect(stops, 1);
+    expect(writes, 1);
+    expect(saved, isNull);
+    expect(find.text('VPN ОТКЛЮЧЁН'), findsOneWidget);
+    expect(find.descendant(of: find.byType(ListTile), matching: find.text('Alternate')),
+        findsOneWidget);
+    await finish(tester, 1);
+  });
+
+  testWidgets('a stop timeout releases controls without a delayed restart',
+      (tester) async {
+    await switchDialog(tester);
+    final stop = stopResult = Completer<void>();
+    await confirmSwitch(tester);
+    await tester.pump(const Duration(seconds: 13));
+    await tester.pumpAndSettle();
+    expect(stops, 1);
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    originalSelection();
+    stop.complete();
+    await emit(tester, disconnected);
+    await finish(tester, 1);
+  });
+
+  testWidgets('a permission result cannot restart after a newer revocation',
+      (tester) async {
+    await switchDialog(tester);
+    final consent = permissionResult = Completer<bool>();
+    await confirmSwitch(tester);
+    expect(permissions, 2);
+    await emit(tester, revoked);
+    consent.complete(true);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 30));
+    expect(starts, 1);
+    expect(find.text('ОШИБКА ПОДКЛЮЧЕНИЯ'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('network monitor failure retries only the user-started session',
       (tester) async {

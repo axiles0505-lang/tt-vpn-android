@@ -41,7 +41,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.4 · TEST 40';
+const _version = '0.15.5 · TEST 41';
 
 void main() => runApp(const TTApp());
 
@@ -256,7 +256,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       final effective = await _effectiveProfile().timeout(const Duration(seconds: 5));
       if (!_canRecover || revision != _nativeStatusRevision || effective == null) return;
-      if (!await _readStartStatus(retry: true)) return;
+      if (!await _readActionStatus(retry: true)) return;
       if (!_canRecover || !_recovery.consume()) return;
       setState(() => _checkingRetry = false);
       // The native service checks existing consent. Never prompt on a retry.
@@ -271,7 +271,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   // Events may overtake a platform query. Discard its result on both success
   // and failure if a newer event or cancellation arrived in the meantime.
-  Future<bool> _readStartStatus({bool retry = false}) async {
+  Future<bool> _readActionStatus({bool retry = false}) async {
     final revision = _nativeStatusRevision;
     bool current() => mounted && revision == _nativeStatusRevision &&
         (!retry || _canRecover);
@@ -300,7 +300,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _cancelRecovery();
       rethrow;
     }
-    await _readStartStatus();
+    await _readActionStatus();
   }
 
   @override
@@ -774,10 +774,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       providerBundleIdentifier: provider.isEmpty ? null : provider,
       notificationTitle: 'TT VPN',
     );
+    var streamFailed = false;
     _events = _vpn.status.listen((value) {
       _applyStatus(value);
     }, onError: (Object _) {
       if (mounted) setState(() {
+        streamFailed = true;
+        _nativeStatusRevision++;
         _ready = false;
         _cancelRecovery();
         _protectionRequest++;
@@ -794,9 +797,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
     await _restoreProfiles();
     final core = await _vpn.getVersion();
-    final status = await _vpn.getStatus();
-    _applyStatus(status);
-    if (mounted) {
+    await _readActionStatus();
+    if (mounted && !streamFailed) {
       setState(() { _core = core; _ready = true; });
       unawaited(_syncWidgetProfile());
     }
@@ -838,7 +840,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview40' &&
+  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview41' &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
   Future<void> _pairTrial() async {
@@ -1479,7 +1481,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_android) IconButton(icon: const Icon(Icons.qr_code_scanner),
           tooltip: tt('Сканировать QR-код', 'Scan QR code'),
           onPressed: canAdd ? () => _run(_scanQr) : null),
-        if (_android && _appId == 'com.ttvpn.platform.preview40')
+        if (_android && _appId == 'com.ttvpn.platform.preview41')
           TextButton.icon(icon: const Icon(Icons.pin_outlined),
             label: Text(tt('Код TT VPN · демо', 'TT VPN code · demo')),
             onPressed: _canPair && !_busy ? () => _run(_pairTrial) : null),
@@ -1625,13 +1627,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _selectProfileFromList(LocalProfile item) async {
-    if (!_canManageSubscriptions || _busy || !_profiles.items.contains(item)) return;
+    if (!_canManageSubscriptions || !_foreground || _resumeStatusUnconfirmed ||
+        _writeFailed || _busy || !_profiles.items.contains(item)) return;
     if (identical(_profiles.selected, item)) {
       _showNotice(tt('Этот сервер уже выбран.', 'This server is already selected.'));
       return;
     }
     if (_connected) {
       final old = _profiles.selected;
+      final revision = _nativeStatusRevision;
+      bool current() => _canManageSubscriptions && _foreground &&
+          !_resumeStatusUnconfirmed && !_writeFailed && _connected &&
+          revision == _nativeStatusRevision && identical(old, _profiles.selected);
       final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
         title: Text(tt('Сменить сервер?', 'Switch server?')),
         content: Text(tt('VPN будет временно отключён. Незащищённый трафик может идти напрямую.',
@@ -1640,17 +1647,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Переподключиться', 'Reconnect'))),
         ]));
-      if (confirmed != true || !_canManageSubscriptions || _busy || !_connected || !identical(old, _profiles.selected)) return;
+      if (confirmed != true || _busy || !current()) return;
       await _run(() async {
-        await _disconnect();
-        if (!mounted || _status.state != VpnConnectionState.disconnected || !_profiles.items.contains(item)) {
-          if (mounted) _showNotice(tt('VPN ещё не отключён. Выберите сервер после отключения.',
-            'VPN has not stopped yet. Select the server after disconnecting.'));
+        // Do not let the widget restart the previous profile during the handoff.
+        _widgetRevision++;
+        if (_android && await _widgetChannel.invokeMethod<bool>('selectProfile', null) != true) {
+          throw StateError('Could not pause widget');
+        }
+        if (!current()) return;
+        if (!await _disconnect() || !_canSwitch || !identical(old, _profiles.selected) ||
+            !_profiles.items.contains(item)) {
+          if (mounted) _showNotice(tt('Смена отменена. Проверьте состояние VPN.',
+            'Switch cancelled. Check VPN status.'));
           return;
         }
-        setState(() => _profiles.select(item));
-        await _saveProfiles();
-        await _connect();
+        final stopped = _nativeStatusRevision;
+        try {
+          if (_android) {
+            await _saveProfiles(staged: _profiles.fork()..select(item));
+          } else {
+            setState(() => _profiles.select(item));
+          }
+        } catch (_) {
+          if (mounted) _showNotice(tt('Новый выбор не сохранён. Проверьте хранилище.',
+            'Selection not saved. Check storage.'));
+          return;
+        }
+        if (!_canSwitch || stopped != _nativeStatusRevision ||
+            !identical(item, _profiles.selected)) return;
+        await _connect(switching: true);
       });
     } else if (_idle) {
       setState(() => _profiles.select(item));
@@ -1851,18 +1876,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _connect() async {
+  bool get _canSwitch => mounted && _foreground && _ready && !_resumeStatusUnconfirmed &&
+      !_storeFailed && !_writeFailed && _status.state == VpnConnectionState.disconnected;
+
+  Future<void> _connect({bool switching = false}) async {
     if (_profile == null || _storeFailed || _writeFailed) return;
     checkProfileSafety(_profile!);
-    await _initialize();
-    if (!_idle) return;
+    // Keep the existing event listener during a switch. Reinitializing here
+    // would leave a gap between the confirmed stop and the next start.
+    if (!switching) await _initialize();
+    final revision = _nativeStatusRevision;
+    final selected = _profiles.selected;
+    bool current() => mounted && _ready && _idle && !_storeFailed && !_writeFailed &&
+        revision == _nativeStatusRevision && identical(selected, _profiles.selected) &&
+        (!switching || _canSwitch);
+    if (!current()) return;
     final effective = await _effectiveProfile();
-    if (effective == null) return;
+    if (!current() || effective == null) return;
     await _vpn.checkConfig(effective);
+    if (!current()) return;
     if (!await _vpn.requestPermission()) {
       if (mounted) setState(() => _message = tt('Разрешение VPN не предоставлено.', 'VPN permission was not granted.'));
       return;
     }
+    if (!current()) return;
     if (_android && _autoRecovery) {
       _recovery.arm();
       _recoveryProfile = _profiles.selected;
@@ -1870,10 +1907,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     await _startAndReadStatus(effective);
   }
 
-  Future<void> _disconnect() async {
-    await _vpn.stop();
-    final status = await _vpn.getStatus();
-    _applyStatus(status);
+  Future<bool> _disconnect() async {
+    final revision = _nativeStatusRevision;
+    try {
+      await _vpn.stop().timeout(const Duration(seconds: 12));
+    } catch (_) {
+      if (mounted && revision == _nativeStatusRevision) {
+        setState(() => _resumeStatusUnconfirmed = true);
+      }
+      rethrow;
+    }
+    if (!mounted || !_ready) return false;
+    return _readActionStatus();
   }
 
   @override
@@ -1916,7 +1961,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _idle ? tt('VPN отключён', 'VPN disconnected') : tt('Изменение состояния', 'Changing state');
     final canConnect = !_busy && _ready && !_storeFailed && !_writeFailed && !_resumeStatusUnconfirmed && _idle && _profile != null;
     final canStop = !_busy && _active;
-    final action = canStop ? () => _run(_disconnect) :
+    final action = canStop ? () => _run(() async { await _disconnect(); }) :
       canConnect ? () => _run(_connect) : null;
 
     return PopScope<Object?>(

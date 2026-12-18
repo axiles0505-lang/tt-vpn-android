@@ -34,8 +34,8 @@ if args.platform == "android":
     # Every unsigned preview slot gets a distinct package. GitHub runners
     # create disposable developer certificates, so reusing one package name
     # would turn a later test APK into an unsafe, uninstall-first update.
-    app_id = "com.ttvpn.platform.preview40" if preview else "com.ttvpn.platform"
-    app_label = "TT VPN Test 40" if preview else "TT VPN"
+    app_id = "com.ttvpn.platform.preview41" if preview else "com.ttvpn.platform"
+    app_label = "TT VPN Test 41" if preview else "TT VPN"
     settings = target / "settings.gradle.kts"
     s = settings.read_text(encoding="utf-8")
     s, count = re.subn(
