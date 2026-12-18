@@ -9,11 +9,12 @@ import json
 import os
 from pathlib import Path
 import secrets
+from select import select
 import socket
 import socketserver
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 
 from device_recovery import DeviceRecovery
@@ -60,6 +61,8 @@ class Echo(socketserver.BaseRequestHandler):
     def handle(self):
         try:
             while data := self.request.recv(4096):
+                with self.server.tally_lock:
+                    self.server.app_bytes += len(data)
                 self.request.sendall(data)
         except ConnectionError:
             pass
@@ -67,6 +70,15 @@ class Echo(socketserver.BaseRequestHandler):
 
 class EchoServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
+
+    def __init__(self, *args):
+        self.tally_lock = Lock()
+        self.app_bytes = 0
+        super().__init__(*args)
+
+    def bytes_seen(self):
+        with self.tally_lock:
+            return self.app_bytes
 
 
 def auth_handler(keys, denied):
@@ -117,7 +129,7 @@ def probe(stream):
     require(returned == data, "payload did not traverse the gateway")
 
 
-def smoke(binary):
+def smoke(binary, idle_seconds=None):
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == DIGEST,
                 "expected the pinned upstream Linux amd64 executable (see guide)")
@@ -134,7 +146,8 @@ def smoke(binary):
         keyfile = root / "device-keys.db"
         keys = TrialGatewayKeys.create(keyfile)
         denied = Event()
-        echo = stack.enter_context(serve(EchoServer((HOST, 0), Echo)))
+        echo_server = EchoServer((HOST, 0), Echo)
+        echo = stack.enter_context(serve(echo_server))
         def start_auth(registry):
             resources = stack.enter_context(ExitStack())
             port = resources.enter_context(serve(ThreadingHTTPServer(
@@ -189,7 +202,7 @@ def smoke(binary):
                 result = h.getresponse()
                 require(200 <= result.status < 300, "gateway statistics request failed")
                 data = result.read()
-                return json.loads(data) if path == "/online" else None
+                return json.loads(data) if body is None else None
             finally:
                 h.close()
 
@@ -225,20 +238,79 @@ def smoke(binary):
                 "expected two distinct authenticated gateway sessions")
         new_handle, _ = recovery.redeem(recovery.issue_for_verified_account(ACCOUNT, lost_handle))
 
+        def tcp_open(peer):
+            # /online counts client instances, not TCP streams.
+            snapshots = stats("/dump/streams")["streams"] or []
+            return any(row["auth"] == peer and row["state"] == "estab"
+                       for row in snapshots)
+
+        measurement = {}
+        kicked_at = None
+        baseline = None
+        if idle_seconds is not None:
+            until(lambda: tcp_open(lost.peer_id) and tcp_open(kept.peer_id),
+                  "gateway did not observe both TCP streams before revocation")
+            require(not select([old_stream], [], [], 0)[0], "old stream was not initially idle")
+            baseline = echo_server.bytes_seen()
+
         def disable(peer):
+            nonlocal kicked_at
             require(peer == lost.peer_id, "unexpected revocation target")
             keys.revoke(peer)
             stats("/kick", [peer])
+            # Use server acknowledgement as t=0; client and stream are untouched.
+            kicked_at = time.monotonic()
 
         def observe(peer):
-            # Exercise the already-open stream, not just the control API. The
-            # test does not assert a disconnect time for a completely idle stream.
+            if idle_seconds is not None:
+                while True:
+                    require(old_process.poll() is None, "old client exited during idle observation")
+                    client_listed = peer in stats("/online")
+                    stream_listed = tcp_open(peer)
+                    readable = bool(select([old_stream], [], [], 0)[0])
+                    elapsed = round((time.monotonic() - kicked_at) * 1000)
+                    for label, observed in (("online_absent_ms", not client_listed),
+                                            ("tcp_absent_ms", not stream_listed),
+                                            ("old_socket_readable_ms", readable)):
+                        if observed:
+                            measurement.setdefault(label, elapsed)
+                    remaining = idle_seconds - (time.monotonic() - kicked_at)
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.10, remaining))
+                for label in ("online_absent_ms", "tcp_absent_ms", "old_socket_readable_ms"):
+                    measurement.setdefault(label, None)
+                measurement["client_listed_at_last_sample"] = client_listed
+                measurement["tcp_listed_at_last_sample"] = stream_listed
+                measurement["old_socket_readable_at_last_sample"] = readable
+                require(echo_server.bytes_seen() == baseline, "fixture carried data during idle window")
+                measurement["idle_observed_ms"] = round((time.monotonic() - kicked_at) * 1000)
+
+            # Exercise the *same* socket. Timeout is inconclusive, not success.
+            first_attempt_at = time.monotonic()
             try:
-                old_stream.sendall(b"after-revocation")
+                old_stream.sendall(secrets.token_bytes(29))
                 require(old_stream.recv(1) == b"", "old stream still carried application data")
             except (ConnectionResetError, BrokenPipeError):
                 pass
+            if idle_seconds is not None:
+                after_write = time.monotonic()
+                measurement["first_write_started_ms"] = round((first_attempt_at - kicked_at) * 1000)
+                measurement["first_write_closed_ms"] = round((after_write - first_attempt_at) * 1000)
             until(lambda: peer not in stats("/online"), "old gateway session still online")
+            if idle_seconds is not None:
+                until(lambda: not tcp_open(peer), "revoked TCP stream remains established")
+                time.sleep(0.25)
+                measurement["destination_observed_until_ms"] = round((time.monotonic() - kicked_at) * 1000)
+                require(echo_server.bytes_seen() == baseline,
+                        "first post-revocation payload reached the destination")
+                require(old_process.poll() is None, "old client exited before post-revocation verification")
+                # The destination counter is sampled before this live control write.
+                probe(kept_stream)
+                require(tcp_open(kept.peer_id), "control TCP stream closed")
+                measurement["old_client_alive"] = True
+                measurement["control_delivered"] = True
+                measurement["old_payload_delivered"] = False
             return PeerObservation(peer, not keys.revoked(peer), 0)
 
         require(queue.process_next(disable, observe) == "confirmed", "queue not confirmed")
@@ -289,10 +361,23 @@ def smoke(binary):
                 "cold-start gateway did not preserve the two eligible profiles")
         require(not queue.pending() and trial.store.ledger.account_state(ACCOUNT) == paid,
                 "queue or paid term changed unexpectedly")
+        return measurement
+
+
+def idle_duration(text):
+    value = int(text)
+    if not 0 <= value <= 15:
+        raise argparse.ArgumentTypeError("idle window must be 0 to 15 seconds")
+    return value
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="pinned upstream Linux/amd64 binary")
-    smoke(parser.parse_args().binary.resolve(strict=True))
+    parser.add_argument("--idle-seconds", type=idle_duration,
+                        help="also measure passive idle revocation over this window before the first write")
+    args = parser.parse_args()
+    measured = smoke(args.binary.resolve(strict=True), args.idle_seconds)
+    if args.idle_seconds is not None:
+        print(json.dumps(measured, sort_keys=True))
     print("PASS loopback Hysteria 2: old stream closed; fresh login rejected; other and replacement work; cold restart preserved revocation; paid term unchanged")
