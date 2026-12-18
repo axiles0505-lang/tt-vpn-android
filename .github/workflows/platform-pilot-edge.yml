@@ -1,7 +1,7 @@
 name: TT HTTPS pilot deployment preflight
 on:
   push:
-    branches: [tt-vpn-android-rc, 'qa/pilot-https-edge', 'qa/pilot-managed-wsgi']
+    branches: [tt-vpn-android-rc, 'qa/pilot-https-edge', 'qa/pilot-managed-wsgi', 'qa/pilot-site-only']
     paths:
       - 'platform/billing/**'
       - '.github/workflows/platform-pilot-edge.yml'
@@ -27,3 +27,6 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tt-pilot-wsgi"
           "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes --no-deps -r requirements-pilot-wsgi.txt
           "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -B pilot_edge_check.py --managed
+      - name: Verify the default invitation-only website needs no bot configuration
+        working-directory: platform/billing
+        run: '"$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -B pilot_edge_check.py --site-only'

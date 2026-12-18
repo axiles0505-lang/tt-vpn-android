@@ -78,7 +78,7 @@ def health(proc, send, expected):
     raise RuntimeError("local test process not ready")
 
 
-def check(nginx, managed=False):
+def check(nginx, managed=False, site_only=False):
     with TemporaryDirectory(prefix="tt-nginx-pilot-") as work, ExitStack() as stack:
         root = Path(work)
         state = root / "state"
@@ -108,17 +108,25 @@ def check(nginx, managed=False):
         require(stat.S_IMODE(state.stat().st_mode) == 0o700 and stat.S_IMODE(db.stat().st_mode) == 0o600,
                 "database or state directory is not owner-only")
         pilot = Pilot(db)
-        owner, code = pilot.invite(2, 112233)
+        owner, code = pilot.invite(2, None if site_only else 112233)
         _, denied_code = pilot.invite()
-        tls_secret = root / "fixture-bot"
-        tls_secret.write_bytes(SECRET)
-        tls_secret.chmod(0o600)
         output = stack.enter_context((root / "backend-errors.log").open("w"))
         back_key.chmod(0o600)
         launch_origin = [sys.executable, "-B", str(script.with_name("pilot_wsgi.py")), "--state-dir", str(state)] \
             if managed else [*base, "--state-dir", str(state), "serve"]
         start_args = [*launch_origin, "--origin", origin, "--port", str(backend_port),
-                      "--cert", str(back_cert), "--key", str(back_key), "--bot-token-file", str(tls_secret)]
+                      "--cert", str(back_cert), "--key", str(back_key)]
+        if not site_only:
+            fixture_token = root / "fixture-bot"
+            fixture_token.write_bytes(SECRET)
+            fixture_token.chmod(0o600)
+            start_args.extend(["--bot-token-file", str(fixture_token)])
+        else:
+            unit = script.with_name("tt-vpn-private-pilot.service").read_text()
+            starts = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+            require(len(starts) == 1 and "pilot_wsgi.py" in starts[0]
+                    and "--bot-token-file" not in starts[0],
+                    "example unit no longer starts the site without a bot file")
 
         def verify_upstream(upstream):
             # Real TLS with expected DNS SAN via SNI, without changing DNS.
@@ -214,6 +222,15 @@ def check(nginx, managed=False):
         signed_launch=launch(112233,int(time.time()),"edge-test")
         status, _, proof = send("/pilot/api/mini/enter", method="POST",
                                  body={"initData":signed_launch}, headers=browser)
+        if site_only:
+            require(status == 503 and json.loads(proof) == {"error": "unavailable"},
+                    "Mini App should not issue a session without a configured bot")
+            status, _, info = send("/pilot/api/web/status", headers=browser)
+            require(status == 200 and json.loads(info)["requested"] is True,
+                    "site-only invitation or saved request stopped working")
+            print("PASS site-only HTTPS: invitation without Telegram, protected session and request status;")
+            print("Mini App did not issue a session; no bot-token file supplied")
+            return
         require(status == 200, "a signed invited Mini App launch failed through the edge")
         mini = {"Authorization":"Bearer " + json.loads(proof)["token"]}
         status, _, info = send("/pilot/api/mini/status",headers=mini)
@@ -250,5 +267,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nginx", default="nginx")
     parser.add_argument("--managed", action="store_true")
+    parser.add_argument("--site-only", action="store_true", help="test the default managed site without a bot")
     args = parser.parse_args()
-    check(args.nginx,args.managed)
+    check(args.nginx, args.managed or args.site_only, site_only=args.site_only)
