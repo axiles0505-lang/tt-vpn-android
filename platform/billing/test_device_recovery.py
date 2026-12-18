@@ -28,7 +28,7 @@ class DeviceRecoveryTests(unittest.TestCase):
 
     def simulate(self, path, token, body=None):
         raw = json.dumps(body).encode() if body is not None else b""
-        env = {"SERVER_PORT": "38800", "HTTP_HOST": "127.0.0.1:38800",
+        env = {"SERVER_PORT": "38800", "HTTP_HOST": "127.0.0.1:38800", "REMOTE_ADDR": "127.0.0.1",
                "PATH_INFO": path, "REQUEST_METHOD": "POST" if body is not None else "GET",
                "HTTP_AUTHORIZATION": "Bearer " + token, "CONTENT_TYPE": "application/json",
                "CONTENT_LENGTH": str(len(raw)), "wsgi.input": BytesIO(raw)}

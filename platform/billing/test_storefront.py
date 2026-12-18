@@ -52,6 +52,28 @@ class Trials(unittest.TestCase):
                     finally:
                         conn.close()
 
+    def test_trial_is_local_only_and_labeled_demo(self):
+        def request(path, **extra):
+            result = []
+            env = {"PATH_INFO": path, "REQUEST_METHOD": "GET", "SERVER_PORT": "38800",
+                   "HTTP_HOST": "127.0.0.1:38800", "REMOTE_ADDR": "127.0.0.1", **extra}
+            data = b"".join(self.trial(env, lambda status, headers: result.append(
+                (int(status[:3]), dict(headers)))))
+            status, headers = result[0]
+            self.assertEqual(headers["X-TT-VPN-Mode"], "demo")
+            self.assertIn("noindex", headers["X-Robots-Tag"])
+            return status, data
+
+        for path in ("/", "/mini"):
+            status, data = request(path)
+            self.assertEqual(status, 200)
+            self.assertIn("Тестовый заказ. Списаний нет.".encode(), data)
+        for extra in ({"REMOTE_ADDR": "192.0.2.1"}, {"HTTP_FORWARDED": ""},
+                      {"HTTP_X_FORWARDED_PROTO": "https"}, {"HTTP_VIA": "test"},
+                      {"HTTP_X_REAL_IP": "192.0.2.1"}, {"HTTP_HOST": "shop.invalid"}):
+            with self.subTest(extra=extra):
+                self.assertEqual(request("/mini", **extra)[0], 403)
+
     def buy(self, buyer=WEB, code="d30", req="a"*20, revision=0):
         ticket = self.store.create(buyer, code, req, revision)
         self.trial.begin(ticket)

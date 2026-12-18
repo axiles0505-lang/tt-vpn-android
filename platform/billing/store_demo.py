@@ -38,6 +38,16 @@ POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; "
           "frame-ancestors 'none'")
 
 
+def demo_response(start):
+    def reply(status, headers, exc_info=None):
+        marked = [*headers, ("X-TT-VPN-Mode", "demo"),
+                  ("X-Robots-Tag", "noindex, nofollow")]
+        if exc_info is None:
+            return start(status, marked)
+        return start(status, marked, exc_info)
+    return reply
+
+
 class Trial:
     def __init__(self, path, clock=lambda: datetime.now(timezone.utc)):
         self.clock = clock
@@ -96,8 +106,12 @@ class Trial:
 
     def __call__(self, env, start):
         # Bind to loopback only. No cross-origin writes, query parameters or wildcard Host.
+        start = demo_response(start)
         host = "127.0.0.1:" + env["SERVER_PORT"]
-        if (env.get("HTTP_HOST") != host or env.get("QUERY_STRING")
+        if (env.get("REMOTE_ADDR") != "127.0.0.1"
+                or any(key in ("HTTP_FORWARDED", "HTTP_VIA", "HTTP_X_REAL_IP")
+                       or key.startswith("HTTP_X_FORWARDED_") for key in env)
+                or env.get("HTTP_HOST") != host or env.get("QUERY_STRING")
                 or env.get("HTTP_ORIGIN", "http://" + host) != "http://" + host
                 or env.get("HTTP_SEC_FETCH_SITE") == "cross-site"):
             return respond(start, "403 Forbidden", {"error": "local_only"})
@@ -127,7 +141,7 @@ def device_bridge(demo):
     def device(env, start):
         if (env["PATH_INFO"] not in ("/v1/device/exchange", "/v1/me/feed")
                 or "HTTP_ORIGIN" in env):
-            return respond(start, "403 Forbidden", {"error": "device_only"})
+            return respond(demo_response(start), "403 Forbidden", {"error": "device_only"})
         return demo(env, start)
 
     with make_server("127.0.0.1", 38740, device, handler_class=QuietRequest) as server:
