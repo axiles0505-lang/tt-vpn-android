@@ -134,3 +134,107 @@ class ReceiptReview(unittest.TestCase):
         self.assertEqual(len(self.store.review_queue()), 1)
         self.assertEqual(self.store.summary(self.web)["state"], "none")
         self.assertEqual(self.store.ledger.pending_jobs(), [])
+
+    def test_silent_hold_failure_cannot_report_a_completed_review(self):
+        order = self.store.create(self.web, "d30", "j"*20, 0)
+        self.now = order.until
+        with self.store.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_review BEFORE INSERT ON checkout_review
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.deliver(order, "late")
+        self.assertEqual(self.store.review_queue(), [])
+        with self.store.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_review")
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                self.deliver(order, "late")
+        self.assertEqual(len(self.store.review_queue()), 1)
+        self.assertEqual(self.store.ledger.pending_jobs(), [])
+
+    def test_stars_approval_requires_persistent_precheckout(self):
+        ticket = self.store.create(self.mini, "d30", "k"*20, 0)
+        query = {"from": {"id": USER}, "id": "test", "currency": "XTR",
+                 "total_amount": ticket.plan.amount_minor, "invoice_payload": ticket.id}
+        raw = json.dumps({"update_id": 1, "pre_checkout_query": query}).encode()
+        with self.store.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_approval BEFORE UPDATE ON checkouts_v1
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        self.assertFalse(self.trial.bot.handle(self.trial.delivery, raw)["ok"])
+        with self.store.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_approval")
+        self.assertTrue(self.trial.bot.handle(self.trial.delivery, raw)["ok"])
+        self.assertEqual(self.store.summary(self.mini)["state"], "none")
+
+    def test_restore_consistency_across_checkout_channels_and_review_queue(self):
+        first = self.store.create(self.web, "d30", "l"*20, 0)
+        self.deliver(first, "accepted")
+        self.assertEqual(self.trial.verify(), "confirmed")
+        with self.assertRaises(ValueError):
+            self.deliver(first, "second")
+        refund = {"merchant": "example", "status": "succeeded", "currency": "RUB",
+                  "id": "accepted", "order": first.id, "amount_minor": first.plan.amount_minor,
+                  "refunded": True, "refunded_amount_minor": first.plan.amount_minor}
+        self.store.review_web_refund("accepted", lambda _: refund, "example")
+        mini = self.store.create(self.mini, "d90", "m"*20, 1)
+        self.trial.begin(mini)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        other = self.store.create(Buyer("other-fixture"), "d30", "n"*20, 0)
+        self.now = other.until
+        with self.assertRaises(ValueError):
+            self.deliver(other, "unapplied")
+        before = self.store.summary(self.web)
+        reviews = self.store.review_queue()
+        self.assertEqual(len(reviews), 3)
+        with restored_copy(self.store.ledger) as valid:
+            reopened = Store(valid, lambda: self.now)
+            self.assertEqual(reopened.summary(self.mini)["expires_at"], before["expires_at"])
+            self.assertEqual(reopened.review_queue(), reviews)
+            self.assertEqual(valid.pending_jobs(), [])
+
+        # All of these mutations still satisfy SQLite's foreign keys.
+        mutations = (
+            "UPDATE checkouts_v1 SET account='swapped' WHERE tg_id IS NOT NULL",
+            "UPDATE checkouts_v1 SET approval=NULL WHERE tg_id IS NOT NULL",
+            "UPDATE checkouts_v1 SET approval='invalid id' WHERE tg_id IS NOT NULL",
+            "UPDATE checkouts_v1 SET approval='wrong' WHERE account='other-fixture'",
+            "UPDATE checkouts_v1 SET tg_id=NULL WHERE tg_id IS NOT NULL",
+            "UPDATE checkouts_v1 SET revision=7 WHERE tg_id IS NOT NULL",
+            "UPDATE checkouts_v1 SET revision=0 WHERE tg_id IS NOT NULL",
+            "UPDATE checkouts_v1 SET until='invalid'",
+            "UPDATE orders SET days=365 WHERE currency='XTR'",
+            "UPDATE payments SET id='web:unexpected' WHERE currency='XTR'",
+            "UPDATE payments SET id='web:unapplied' WHERE currency='RUB'",
+            "UPDATE checkout_review SET kind='unknown'",
+            "UPDATE checkout_review SET received='invalid'",
+            "UPDATE checkout_review SET charge='mini:unapplied' WHERE charge='web:unapplied'",
+            "UPDATE checkout_review SET charge='web:second' WHERE charge='web:unapplied'",
+            "UPDATE checkout_review SET charge='web:accepted' WHERE charge='web:unapplied'",
+            "DROP TABLE checkout_review",
+        )
+        for sql in mutations:
+            with self.subTest(sql=sql), restored_copy(self.store.ledger) as broken:
+                with broken.transaction() as db:
+                    db.execute(sql)
+                    self.assertIsNone(db.execute("PRAGMA foreign_key_check").fetchone())
+                with self.assertRaises(ValueError):
+                    with restored_copy(broken):
+                        self.fail("An inconsistent checkout was exposed")
+        self.assertEqual(self.store.summary(self.web), before)
+        self.assertEqual(self.store.review_queue(), reviews)
+
+    def test_restore_keeps_historical_prices_and_open_mini_checkout(self):
+        order = self.store.create(self.web, "d30", "p"*20, 0)
+        self.trial.begin(order)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        opened = self.store.create(self.mini, "d90", "q"*20, 1)
+        with self.store.ledger.transaction() as db:
+            db.execute("UPDATE orders SET amount=19900 WHERE id=?", (order.id,))
+            db.execute("UPDATE payments SET amount=19900 WHERE order_id=?", (order.id,))
+        with restored_copy(self.store.ledger) as valid:
+            reopened = Store(valid, lambda: self.now)
+            self.assertEqual(reopened.create(self.mini, "d90", "q"*20, 1), opened)
+            self.assertEqual(reopened.summary(self.web)["revision"], 1)
+            self.assertEqual(valid.pending_jobs(), [])
+            with valid.transaction() as db:
+                self.assertEqual(db.execute("SELECT amount FROM payments").fetchone(), (19900,))

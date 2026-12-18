@@ -3,9 +3,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
 import secrets
+import sqlite3
 
 from renewal import Plan, VerifiedPayment, validate_receipt
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
 from subscription_api import subscription_snapshot
 
 # Illustrative, non-recurring periods. RUB in kopecks, XTR in whole Stars.
@@ -148,7 +149,7 @@ class Store:
                     or query["total_amount"] != ticket.plan.amount_minor
                     or ticket.approval not in (None, qid)):
                 raise ValueError("Unexpected Stars pre-checkout")
-            db.execute("UPDATE checkouts_v1 SET approval=? WHERE id=?", (qid, ticket.id))
+            write_one(db, "UPDATE checkouts_v1 SET approval=? WHERE id=?", (qid, ticket.id))
             return {"pre_checkout_query_id": qid, "ok": True}
 
     @staticmethod
@@ -163,6 +164,10 @@ class Store:
         db.execute("""INSERT INTO checkout_review VALUES (?,?,?,?)
             ON CONFLICT(charge,kind,order_id) DO NOTHING""",
                    (charge, kind, ticket.id, now.isoformat()))
+        if not db.execute("""SELECT 1 FROM checkout_review
+                          WHERE charge=? AND kind=? AND order_id=?""",
+                          (charge, kind, ticket.id)).fetchone():
+            raise sqlite3.IntegrityError("Review entry was not recorded")
 
     def _settle(self, payment, payer):
         validate_receipt(payment)

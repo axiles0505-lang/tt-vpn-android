@@ -66,3 +66,10 @@ backoff and manual review remain in force. The source is opened read-only.
 
 This test has no restore-in-place command. It does not reconcile events after
 the snapshot, provide encrypted long-term storage or authorize a deployment.
+
+For ledgers with a storefront, also run `python3 -B -m unittest test_receipt_review`.
+Recovery compares orders and receipts with the recorded owner, term, currency,
+subscription revision, Stars approval and reconciliation records. Both store
+tables must be present together. A historical price remains valid if the
+receipt and order agree. Only external reconciliation could establish whether
+the original receipt itself was genuine.
