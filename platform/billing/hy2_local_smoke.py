@@ -1,7 +1,7 @@
 """Isolated Hysteria 2 data-plane smoke test; no public host or real user input."""
 import argparse
 from contextlib import ExitStack, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,12 +12,14 @@ import secrets
 from select import select
 import socket
 import socketserver
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
 
 from device_recovery import DeviceRecovery
+from device_sessions import DeviceSessions
 from trial_gateway_keys import TrialGatewayKeys
 from store_demo import ACCOUNT, Trial
 from storefront import Buyer
@@ -30,6 +32,12 @@ DIGEST = "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115"
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
+
+
+def require_isolation():
+    interfaces = [name for _, name in socket.if_nameindex()]
+    require(os.geteuid() != 0 and interfaces == ["lo"],
+            "expected a non-root worker with loopback only")
 
 
 def until(fn, reason):
@@ -129,7 +137,7 @@ def probe(stream):
     require(returned == data, "payload did not traverse the gateway")
 
 
-def smoke(binary, idle_seconds=None):
+def smoke(binary, idle_seconds=None, *, retry_cleanup=False):
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == DIGEST,
                 "expected the pinned upstream Linux amd64 executable (see guide)")
@@ -313,7 +321,44 @@ def smoke(binary, idle_seconds=None):
                 measurement["old_payload_delivered"] = False
             return PeerObservation(peer, not keys.revoked(peer), 0)
 
-        require(queue.process_next(disable, observe) == "confirmed", "queue not confirmed")
+        if retry_cleanup:
+            # The gateway has acted, but completion cannot commit. SQLite
+            # must leave the same work pending and the old key must stay dead.
+            ledger = trial.sessions.ledger
+            with ledger.transaction() as db:
+                db.execute("""CREATE TRIGGER skip_cleanup BEFORE DELETE ON trial_peer_attempts
+                              BEGIN SELECT RAISE(IGNORE); END""")
+            try:
+                queue.process_next(disable, observe)
+            except sqlite3.IntegrityError:
+                pass
+            else:
+                raise RuntimeError("skipped cleanup did not abort confirmation")
+            with ledger.transaction() as db:
+                db.execute("DROP TRIGGER skip_cleanup")
+                require(db.execute("SELECT peer,leased FROM trial_peer_attempts").fetchall()
+                        == [(lost.peer_id, 1)], "original claim not retained")
+            require(queue.pending() == [lost] and keys.revoked(lost.peer_id)
+                    and lost.peer_id not in stats("/online"), "revocation did not survive rollback")
+            probe(kept_stream)
+
+            # Advance only the replacement worker's synthetic clock past
+            # its lease. Do not fast-forward the transport or reuse old evidence.
+            sessions = DeviceSessions(ledger, lambda: trial.clock() + timedelta(seconds=31),
+                                      trial.sessions.max_devices)
+            queue = TrialPeerRevocations(sessions)
+
+            def read_back(peer):
+                require(peer == lost.peer_id and keys.revoked(peer)
+                        and peer not in stats("/online") and not tcp_open(peer),
+                        "gateway did not confirm the same revoked installation")
+                return PeerObservation(peer, False, 0)
+
+            require(queue.process_next(disable, read_back) == "confirmed",
+                    "restarted worker did not confirm revocation")
+            measurement["confirmed_after_rollback"] = True
+        else:
+            require(queue.process_next(disable, observe) == "confirmed", "queue not confirmed")
         try:
             require(old_stream.recv(1) == b"", "old stream remained readable")
         except ConnectionResetError:
@@ -376,8 +421,15 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True, type=Path, help="pinned upstream Linux/amd64 binary")
     parser.add_argument("--idle-seconds", type=idle_duration,
                         help="also measure passive idle revocation over this window before the first write")
+    parser.add_argument("--require-isolation", action="store_true",
+                        help="fail unless only loopback is visible to an unprivileged user")
+    parser.add_argument("--retry-cleanup", action="store_true",
+                        help="simulate lost queue completion and repeat after the worker lease")
     args = parser.parse_args()
-    measured = smoke(args.binary.resolve(strict=True), args.idle_seconds)
+    if args.require_isolation:
+        require_isolation()
+    measured = smoke(args.binary.resolve(strict=True), args.idle_seconds,
+                     retry_cleanup=args.retry_cleanup)
     if args.idle_seconds is not None:
         print(json.dumps(measured, sort_keys=True))
     print("PASS loopback Hysteria 2: old stream closed; fresh login rejected; other and replacement work; cold restart preserved revocation; paid term unchanged")

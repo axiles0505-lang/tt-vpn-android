@@ -38,8 +38,10 @@ class TrialGatewayKeys:
             raise ValueError("Invalid test subscription expiry")
         token = secrets.token_urlsafe(32)
         with self._db() as db:
-            db.execute("INSERT INTO device_keys VALUES (?,?,?,0)",
-                       (peer, hashlib.sha256(token.encode("ascii")).digest(), expiry))
+            inserted = db.execute("INSERT INTO device_keys VALUES (?,?,?,0)",
+                                  (peer, hashlib.sha256(token.encode("ascii")).digest(), expiry))
+            if inserted.rowcount != 1:
+                raise sqlite3.IntegrityError("Trial device access was not recorded")
         return token
 
     def revoke(self, peer):
