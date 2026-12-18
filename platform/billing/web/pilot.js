@@ -2,10 +2,10 @@
 (() => {
   const ui = id => document.getElementById(id);
   const channel = document.body.dataset.channel, mini = channel === "mini";
-  let token = "", busy = false;
+  let token = "", busy = false, resumePending = false, wasHidden = document.hidden;
   ui("channel").textContent = mini ? "Telegram Mini App" : "Сайт";
   function unauth(message) {
-    token = ""; ui("account").hidden = true; ui("gate").hidden = mini; ui("message").textContent = message;
+    resumePending = false; token = ""; ui("account").hidden = true; ui("gate").hidden = mini; ui("message").textContent = message;
   }
   async function api(action, data) {
     const headers = {};
@@ -41,8 +41,23 @@
     catch (err) {
       if (err.status === 403) unauth(failText ?? (mini ? "Сеанс завершён. Откройте Mini App заново из Telegram." : "Сеанс завершён. Для нового входа нужен новый код."));
       else ui("message").textContent = "Кабинет временно недоступен. Статус можно проверить позже.";
-    } finally { busy = false; document.querySelectorAll("button").forEach(b=>b.disabled=false); }
+    } finally {
+      busy = false; document.querySelectorAll("button").forEach(b=>b.disabled=false);
+      refreshOnReturn();
+    }
   }
+  // Coalesce returns during a manual action; do not renew or replay login or mutations.
+  function refreshOnReturn() {
+    if (!resumePending || busy || document.hidden) return;
+    resumePending = false;
+    if (!ui("account").hidden) void run(async()=>show(await api("status")));
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { wasHidden = true; return; }
+    if (!wasHidden) return;
+    wasHidden = false;
+    if (!ui("account").hidden) { resumePending = true; refreshOnReturn(); }
+  });
   ui("entry").addEventListener("submit", e => {
     e.preventDefault(); const invite = ui("invite").value.trim(); ui("invite").value = "";
     void run(async()=>{ await api("enter",{invite}); show(await api("status")); },

@@ -48,6 +48,16 @@ def check():
                             c=browser.new_context(ignore_https_errors=True,viewport={"width":360,"height":780})
                             c.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
                             return c
+                        # Headless tab activation differs across browsers. Drive the real
+                        # visibility listener, without replacing fetch or the HTTPS backend.
+                        def return_to_page(page):
+                            page.evaluate("""() => {
+                                for (const hidden of [true, false]) {
+                                    Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
+                                    document.dispatchEvent(new Event('visibilitychange'));
+                                }
+                                delete document.hidden;
+                            }""")
                         web=mobile(); w=web.new_page();w.set_default_timeout(7000)
                         w.goto(origin+"/pilot/");w.get_by_label("Код приглашения").fill(code)
                         w.get_by_role("button",name="Открыть кабинет").click()
@@ -71,7 +81,7 @@ def check():
                         m.get_by_role("heading",name="Заявка получена").wait_for()
                         m.get_by_role("button",name="Отменить заявку").click()
                         m.get_by_role("heading",name="Приглашение принято").wait_for()
-                        w.get_by_role("button",name="Обновить").click()
+                        return_to_page(w)
                         w.get_by_role("heading",name="Приглашение принято").wait_for()
                         assert not mini.cookies() and not m.evaluate("sessionStorage.length || localStorage.length")
                         assert m.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -97,7 +107,7 @@ def check():
                             subprocess.run([*cli,"review",ticket,value],check=True,capture_output=True)
                             return ticket
                         old=decide_current("retry")
-                        m.get_by_role("button",name="Обновить").click()
+                        return_to_page(m)
                         m.get_by_role("heading",name="Заявка возвращена").wait_for()
                         m.get_by_role("button",name="Отправить заново").click()
                         m.get_by_role("heading",name="Заявка получена").wait_for()
@@ -112,7 +122,7 @@ def check():
                         print("Private operator CLI: return, resubmission, stale-ticket denial and approval visible on both channels")
                         p.revoke(member)
                         for page in [w,m]:
-                            page.get_by_role("button",name="Обновить").click()
+                            return_to_page(page)
                             page.locator("#account").wait_for(state="hidden")
                         assert not p.pending()
                         mini_replay=mobile().new_page()
