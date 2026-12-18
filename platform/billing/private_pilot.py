@@ -45,6 +45,12 @@ class Pilot:
                 digest BLOB PRIMARY KEY, member TEXT NOT NULL REFERENCES pilot_member(id),
                 channel TEXT NOT NULL CHECK(channel IN ('web','mini')), expires INTEGER NOT NULL);
               CREATE TABLE IF NOT EXISTS pilot_launch (nonce BLOB PRIMARY KEY, expires INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS pilot_review (
+                member TEXT PRIMARY KEY REFERENCES pilot_member(id), ticket TEXT NOT NULL UNIQUE,
+                decision TEXT NOT NULL CHECK(decision IN ('pending','approved','retry')));
+              INSERT OR IGNORE INTO pilot_review(member,ticket,decision)
+                SELECT id,lower(hex(randomblob(16))),'pending' FROM pilot_member
+                WHERE requested IS NOT NULL AND NOT revoked;
             """)
 
     @contextmanager
@@ -90,7 +96,7 @@ class Pilot:
             cur = db.execute("UPDATE pilot_member SET revoked=1,requested=NULL WHERE id=?", (member,))
             if not cur.rowcount:
                 raise ValueError("unknown member")
-            for table in ("pilot_invite", "pilot_session"):
+            for table in ("pilot_invite", "pilot_session", "pilot_review"):
                 db.execute("DELETE FROM " + table + " WHERE member=?", (member,))
 
     def enter(self, channel, value, bot_secret=None):
@@ -136,23 +142,48 @@ class Pilot:
             if not row:
                 raise PermissionError
             member, expires, requested = row
-            if action == "request" and requested is None:
-                requested = now
+            review = db.execute("SELECT decision FROM pilot_review WHERE member=?", (member,)).fetchone()
+            decision = review[0] if review else None
+            if action == "request" and decision in (None, "retry"):
+                requested, decision = now, "pending"
                 db.execute("UPDATE pilot_member SET requested=? WHERE id=?", (now, member))
+                db.execute("INSERT OR REPLACE INTO pilot_review VALUES(?,?,?)",
+                           (member, secrets.token_hex(16), decision))
             elif action == "cancel":
-                requested = None
+                requested, decision = None, None
                 db.execute("UPDATE pilot_member SET requested=NULL WHERE id=?", (member,))
+                db.execute("DELETE FROM pilot_review WHERE member=?", (member,))
             elif action == "logout":
                 db.execute("DELETE FROM pilot_session WHERE digest=?", (key,))
                 return {}
             elif action not in ("status", "request"):
                 raise ValueError("unknown action")
-            return {"expires": expires, "requested": requested is not None}
+            return {"expires": expires, "requested": requested is not None, "review": decision}
+
+    def pending_requests(self):
+        with self.tx() as db:
+            return db.execute("""SELECT r.ticket,m.id,m.requested FROM pilot_review r JOIN pilot_member m
+              ON m.id=r.member WHERE r.decision='pending' AND m.requested IS NOT NULL AND m.expires>?
+              AND NOT m.revoked ORDER BY m.requested,m.id""", (int(self.clock()),)).fetchall()
 
     def pending(self):
+        return [(member, requested) for _, member, requested in self.pending_requests()]
+
+    def decide(self, ticket, decision):
+        # The ticket refers to one submission, not the membership. An old operator
+        # view must never decide a replacement request after a cancellation.
+        if not isinstance(ticket,str) or not re.fullmatch(r"[a-f0-9]{32}",ticket):
+            raise ValueError("invalid ticket")
+        if decision not in ("approved", "retry"):
+            raise ValueError("invalid decision")
         with self.tx() as db:
-            return db.execute("""SELECT id,requested FROM pilot_member WHERE requested IS NOT NULL
-              AND expires>? AND NOT revoked ORDER BY requested,id""", (int(self.clock()),)).fetchall()
+            row=db.execute("""SELECT r.decision FROM pilot_review r JOIN pilot_member m ON m.id=r.member
+               WHERE r.ticket=? AND m.requested IS NOT NULL AND NOT m.revoked AND m.expires>?""",
+               (ticket,int(self.clock()))).fetchone()
+            if not row or row[0] not in ("pending",decision):
+                raise ValueError("request is no longer pending")
+            if row[0] != decision:
+                db.execute("UPDATE pilot_review SET decision=? WHERE ticket=?", (decision,ticket))
 
 
 def origin_parts(origin):
@@ -281,6 +312,9 @@ def main():
     for name in ("reissue","revoke"):
         sub.add_parser(name).add_argument("member")
     sub.add_parser("pending")
+    review=sub.add_parser("review")
+    review.add_argument("ticket")
+    review.add_argument("decision",choices=("approved","retry"))
     serve=sub.add_parser("serve")
     for name in ("origin","cert","key"):
         serve.add_argument("--"+name,required=True)
@@ -298,8 +332,11 @@ def main():
     elif args.cmd=="revoke":
         pilot.revoke(args.member)
     elif args.cmd=="pending":
-        for member,ts in pilot.pending():
-            print(member, datetime.fromtimestamp(ts, timezone.utc).isoformat())
+        for ticket,member,ts in pilot.pending_requests():
+            print(ticket, member, datetime.fromtimestamp(ts, timezone.utc).isoformat())
+    elif args.cmd=="review":
+        pilot.decide(args.ticket,args.decision)
+        print("Decision recorded; no VPN profile or payment was created.")
     elif args.cmd=="serve":
         token=None
         if args.bot_token_file:

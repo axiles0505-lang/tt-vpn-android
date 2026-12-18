@@ -94,6 +94,48 @@ class PilotTests(unittest.TestCase):
         self.p.revoke(mid)
         with self.assertRaises(PermissionError): self.p.enter("mini",launch(123,self.now,"other"),SECRET)
 
+    def test_operator_decides_only_current_request(self):
+        member,code=self.p.invite(2,123)
+        web=self.p.enter("web",code)
+        mini=self.p.enter("mini",launch(123,self.now,"a"),SECRET)
+        self.p.action("web",web,"request")
+        ticket,owner,_=self.p.pending_requests()[0]
+        self.assertEqual(owner,member)
+        self.p.action("mini",mini,"cancel")
+        self.p.action("mini",mini,"request")
+        new=self.p.pending_requests()[0][0]
+        self.assertNotEqual(ticket,new)
+        with self.assertRaises(ValueError): self.p.decide(ticket,"approved")
+        self.p.decide(new,"retry")
+        self.p.decide(new,"retry")
+        with self.assertRaises(ValueError): self.p.decide(new,"approved")
+        self.assertEqual(self.p.action("web",web,"status")["review"],"retry")
+        self.assertEqual(self.p.pending_requests(),[])
+        self.p.action("web",web,"request")
+        active=self.p.pending_requests()[0][0]
+        self.assertNotIn(active,(ticket,new))
+        with self.assertRaises(ValueError): self.p.decide(new,"retry")
+        self.p.decide(active,"approved")
+        self.assertEqual(self.p.action("mini",mini,"status")["review"],"approved")
+        self.assertEqual(self.p.pending_requests(),[])
+        self.p.revoke(member)
+        with self.assertRaises(ValueError): self.p.decide(active,"approved")
+
+    def test_competing_decisions_and_expired_ticket(self):
+        _,code=self.p.invite()
+        token=self.p.enter("web",code)
+        self.p.action("web",token,"request")
+        ticket=self.p.pending_requests()[0][0]
+        def decide(which):
+            try: self.p.decide(ticket,which); return which
+            except ValueError: return None
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            result=list(pool.map(decide,("approved","retry")))
+        self.assertEqual(sum(bool(x) for x in result),1)
+        self.assertIn(self.p.action("web",token,"status")["review"],result)
+        self.now+=8*86400
+        with self.assertRaises(ValueError): self.p.decide(ticket,"approved")
+
     def test_https_origin_cookie_and_closed_routes(self):
         _,code=self.p.invite()
         route="/pilot/api/web/enter"
@@ -101,7 +143,7 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(self.call(route,"POST",{"invite":code},**{"wsgi.url_scheme":"http","HTTP_X_FORWARDED_PROTO":"https"})[0],403)
         self.assertEqual(self.call(route,"POST",{"invite":code},HTTP_HOST="other.invalid")[0],403)
         self.assertEqual(self.call(route,"POST",{"invite":code},QUERY_STRING="x=y")[0],404)
-        for path in ["/sample/session","/v1/me/checkout","/v1/me/feed","/pilot/api/web/admin","/"]:
+        for path in ["/sample/session","/v1/me/checkout","/v1/me/feed","/pilot/api/web/admin","/pilot/api/web/review","/"]:
             self.assertEqual(self.call(path)[0],404)
         self.assertEqual(self.call(route,"GET")[0],405)
         self.assertEqual(self.call(route,"POST",{"invite":code,"account":"other"})[0],400)

@@ -87,6 +87,29 @@ def check():
                         w.get_by_role("heading",name="Заявка получена").wait_for()
                         b.get_by_role("button",name="Обновить").click()
                         b.get_by_role("heading",name="Приглашение принято").wait_for()
+                        cli=[sys.executable,"-B",str(Path(__file__).with_name("private_pilot.py")),
+                             "--state-dir",str(state)]
+                        def decide_current(value):
+                            output=subprocess.check_output([*cli,"pending"],text=True).splitlines()
+                            assert len(output)==1
+                            ticket,observed,_=output[0].split()
+                            assert observed==member
+                            subprocess.run([*cli,"review",ticket,value],check=True,capture_output=True)
+                            return ticket
+                        old=decide_current("retry")
+                        m.get_by_role("button",name="Обновить").click()
+                        m.get_by_role("heading",name="Заявка возвращена").wait_for()
+                        m.get_by_role("button",name="Отправить заново").click()
+                        m.get_by_role("heading",name="Заявка получена").wait_for()
+                        assert subprocess.run([*cli,"review",old,"approved"],capture_output=True).returncode!=0
+                        assert decide_current("approved")!=old
+                        for page in [m,w]:
+                            page.get_by_role("button",name="Обновить").click()
+                            page.get_by_role("heading",name="Заявка одобрена").wait_for()
+                            page.get_by_text("VPN-профиль ещё не выдан.",exact=False).wait_for()
+                        b.get_by_role("button",name="Обновить").click()
+                        b.get_by_role("heading",name="Приглашение принято").wait_for()
+                        print("Private operator CLI: return, resubmission, stale-ticket denial and approval visible on both channels")
                         p.revoke(member)
                         for page in [w,m]:
                             page.get_by_role("button",name="Обновить").click()
