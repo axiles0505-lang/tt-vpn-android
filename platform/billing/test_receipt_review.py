@@ -135,6 +135,64 @@ class ReceiptReview(unittest.TestCase):
         self.assertEqual(self.store.summary(self.web)["state"], "none")
         self.assertEqual(self.store.ledger.pending_jobs(), [])
 
+    def test_replaying_credited_stars_after_refund_does_not_add_charge_review(self):
+        ticket = self.store.create(self.mini, "d30", "r"*20, 0)
+        self.trial.begin(ticket)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        payload = {"currency": "XTR", "total_amount": ticket.plan.amount_minor,
+                   "invoice_payload": ticket.id, "telegram_payment_charge_id": ticket.id}
+
+        def deliver(kind, update_id, charge=ticket.id):
+            message = {"chat": {"type": "private", "id": USER}, "from": {"id": USER},
+                       kind: {**payload, "telegram_payment_charge_id": charge}}
+            raw = json.dumps({"update_id": update_id, "message": message}).encode()
+            return self.trial.bot.handle(self.trial.delivery, raw)["state"]
+
+        self.assertEqual(deliver("refunded_payment", 18), "review")
+        refund, = self.store.review_queue()
+        self.assertEqual((refund["kind"], refund["credit"]), ("refund", "applied"))
+        later = self.store.create(self.web, "d90", "s"*20, 1)
+        self.trial.begin(later)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        before = self.store.summary(self.web)
+        self.now += timedelta(minutes=15)
+        with ThreadPoolExecutor(4) as pool:
+            outcomes = list(pool.map(lambda i: deliver("successful_payment", i), range(19, 25)))
+        self.assertEqual(outcomes, ["recorded"] * 6)
+        self.assertEqual(deliver("refunded_payment", 25), "review")
+        item, = self.store.review_queue()
+        self.assertEqual((item["kind"], item["sequence"], item["received_at"],
+                          item["credit"], item["account_revision"]),
+                         ("refund", refund["sequence"], refund["received_at"], "applied", 2))
+        self.assertEqual(self.store.summary(self.web)["expires_at"], before["expires_at"])
+        self.assertEqual(self.store.summary(self.web)["revision"], 2)
+        self.assertEqual(self.store.ledger.pending_jobs(), [])
+        self.assertEqual(deliver("successful_payment", 26, "second-charge"), "review")
+        self.assertEqual([r["credit"] for r in self.store.review_queue()],
+                         ["applied", "other_charge_applied"])
+
+    def test_credited_web_replay_leaves_refund_and_later_term_intact(self):
+        ticket = self.store.create(self.web, "d30", "t"*20, 0)
+        self.deliver(ticket, "credited")
+        self.assertEqual(self.trial.verify(), "confirmed")
+        refunded = {"id": "credited", "order": ticket.id, "amount_minor": ticket.plan.amount_minor,
+                    "currency": "RUB", "status": "succeeded", "refunded": True,
+                    "refunded_amount_minor": ticket.plan.amount_minor, "merchant": "example"}
+        self.store.review_web_refund("credited", lambda _: refunded, "example")
+        later = self.store.create(self.mini, "d90", "u"*20, 1)
+        self.trial.begin(later)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        before = self.store.summary(self.web)
+        # A current refunded status still cannot be used as a receipt.
+        with self.assertRaises(ValueError):
+            self.store.web_receipt("credited", lambda _: refunded, "example")
+        # A stale provider read of the original success is a no-op, not another credit.
+        self.assertEqual(self.deliver(ticket, "credited").revision, 2)
+        refund, = self.store.review_queue()
+        self.assertEqual((refund["kind"], refund["credit"]), ("refund", "applied"))
+        self.assertEqual(self.store.summary(self.web), before)
+        self.assertEqual(self.store.ledger.pending_jobs(), [])
+
     def test_silent_hold_failure_cannot_report_a_completed_review(self):
         order = self.store.create(self.web, "d30", "j"*20, 0)
         self.now = order.until

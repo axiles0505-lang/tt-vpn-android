@@ -179,15 +179,16 @@ class Store:
                 raise ValueError("Wrong payer or channel")
             if (payment.amount_minor, payment.currency) != (ticket.plan.amount_minor, ticket.plan.currency):
                 raise ValueError("Order or amount mismatch")
+            # The exact payment was already credited. Its callback may be
+            # redelivered after a refund, but the refund stays in review and
+            # that old callback must not create a second (charge) review.
+            if ticket.paid and db.execute("SELECT 1 FROM payments WHERE order_id=? AND id=?",
+                                          (ticket.id, payment.provider_id)).fetchone():
+                return self.ledger._apply_locked(db, payment, now)
             if db.execute("SELECT 1 FROM checkout_review WHERE charge=?",
                           (payment.provider_id,)).fetchone():
                 raise ValueError("Payment held for review")
-            if ticket.paid:
-                # Only a replay of the exact charge is idempotent.
-                if db.execute("SELECT 1 FROM payments WHERE order_id=? AND id=?",
-                              (ticket.id, payment.provider_id)).fetchone():
-                    return self.ledger._apply_locked(db, payment, now)
-            else:
+            if not ticket.paid:
                 try:
                     self._check_current(db, ticket, now)
                 except ValueError:
