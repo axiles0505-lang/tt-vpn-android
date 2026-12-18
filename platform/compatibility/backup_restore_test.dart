@@ -103,7 +103,7 @@ void main() {
           starts++;
         return null;
       });
-      messenger.setMockMethodCallHandler(bridge, (call) async {
+      Object? bridgeResult(MethodCall call) {
         switch (call.method) {
           case 'loadProfiles':
             return stored;
@@ -127,6 +127,14 @@ void main() {
           default:
             return true;
         }
+      }
+
+      // Android Flutter replies arrive as unmodifiable ByteData. The usual
+      // mock method handler produces writable envelopes and hides this case.
+      messenger.setMockMessageHandler(bridge.name, (message) async {
+        final call = bridge.codec.decodeMethodCall(message);
+        final data = bridge.codec.encodeSuccessEnvelope(bridgeResult(call));
+        return data.asUnmodifiableView();
       });
       addTearDown(() {
         FileSelectorPlatform.instance = previous;

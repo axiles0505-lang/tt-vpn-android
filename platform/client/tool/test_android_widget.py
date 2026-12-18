@@ -70,6 +70,8 @@ class WidgetGeneratorTests(unittest.TestCase):
             self.assertIn("TTWidgetRuntime.toggle(app)", kotlin)
             self.assertNotIn("startActivity(", kotlin)
             activity_source = activity.read_text(encoding="utf-8")
+            self.assertRegex(activity_source,
+                             r"result\.success\(output\)\s*} finally \{\s*output\.fill\(0\)")
             self.assertIn("TTWidgetRuntime.select", activity_source)
             self.assertIn("TTWidgetRuntime.protectionStatus", activity_source)
             self.assertIn("Settings.ACTION_VPN_SETTINGS", activity_source)

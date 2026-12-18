@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.10 · TEST 46';
+const _version = '0.15.11 · TEST 47';
 
 void main() => runApp(const TTApp());
 
@@ -893,7 +893,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview46';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview47';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -990,7 +990,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!current()) return interrupted();
       final merge = stageBackup(plain, _profiles, _subscriptions);
       // The preview and native configuration checks need no raw backup bytes.
-      plain.fillRange(0, plain.length, 0);
+      clearBackupBytes(plain);
       plain = null;
       if (!merge.hasChanges) {
         _showNotice(tt('Все данные копии уже сохранены. Изменений нет.',
@@ -1038,7 +1038,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted) _showNotice(tt('Проверьте файл, совместимость профилей и свободное место.',
           'Check file, profile compatibility and available storage.'));
     } finally {
-      if (plain != null) plain.fillRange(0, plain.length, 0);
+      if (plain != null) clearBackupBytes(plain);
     }
   }
 

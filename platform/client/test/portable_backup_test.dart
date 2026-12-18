@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/portable_backup.dart';
 import 'package:tt_vpn/profile_library.dart';
@@ -14,6 +15,15 @@ void main() {
           .config;
   final url = Uri.parse('https://unit.example/profile');
   final source = SavedSubscription(url, autoRefresh: true, title: 'Пробный');
+  test('wipe writable data without aborting on an immutable channel reply', () {
+    final buffer = Uint8List.fromList([7, 8, 9]);
+    final readOnly = buffer.asUnmodifiableView();
+    expect(() => readOnly.fillRange(0, readOnly.length, 0), throwsUnsupportedError);
+    clearBackupBytes(readOnly);
+    expect(buffer, [7, 8, 9]);
+    clearBackupBytes(buffer);
+    expect(buffer, [0, 0, 0]);
+  });
   test(
       'round trip preserves selection, groups and favorites with refresh disabled',
       () {

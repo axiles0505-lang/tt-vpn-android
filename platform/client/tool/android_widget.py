@@ -170,7 +170,13 @@ class MainActivity : FlutterActivity() {
                             Thread {
                                 try {
                                     val output = com.ttvpn.backup.TTBackupCipher.apply(encrypt, input, pass.toCharArray())
-                                    runOnUiThread { result.success(output) }
+                                    runOnUiThread {
+                                        try {
+                                            result.success(output)
+                                        } finally {
+                                            output.fill(0)
+                                        }
+                                    }
                                 } catch (_: Exception) {
                                     runOnUiThread { result.error("backup_failed", "Backup failed", null) }
                                 } finally {

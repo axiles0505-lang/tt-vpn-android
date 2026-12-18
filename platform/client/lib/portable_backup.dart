@@ -13,6 +13,17 @@ bool looksLikeBackup(Uint8List data) =>
     data.length <= backupLimit + backupOverhead &&
     String.fromCharCodes(data.take(8)) == 'TTVPN01\n';
 
+/// Wipe app-owned bytes. Flutter may expose a read-only view over the
+/// platform reply. Release that view without creating another plaintext copy.
+void clearBackupBytes(Uint8List bytes) {
+  try {
+    bytes.fillRange(0, bytes.length, 0);
+  } on UnsupportedError {
+    // The engine owns this immutable buffer. Android wipes its writable
+    // output immediately after serializing the method-channel response.
+  }
+}
+
 /// Only portable data is included. No account session, app routing, local
 /// listener credentials or permissions are carried to a different device.
 Uint8List backupPayload(ProfileLibrary library, SubscriptionCatalog sources) {
