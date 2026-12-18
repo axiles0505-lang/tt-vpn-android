@@ -7,7 +7,10 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/language.dart';
 import 'package:tt_vpn/main.dart';
+import 'package:tt_vpn/pairing_dialog.dart';
+import 'package:tt_vpn/profile_library.dart';
 
 class _Headers extends Fake implements HttpHeaders {
   @override
@@ -110,6 +113,83 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final fixture = File('../compatibility/profiles-0.14.3.json')
       .readAsStringSync();
+
+  for (final language in AppLanguage.values) {
+    testWidgets(
+      'large-text pairing via accessibility actions: ${language.name}',
+      (tester) async {
+        final old = appLanguage.value;
+        appLanguage.value = language;
+        addTearDown(() => appLanguage.value = old);
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final client = _LocalStore();
+        var cancelled = false;
+        await HttpOverrides.runZoned(() async {
+          await tester.pumpWidget(
+            MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(1.6)),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () async {
+                      final result = await showDialog<ProfileLibrary>(
+                        context: context,
+                        builder: (_) => PairingDialog(
+                          existing: 0,
+                          stage: (_) async =>
+                              throw StateError('Unexpected import'),
+                        ),
+                      );
+                      cancelled = result == null;
+                    },
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.tap(find.text('Open'));
+          await tester.pumpAndSettle();
+          final field = find.byType(EditableText);
+          await tester.ensureVisible(field);
+          // This is intentionally invalid and contains no part of a real grant.
+          await tester.enterText(field, 'invalid');
+          await tester.pump(const Duration(seconds: 2));
+          final input = tester.semantics.find(field);
+          expect(input.flagsCollection.isTextField, isTrue);
+          expect(input.flagsCollection.isObscured, isTrue);
+          expect(input.value.contains('invalid'), isFalse);
+          final preview = find.semantics.byLabel(
+            tt('Показать серверы', 'Preview servers'),
+          );
+          expect(preview.evaluate().single.flagsCollection.isButton, isTrue);
+          tester.semantics.tap(preview);
+          await tester.pumpAndSettle();
+          final message = find.textContaining(tt('Введите код', 'Enter TT-'));
+          await tester.ensureVisible(message);
+          await tester.pumpAndSettle();
+          expect(
+            tester.semantics.find(message).flagsCollection.isLiveRegion,
+            isTrue,
+          );
+          tester.semantics.tap(find.semantics.byLabel(tt('Отмена', 'Cancel')));
+          await tester.pumpAndSettle();
+          expect(cancelled, isTrue);
+          expect(client.requests, 0);
+          expect(client.closed, isTrue);
+          expect(find.byType(PairingDialog), findsNothing);
+          await tester.pumpWidget(const SizedBox.shrink());
+        }, createHttpClient: (_) => client);
+      },
+    );
+  }
 
   for (final scenario in _Case.values) {
     testWidgets('pairing with a 0.14.3 library: ${scenario.name}', (
