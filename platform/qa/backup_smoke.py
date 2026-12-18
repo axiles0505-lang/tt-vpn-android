@@ -19,7 +19,7 @@ FIXTURE = "sampleonly987654"
 
 def check_device():
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("TT_BACKUP_AVD") != "tt_smoke"
-            or APP != "com.ttvpn.platform.preview45"
+            or APP != "com.ttvpn.platform.preview46"
             or not re.fullmatch(r"emulator-[0-9]+", adb("get-serialno"))
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("emu", "avd", "name").splitlines()[:1] != ["tt_smoke"]):
@@ -119,10 +119,13 @@ def check_file():
     raise RuntimeError("No complete backup in the emulator Downloads directory")
 
 
-def confirmed_action(root, label):
+def confirmed_action(root, label, *, existing=False):
     # The heading also starts with "Восстановить". Never match the heading
     # or the underlying settings screen when confirming the preview.
-    if matching_node(root, "Новых серверов 1, подписок 0") is None:
+    expected = 0 if existing else 1
+    if (matching_node(root, f"Новых серверов {expected}, подписок 0.") is None
+            or matching_node(root, f"Уже в библиотеке — {1 - expected}.") is None
+            or matching_node(root, "Новых отметок в избранном — 1.") is None):
         return None
     for node in root.iter("node"):
         if (node.get("package") == APP and node.get("enabled") == "true"
@@ -150,6 +153,35 @@ def require_restored_home():
     wait_for(restored_home, "one restored TTDemo profile with VPN off")
 
 
+def favorite_button(root, marked):
+    # Only the single synthetic profile, on its disconnected dashboard.
+    if not restored_home(root):
+        return None
+    action = "Убрать из избранного" if marked else "В избранное"
+    matches = [node for node in root.iter("node")
+               if node.get("package") == APP and node.get("clickable") == "true"
+               and node.get("enabled") == "true"
+               and any(node.get(a, "").strip() == action for a in ("text", "content-desc"))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def favorite(marked):
+    return wait_for(lambda r: favorite_button(r, marked), "confirmed dashboard favorite state")
+
+
+def confirm_restore(*, existing=False):
+    tap_node(wait_for(lambda r: confirmed_action(r, "Восстановить", existing=existing),
+                      "confirm restore preview with one new favorite"))
+    wait_for(lambda r: matching_node(r, "Восстановить", clickable=True)
+             if matching_node(r, "Резервная копия") is not None else None,
+             "settings ready after restore")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    favorite(True)
+    adb("shell", "am", "force-stop", APP)
+    launch_preview()
+    favorite(True)
+
+
 def home_empty():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     find_text("Первое подключение")
@@ -161,6 +193,8 @@ def main():
     require_restored_home()
     if adb("shell", "ls", DOWNLOAD, required=False) == DOWNLOAD:
         raise RuntimeError("Expected an empty test directory")
+    tap_node(favorite(False))
+    favorite(True)
     tap("Настройки")
     tap("Создать")
     enter_password(FIXTURE, creating=True)
@@ -194,18 +228,18 @@ def main():
     tap("Настройки")
     open_archive()
     enter_password(FIXTURE)
-    tap_node(wait_for(lambda r: confirmed_action(r, "Восстановить"), "confirm restore preview"))
-    # Wait until the operation finishes before navigating away from Settings.
-    wait_for(lambda r: matching_node(r, "Восстановить", clickable=True)
-             if matching_node(r, "Резервная копия") is not None else None,
-             "settings ready after restore")
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    require_restored_home()
-    print("Restored profile selected on the dashboard", flush=True)
-    adb("shell", "am", "force-stop", APP)
-    launch_preview()
-    require_restored_home()
-    print("One restored profile persisted after restart. VPN remained off.")
+    confirm_restore()
+    print("Selected profile and favorite persisted after cold restore, VPN off.", flush=True)
+
+    # Reuse the same encrypted file in a non-empty library. Only the star
+    # should be new. No second profile, automatic start or selection change.
+    tap_node(favorite(True))
+    favorite(False)
+    tap("Настройки")
+    open_archive()
+    enter_password(FIXTURE)
+    confirm_restore(existing=True)
+    print("Android merged only the missing favorite, one profile after restart, VPN off.")
 
 
 if __name__ == "__main__":

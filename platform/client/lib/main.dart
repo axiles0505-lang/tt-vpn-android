@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.9 · TEST 45';
+const _version = '0.15.10 · TEST 46';
 
 void main() => runApp(const TTApp());
 
@@ -776,9 +776,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     unawaited(_run(_initialize).then((_) { if (mounted) _maybeRefreshSubscription(); }));
   }
 
-  Future<void> _run(Future<void> Function() task, {bool recovering = false}) async {
+  Future<void> _run(Future<void> Function() task, {bool recovering = false, bool metadataOnly = false}) async {
     if (_busy || !mounted) return;
-    if (!recovering) _cancelRecovery();
+    if (!recovering && !metadataOnly) _cancelRecovery();
     setState(() { _busy = true; _message = ''; });
     try {
       await task();
@@ -794,7 +794,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _busy = false);
         if (_resumeStatusUnconfirmed && _foreground) unawaited(_readStatusOnResume());
-        unawaited(_syncWidgetProfile());
+        if (!metadataOnly) unawaited(_syncWidgetProfile());
         _maybeAutoProbe();
         _maybeRecover();
       }
@@ -893,7 +893,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview45';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview46';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -974,27 +974,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
         return;
       }
+      final epoch = _foregroundEpoch;
+      final status = _nativeStatusRevision;
+      final save = _saveRevision;
+      bool current() => _canManageSubscriptions && _idle && _foreground &&
+          !_writeFailed && epoch == _foregroundEpoch &&
+          status == _nativeStatusRevision && save == _saveRevision;
+      void interrupted() => _showNotice(tt(
+          'Состояние изменилось. Восстановление отменено.',
+          'State changed. Restore cancelled.'));
+      if (!current()) return;
       plain = await _widgetChannel.invokeMethod<Uint8List>('openBackup',
           {'data': sealed, 'password': password});
       if (plain == null) throw StateError('Decryption failed');
-      if (!_canManageSubscriptions || !_idle) return;
+      if (!current()) return interrupted();
       final merge = stageBackup(plain, _profiles, _subscriptions);
-      for (final item in merge.imported) {
-        if (!_canManageSubscriptions || !_foreground || !_idle) return;
-        await _vpn.checkConfig(item.config);
+      // The preview and native configuration checks need no raw backup bytes.
+      plain.fillRange(0, plain.length, 0);
+      plain = null;
+      if (!merge.hasChanges) {
+        _showNotice(tt('Все данные копии уже сохранены. Изменений нет.',
+            'Backup already merged. Nothing changed.'));
+        return;
       }
-      if (!mounted || !_idle) return;
+      for (final item in merge.imported) {
+        if (!current()) return interrupted();
+        try {
+          await _vpn.checkConfig(item.config).timeout(const Duration(seconds: 5));
+        } on TimeoutException {
+          _showNotice(tt('Проверка заняла слишком много времени. Восстановление отменено.',
+              'Validation timed out. Restore cancelled.'));
+          return;
+        }
+      }
+      if (!mounted) return;
+      if (!current()) return interrupted();
       final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
         title: Text(tt('Восстановить копию?', 'Restore backup?')),
         content: SingleChildScrollView(child: Text(tt(
-          'Новых серверов ${merge.addedProfiles}, подписок ${merge.addedSources}. Избранное объединится. Текущий выбор и настройки сохранятся. Автообновление новых подписок выключено.',
-          'New servers ${merge.addedProfiles}, subscriptions ${merge.addedSources}. Favorites will merge. Local selection and settings stay unchanged. New sources have auto-refresh off.'))),
+          'Новых серверов ${merge.addedProfiles}, подписок ${merge.addedSources}.\n'
+          'Уже в библиотеке — ${merge.existingProfiles}.\n'
+          'Новых отметок в избранном — ${merge.addedFavorites}.\n\n'
+          'Текущий выбор и настройки сохранятся. Автообновление новых подписок выключено.',
+          'New servers ${merge.addedProfiles}, subscriptions ${merge.addedSources}.\n'
+          'Already in library — ${merge.existingProfiles}.\n'
+          'New favorites — ${merge.addedFavorites}.\n\n'
+          'Local selection and settings stay unchanged. New sources have auto-refresh off.'))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Восстановить', 'Restore'))),
         ]));
-      if (confirmed != true || !_canManageSubscriptions || !_idle || !_foreground) return;
-      if (!await _commitLibrary(merge.library, sources: merge.sources)) return;
+      if (confirmed != true) return;
+      if (!current() || !await _commitLibrary(merge.library, sources: merge.sources)) {
+        return interrupted();
+      }
       if (mounted) _showNotice(tt('Копия восстановлена. Подключение только вручную.',
           'Backup restored. Connect manually when ready.'));
     } on PlatformException catch (error) {
@@ -1873,12 +1906,53 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  // A favorite is metadata. Never pause the selected tunnel or reset its
+  // recovery policy, and never let a preference save publish a rejected star.
+  bool get _canFavorite => _canManageSubscriptions && !_busy && _foreground &&
+      !_writeFailed && !_resumeStatusUnconfirmed && (_connected || !_recovery.armed);
+
+  Future<void> _toggleFavorite(LocalProfile item, {void Function(String?)? refresh}) async {
+    if (!_canFavorite || !_profiles.items.contains(item)) return;
+    String? error;
+    await _run(() async {
+      refresh?.call(null);
+      final staged = _profiles.fork()..toggleFavorite(item);
+      try {
+        if (_android) {
+          await _saveProfiles(staged: staged);
+        } else {
+          setState(() => _profiles.replaceFrom(staged));
+        }
+      } catch (_) {
+        error = tt('Избранное не изменено. Повторите попытку.',
+            'Favorites unchanged. Please try again.');
+        if (mounted) setState(() => _message = error!);
+      }
+    }, metadataOnly: true);
+    if (mounted) refresh?.call(error);
+  }
+
+  Widget _favoriteButton(LocalProfile item, {void Function(String?)? refresh}) {
+    final active = _profiles.isFavorite(item);
+    final label = active ? tt('Убрать из избранного', 'Remove favorite')
+        : tt('В избранное', 'Add favorite');
+    final toggle = _canFavorite ? () => _toggleFavorite(item, refresh: refresh) : null;
+    return Semantics(
+      container: true, excludeSemantics: true, button: true, toggled: active,
+      enabled: toggle != null, label: label, onTap: toggle,
+      child: IconButton(tooltip: label, onPressed: toggle,
+        icon: Icon(active ? Icons.star_rounded : Icons.star_border_rounded,
+          color: active ? Theme.of(context).colorScheme.primary : null)),
+    );
+  }
+
   Future<void> _chooseProfile() async {
     if (!_canManageSubscriptions || _busy) return;
     final items = _profiles.items;
     final recommended = _smartHistory.recommend(items.where((p) => !TrialPreview.isSample(p.config)).toList());
     var search = '';
     var favoritesOnly = false;
+    String? favoriteError;
     var sort = ServerSort.favorites;
     String? flag;
     final flags = items.map((item) => profileCountryFlag(item.label)).whereType<String>().toSet().toList()..sort();
@@ -1886,7 +1960,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       showDragHandle: true, isScrollControlled: true,
       builder: (sheetContext) => StatefulBuilder(builder: (context, updateSheet) => SafeArea(child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * .82),
-        child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
+        child: AbsorbPointer(absorbing: _busy, child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(16), children: [
           Text(tt('VPN-профили', 'VPN profiles'), style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Text(_android ? tt('Профили сохраняются в защищённом хранилище Android.', 'Profiles are saved in encrypted Android storage.') : tt('Профили хранятся только в памяти приложения.', 'Profiles are stored in app memory only.')),
@@ -1934,6 +2008,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             Text(tt('Страны определены по флагам в названиях профилей, не по IP.', 'Countries are based on flags in profile names, not IP location.'),
               style: Theme.of(context).textTheme.bodySmall),
           ],
+          if (favoriteError != null)
+            Semantics(liveRegion: true, child: Text(favoriteError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error))),
           if (visibleServers(_profiles, _smartHistory, search: search,
               favoritesOnly: favoritesOnly, sort: sort, flag: flag).isEmpty)
             Padding(padding: const EdgeInsets.all(12),
@@ -1942,15 +2019,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               favoritesOnly: favoritesOnly, sort: sort, flag: flag))
             ListTile(
               key: ObjectKey(item),
-              trailing: IconButton(
-                icon: Icon(_profiles.isFavorite(item) ? Icons.star : Icons.star_border),
-                tooltip: _profiles.isFavorite(item) ? tt('Убрать из избранного', 'Remove favorite') : tt('В избранное', 'Add favorite'),
-                onPressed: _busy || !_idle || _storeFailed ? null : () {
-                  if (!mounted || _busy || !_idle || !_profiles.items.contains(item)) return;
-                  setState(() => _profiles.toggleFavorite(item));
-                  updateSheet(() {});
-                  unawaited(_saveProfiles());
-                }),
+              trailing: _favoriteButton(item, refresh: (error) {
+                if (context.mounted) updateSheet(() => favoriteError = error);
+              }),
               leading: Icon(identical(item, _profiles.selected) ? Icons.check_circle : Icons.public),
               title: Text(item.label),
               subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей успешной проверки', 'No recent successful test') : tt('HTTPS: ${_smartHistory.median(item)!.inMilliseconds} мс', 'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms')),
@@ -1992,7 +2063,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Navigator.pop(sheetContext);
               if (mounted && _canManageSubscriptions) unawaited(_run(_importSubscription));
             }),
-        ]),
+        ])),
       ))),
     );
   }
@@ -2338,9 +2409,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             if (_profile != null) InkWell(borderRadius: BorderRadius.circular(20),
               onTap: _canManageSubscriptions && !_busy ? _chooseProfile : null,
               child: _panel(Row(children: [
-              Container(width: 46, height: 46, decoration: BoxDecoration(
+              Container(width: 48, height: 48, decoration: BoxDecoration(
                 color: dark ? const Color(0xff272a32) : const Color(0xffedf0f3), borderRadius: BorderRadius.circular(13)),
-                child: Icon(Icons.public, color: ttMuted(context))),
+                child: _favoriteButton(_profiles.selected!)),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(tt('СЕРВЕР', 'SERVER'), style: TextStyle(fontSize: 10, color: ttMuted(context), letterSpacing: 1)),

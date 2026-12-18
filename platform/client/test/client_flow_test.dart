@@ -195,6 +195,107 @@ void main() {
     await tester.pump(const Duration(milliseconds: 450));
   }
 
+  Future<void> openList(WidgetTester tester) async {
+    await tapSetting(tester, 'Все серверы · 1');
+    await tester.pumpAndSettle();
+    expect(find.text('VPN-профили'), findsOneWidget);
+  }
+
+  for (final success in [true, false]) {
+    testWidgets('favorite stays committed during a pending write ($success)',
+        (tester) async {
+      final original = snapshot();
+      saved = jsonEncode(original);
+      delayedWrite = Completer<bool>();
+      await start(tester);
+      await openList(tester);
+      final remove = find.byTooltip('Убрать из избранного').last;
+      await tester.ensureVisible(remove);
+      await tester.pumpAndSettle();
+      await tester.tap(remove);
+      await tester.pump();
+      expect(writes, 1);
+      expect(find.byTooltip('В избранное'), findsNothing);
+      expect(saved, jsonEncode(original));
+      // Leave the sheet and change appearance while encrypted storage is busy.
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('VPN-профили'), findsNothing);
+      await tester.tap(find.byIcon(Icons.tune).last);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tapSetting(tester, 'Компактный главный экран');
+      expect(writes, 1);
+      delayedWrite!.complete(success);
+      await tester.pumpAndSettle();
+      expect(writes, 2);
+      final persisted = jsonDecode(saved!);
+      expect(persisted['compact'], isTrue);
+      expect(persisted['library']['items'].single['favorite'] == true, !success);
+      expect(persisted['library']['selected'], 0);
+      expect(persisted['subscriptions'], original['subscriptions']);
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await start(tester);
+      expect(find.byTooltip(success ? 'В избранное' : 'Убрать из избранного'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('favorite filter keeps the row after a failed save and allows retry',
+      (tester) async {
+    final original = jsonEncode(snapshot());
+    saved = original;
+    await start(tester);
+    await openList(tester);
+    await tester.tap(find.text('Только избранные'));
+    await tester.pumpAndSettle();
+    for (final reject in [true, false]) {
+      failSave = reject;
+      final remove = find.byTooltip('Убрать из избранного').last;
+      await tester.ensureVisible(remove);
+      await tester.pumpAndSettle();
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      if (reject) {
+        expect(saved, original);
+        expect(find.text('Серверы не найдены'), findsNothing);
+        expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('Избранное не изменено. Повторите попытку.')), findsOneWidget);
+      }
+    }
+    expect(find.text('Серверы не найдены'), findsOneWidget);
+    expect(writes, 2);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('dashboard favorite has one action and ignores double taps',
+      (tester) async {
+    final original = snapshot();
+    saved = jsonEncode(original);
+    delayedWrite = Completer<bool>();
+    await start(tester);
+    final remove = find.byTooltip('Убрать из избранного');
+    await tester.ensureVisible(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.tap(remove);
+    await tester.pump();
+    expect(writes, 1);
+    expect(saved, jsonEncode(original));
+    delayedWrite!.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('VPN-профили'), findsNothing);
+    expect(find.byTooltip('В избранное'), findsOneWidget);
+    expect(jsonDecode(saved!)['library']['items'].single['favorite'], isNull);
+    tester.semantics.tap(find.semantics.byLabel('В избранное'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(saved!)['library'], original['library']);
+    expect(writes, 2);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final action in ['toggle', 'edit', 'forget']) {
     for (final success in [true, false]) {
       testWidgets('subscription $action is atomic with a preference save ($success)',

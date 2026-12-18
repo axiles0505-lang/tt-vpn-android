@@ -592,6 +592,29 @@ void main() {
     await finish(tester, 1);
   });
 
+  for (final fail in [true, false]) {
+    testWidgets('favorite while connected preserves the active session and retry ($fail)',
+        (tester) async {
+      startResult = connected;
+      rejectWrite = fail;
+      await launch(tester);
+      final add = find.byTooltip('В избранное');
+      await tester.ensureVisible(add);
+      await tester.pumpAndSettle();
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(writes, 1);
+      expect(starts, 1);
+      expect(stops, 0);
+      expect(find.byTooltip(fail ? 'В избранное' : 'Убрать из избранного'), findsOneWidget);
+      await emit(tester, networkError);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(stops, 0);
+      await finish(tester, 2);
+    });
+  }
+
   testWidgets('standard disconnect disarms subsequent network errors',
       (tester) async {
     startResult = connected;

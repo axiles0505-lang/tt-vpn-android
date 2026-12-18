@@ -72,8 +72,8 @@ jobs:
               grep 'certificate SHA-256 digest:' signer.txt | awk '{print $NF}' > cert.sha256
               test -s cert.sha256
               "$tools/aapt" dump badging "$apk" > metadata.txt
-              grep -F "package: name='com.ttvpn.platform.preview45' " metadata.txt | cut -d' ' -f1-4 > identity.txt
-              grep -F "application-label:'TT VPN Test 45'" metadata.txt
+              grep -F "package: name='com.ttvpn.platform.preview46' " metadata.txt | cut -d' ' -f1-4 > identity.txt
+              grep -F "application-label:'TT VPN Test 46'" metadata.txt
             )
           done
           cmp package/identity.txt companion/identity.txt
@@ -87,7 +87,7 @@ jobs:
           sdk="$ANDROID_HOME"
           export PATH="$sdk/cmdline-tools/latest/bin:$sdk/platform-tools:$sdk/emulator:$PATH"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
-          sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log"
+          bash platform/qa/install_emulator_sdk.sh
           if [[ ! -w /dev/kvm ]]; then
             sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           fi

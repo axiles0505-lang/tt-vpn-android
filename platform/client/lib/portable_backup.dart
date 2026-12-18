@@ -32,9 +32,13 @@ class BackupMerge {
   final SubscriptionCatalog sources;
   final int addedProfiles;
   final int addedSources;
+  final int addedFavorites;
   final List<LocalProfile> imported;
+  int get existingProfiles => imported.length - addedProfiles;
+  bool get hasChanges =>
+      addedProfiles > 0 || addedSources > 0 || addedFavorites > 0;
   const BackupMerge(this.library, this.sources, this.addedProfiles,
-      this.addedSources, this.imported);
+      this.addedSources, this.addedFavorites, this.imported);
 }
 
 /// Called only after authenticated decryption. Keep local selection and local
@@ -54,13 +58,16 @@ BackupMerge stageBackup(
   final staged = current.fork();
   final catalog = SubscriptionCatalog()
     ..restore(sources.snapshot(current), staged);
+  var addedFavorites = 0;
   final mapping = <LocalProfile, LocalProfile>{};
   for (final item in incoming.items) {
     checkProfileSafety(item.config);
     final local = staged.add(item.label, item.config);
     mapping[item] = local;
-    if (incoming.isFavorite(item) && !staged.isFavorite(local))
+    if (incoming.isFavorite(item) && !staged.isFavorite(local)) {
       staged.toggleFavorite(local);
+      addedFavorites++;
+    }
   }
   final selection = current.selected ?? mapping[incoming.selected];
   if (selection != null) staged.select(selection);
@@ -76,5 +83,6 @@ BackupMerge stageBackup(
       catalog,
       staged.items.length - current.items.length,
       catalog.sources.length - sources.sources.length,
+      addedFavorites,
       incoming.items);
 }

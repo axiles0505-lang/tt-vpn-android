@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from backup_smoke import (APP, FILE, check_device, confirmed_action, password_fields,
+from backup_smoke import (APP, FILE, check_device, confirmed_action, favorite_button, password_fields,
                           picker_target, restored_home, verify_envelope)
 
 
@@ -61,7 +61,10 @@ class BackupChecks(unittest.TestCase):
             <node package="{APP}" content-desc="Восстановить" clickable="true" enabled="true"/>
         </hierarchy>''')
         self.assertIsNone(confirmed_action(tree, "Восстановить"))
-        ET.SubElement(tree, "node", package=APP, text="Новых серверов 1, подписок 0")
+        summary = ET.SubElement(tree, "node", package=APP, text="Новых серверов 1, подписок 0.")
+        self.assertIsNone(confirmed_action(tree, "Восстановить"))
+        summary.set("text", "Новых серверов 1, подписок 0. Уже в библиотеке — 0. Новых отметок в избранном — 1.")
+        self.assertIsNone(confirmed_action(tree, "Восстановить", existing=True))
         self.assertIs(confirmed_action(tree, "Восстановить"), tree[1])
         tree[1].set("enabled", "false")
         self.assertIsNone(confirmed_action(tree, "Восстановить"))
@@ -80,3 +83,35 @@ class BackupChecks(unittest.TestCase):
         tree[2].set("text", "Все серверы · 1")
         tree[1].set("text", "VPN подключён")
         self.assertIsNone(restored_home(tree))
+
+    def test_preview_counts_when_only_a_favorite_is_new(self):
+        tree = ET.fromstring(f'''<hierarchy>
+            <node package="{APP}" text="Новых серверов 0, подписок 0. Уже в библиотеке — 1. Новых отметок в избранном — 1."/>
+            <node package="{APP}" text="Восстановить" clickable="true" enabled="true"/>
+        </hierarchy>''')
+        self.assertIsNone(confirmed_action(tree, "Восстановить"))
+        self.assertIs(confirmed_action(tree, "Восстановить", existing=True), tree[1])
+        tree[0].set("text", tree[0].get("text")[:-2] + "10.")
+        self.assertIsNone(confirmed_action(tree, "Восстановить", existing=True))
+
+    def test_favorite_button_requires_an_unambiguous_enabled_action_and_idle_home(self):
+        tree = ET.fromstring(f'''<hierarchy>
+            <node package="{APP}" text="VPN отключён"/>
+            <node package="{APP}" text="Все серверы · 1"/>
+            <node package="{APP}" text="TTDemo"/>
+            <node package="{APP}" content-desc="В избранное" clickable="true" enabled="true"/>
+        </hierarchy>''')
+        self.assertIs(favorite_button(tree, False), tree[3])
+        self.assertIsNone(favorite_button(tree, True))
+        tree[3].set("content-desc", "Убрать из избранного")
+        self.assertIs(favorite_button(tree, True), tree[3])
+        for attr, value in (("package", "other"), ("enabled", "false"), ("clickable", "false")):
+            before = tree[3].get(attr)
+            tree[3].set(attr, value)
+            self.assertIsNone(favorite_button(tree, True))
+            tree[3].set(attr, before)
+        tree[0].set("text", "VPN подключён")
+        self.assertIsNone(favorite_button(tree, True))
+        tree[0].set("text", "VPN отключён")
+        ET.SubElement(tree, "node", **tree[3].attrib)
+        self.assertIsNone(favorite_button(tree, True))
