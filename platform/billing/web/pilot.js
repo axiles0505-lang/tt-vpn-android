@@ -23,12 +23,16 @@
   }
   function show(state) {
     ui("gate").hidden = true; ui("account").hidden = false; ui("message").textContent = "";
-    ui("state").textContent = state.requested ? "Заявка получена" : "Приглашение принято";
-    ui("info").textContent = state.requested ? "Заявка сохранена. Пока она рассматривается, повторять её не нужно."
-      : "Кабинет открыт. Чтобы запросить доступ для одного тестового устройства, оставьте заявку.";
+    const copy = {
+      pending: ["Заявка получена", "Заявка сохранена. Пока она рассматривается, повторять её не нужно."],
+      approved: ["Заявка одобрена", "Организатор принял устройство на проверку. VPN-профиль ещё не выдан."],
+      retry: ["Заявка возвращена", "Уточните у организатора, какое устройство участвует в пилоте. После этого заявку можно отправить заново."]
+    }[state.review] || ["Приглашение принято", "Кабинет открыт. Чтобы запросить доступ для одного тестового устройства, оставьте заявку."];
+    ui("state").textContent = copy[0]; ui("info").textContent = copy[1];
     ui("expires").textContent = "Участие в пилоте до " +
       new Date(state.expires * 1000).toLocaleString("ru-RU") + ".";
-    ui("submitRequest").hidden = state.requested; ui("cancel").hidden = !state.requested;
+    ui("submitRequest").textContent = state.review === "retry" ? "Отправить заново" : "Оставить заявку";
+    ui("submitRequest").hidden = state.requested && state.review !== "retry"; ui("cancel").hidden = !state.requested;
   }
   async function run(work, failText) {
     if (busy) return;
