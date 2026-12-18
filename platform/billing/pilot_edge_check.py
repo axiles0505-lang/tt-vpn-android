@@ -229,6 +229,44 @@ def check(nginx, managed=False, site_only=False):
             status, _, info = send("/pilot/api/web/status", headers=browser)
             require(status == 200 and json.loads(info)["requested"] is True,
                     "site-only invitation or saved request stopped working")
+            # Rehearse the operator's logical archive CLI, never restore live SQLite.
+            original_ticket = pilot.pending_requests()[0][0]
+            pilot.decide(original_ticket, "approved")
+            archive_cli = [sys.executable, "-B", str(script.with_name("pilot_intake_archive.py"))]
+            archive = root / "synthetic-intake.json"
+            checksum = subprocess.run([*archive_cli, "save", str(state), str(archive)],
+                                      check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+            pilot.revoke(owner)  # Simulate a revocation *after* taking the snapshot.
+            stop_upstream(upstream)
+            restored = root / "restored-state"
+            subprocess.run([*archive_cli, "restore-quarantined", str(archive), checksum, str(restored)],
+                           check=True, capture_output=True, timeout=10)
+            start_args[start_args.index("--state-dir") + 1] = str(restored)
+            start_upstream()
+            require(send("/pilot/")[0] == 200, "restored cabinet did not open")
+            require(send("/pilot/api/web/status", headers=browser)[0] == 403,
+                    "restored cabinet accepted an old browser session")
+            require(send(enter, method="POST", body={"invite":denied_code}, headers={"Origin":origin})[0] == 403,
+                    "restored cabinet accepted an old unused invitation")
+            recovered = Pilot(restored / "private-pilot.sqlite")
+            require(not recovered.pending_requests(), "historical request entered the live queue")
+            fresh_member, new_invite = recovered.invite()
+            status, new_headers, _ = send(enter, method="POST", body={"invite":new_invite}, headers={"Origin":origin})
+            require(status == 200 and new_headers.get("Set-Cookie"), "fresh invitation failed after recovery")
+            fresh_browser = {"Cookie":new_headers["Set-Cookie"].split(";",1)[0], "Origin":origin}
+            status, _, info = send("/pilot/api/web/status", headers=fresh_browser)
+            require(status == 200 and json.loads(info)["requested"] is False
+                    and json.loads(info)["review"] is None, "fresh participant inherited a historic request")
+            status, _, info = send("/pilot/api/web/request", method="POST", body={}, headers=fresh_browser)
+            require(status == 200 and json.loads(info)["review"] == "pending", "new request was not pending")
+            queue = recovered.pending_requests()
+            require(len(queue) == 1 and queue[0][1] == fresh_member and queue[0][0] != original_ticket,
+                    "fresh request did not get independent operator review")
+            records = json.loads((restored / "history-only.json").read_bytes())["historical_requests"]
+            require(len(records) == 1 and records[0][0] == original_ticket and records[0][2] == "approved",
+                    "operator history did not retain the old approved request")
+            print("PASS quarantine recovery via HTTPS: prior approval historical only; old access denied;")
+            print("new independent invitation opened an empty cabinet and created a distinct pending request")
             print("PASS site-only HTTPS: invitation without Telegram, protected session and request status;")
             print("Mini App did not issue a session; no bot-token file supplied")
             return
