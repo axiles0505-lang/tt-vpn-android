@@ -62,6 +62,10 @@ def restored_copy(ledger):
                 # Sessions may have been revoked since a snapshot was made.
                 if "sessions_v1" in tables:
                     copy.execute("DELETE FROM sessions_v1")
+                if "trial_peer_attempts" in tables:
+                    # The original workers cannot finish on the restored copy.
+                    # Make abandoned attempts due, but preserve transport backoff.
+                    copy.execute("UPDATE trial_peer_attempts SET leased=0,available='' WHERE leased=1")
                 if "activation_claims" in tables:
                     # Invalidate outstanding leases from the previous process.
                     # Retain transport backoff, manual holds and attempt counts.

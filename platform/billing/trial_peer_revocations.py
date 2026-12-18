@@ -4,7 +4,8 @@ There is no network transport and no live panel adapter. Only an internal,
 authorized device replacement may enqueue a binding. A confirmed row means a
 fixture read-back observed the exact peer disabled with no active sessions.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import timedelta
 import secrets
 
 from sqlite_ledger import utc
@@ -12,14 +13,14 @@ from sqlite_ledger import utc
 
 @dataclass(frozen=True)
 class PeerBinding:
-    account: str
-    handle: str
-    peer_id: str
+    account: str = field(repr=False)
+    handle: str = field(repr=False)
+    peer_id: str = field(repr=False)
 
 
 @dataclass(frozen=True)
 class PeerObservation:
-    peer_id: str
+    peer_id: str = field(repr=False)
     enabled: bool
     active_connections: int
 
@@ -34,6 +35,11 @@ class TrialPeerRevocations:
             db.execute("""CREATE TABLE IF NOT EXISTS trial_peer_revoke_outbox (
                 peer TEXT PRIMARY KEY NOT NULL REFERENCES trial_peer_bindings(peer),
                 requested TEXT NOT NULL, confirmed TEXT)""")
+            # A separate table also handles queues created before leases existed.
+            db.execute("""CREATE TABLE IF NOT EXISTS trial_peer_attempts (
+                peer TEXT PRIMARY KEY REFERENCES trial_peer_revoke_outbox(peer) ON DELETE CASCADE,
+                attempt INTEGER NOT NULL CHECK(attempt>0),
+                available TEXT NOT NULL, leased INTEGER NOT NULL CHECK(leased IN (0,1)))""")
 
     def bind_for_trial(self, account, handle):
         """Generate a fresh immutable fixture identity for this installation."""
@@ -66,22 +72,45 @@ class TrialPeerRevocations:
         return [PeerBinding(*row) for row in rows]
 
     def process_next(self, disable_fixture, observe_fixture):
-        """Fixture-only callbacks. A retry may disable the same immutable peer twice."""
-        queued = self.pending()
-        if not queued:
-            return "idle"
-        job = queued[0]
-        try:
-            disable_fixture(job.peer_id)
-            seen = observe_fixture(job.peer_id)
-        except OSError:
-            return "pending"
-        if (not isinstance(seen, PeerObservation) or seen.peer_id != job.peer_id
-                or seen.enabled is not False or type(seen.active_connections) is not int
-                or seen.active_connections != 0):
-            return "pending"
+        """Claim one due peer. Callbacks run outside the write transaction.
+
+        A timeout may leave a disabled peer pending. Disabling the same immutable
+        fixture again must be safe. Never accept a reply from an expired attempt.
+        """
         with self.sessions.ledger.transaction() as db:
+            now = utc(self.sessions.clock())
+            row = db.execute("""SELECT q.peer, COALESCE(a.attempt,0)+1,
+                    COALESCE(a.available,q.requested) AS due
+                FROM trial_peer_revoke_outbox q LEFT JOIN trial_peer_attempts a ON a.peer=q.peer
+                WHERE q.confirmed IS NULL ORDER BY due,q.requested,q.peer LIMIT 1""").fetchone()
+            if row is None:
+                return "idle"
+            peer, attempt, due = row
+            if due > now.isoformat():
+                return "pending"
+            db.execute("""INSERT INTO trial_peer_attempts VALUES (?,?,?,1)
+                ON CONFLICT(peer) DO UPDATE SET attempt=excluded.attempt,
+                available=excluded.available, leased=1""",
+                (peer, attempt, (now + timedelta(seconds=30)).isoformat()))
+        try:
+            disable_fixture(peer)
+            seen = observe_fixture(peer)
+        except OSError:
+            seen = None
+        with self.sessions.ledger.transaction() as db:
+            now = utc(self.sessions.clock())
+            if not db.execute("""SELECT 1 FROM trial_peer_attempts
+                    WHERE peer=? AND attempt=? AND leased=1 AND available>?""",
+                    (peer, attempt, now.isoformat())).fetchone():
+                return "pending"
+            if (not isinstance(seen, PeerObservation) or seen.peer_id != peer
+                    or seen.enabled is not False or type(seen.active_connections) is not int
+                    or seen.active_connections != 0):
+                delay = min(60, 5 * 2 ** min(attempt - 1, 4))
+                db.execute("UPDATE trial_peer_attempts SET leased=0,available=? WHERE peer=?",
+                           ((now + timedelta(seconds=delay)).isoformat(), peer))
+                return "pending"
             db.execute("""UPDATE trial_peer_revoke_outbox SET confirmed=?
-                WHERE peer=? AND confirmed IS NULL""",
-                (utc(self.sessions.clock()).isoformat(), job.peer_id))
+                WHERE peer=? AND confirmed IS NULL""", (now.isoformat(), peer))
+            db.execute("DELETE FROM trial_peer_attempts WHERE peer=?", (peer,))
         return "confirmed"

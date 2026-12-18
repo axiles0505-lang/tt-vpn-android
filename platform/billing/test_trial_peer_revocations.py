@@ -1,12 +1,16 @@
 """Gateway stand uses local socket pairs, not a tunnel or provider service."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import socket
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 
 from device_recovery import DeviceRecovery
+from device_sessions import DeviceSessions
+from staging_restore import restored_copy
 from store_demo import ACCOUNT, Trial
 from storefront import Buyer
 from trial_peer_revocations import PeerObservation, TrialPeerRevocations
@@ -72,6 +76,135 @@ class TrialPeerTests(unittest.TestCase):
         self.gateway.add(binding.peer_id)
         return binding, token
 
+    def replace_one(self, account=ACCOUNT):
+        lost, _ = self.add_peer(account)
+        self.recovery.redeem(self.recovery.issue_for_verified_account(account, lost.handle))
+        return lost
+
+    def test_unavailable_peer_does_not_block_a_second_account_or_retry_early(self):
+        first = self.replace_one()
+        self.now += timedelta(seconds=1)
+        other = self.replace_one("other-fictional-account")
+        stream, _ = self.gateway.connect(other.peer_id)
+        attempted = []
+
+        def selective(peer):
+            attempted.append(peer)
+            if peer == first.peer_id:
+                raise TimeoutError()
+            self.gateway.disable(peer)
+
+        self.assertEqual(self.queue.process_next(selective, self.gateway.observe), "pending")
+        reopened = TrialPeerRevocations(self.sessions)
+        self.assertEqual(reopened.process_next(selective, self.gateway.observe), "confirmed")
+        self.assertEqual(stream.recv(1), b"")
+        self.assertEqual(reopened.pending(), [first])
+        self.now += timedelta(seconds=4)
+        self.assertEqual(reopened.process_next(selective, self.gateway.observe), "pending")
+        self.assertEqual(attempted, [first.peer_id, other.peer_id])
+        self.now += timedelta(seconds=1)
+        self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(reopened.pending(), [])
+
+    def test_two_workers_and_a_late_answer_after_reclaim(self):
+        lost = self.replace_one()
+        entered, release = Event(), Event()
+        worker = TrialPeerRevocations(self.sessions)
+
+        def slow_read(peer):
+            seen = self.gateway.observe(peer)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            return seen
+
+        def unexpected(_):
+            self.fail("An active attempt must not be issued twice")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            slow = pool.submit(self.queue.process_next, self.gateway.disable, slow_read)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(worker.process_next(unexpected, unexpected), "pending")
+                self.now += timedelta(seconds=30)
+                self.assertEqual(worker.process_next(self.gateway.disable, lambda _: None), "pending")
+            finally:
+                release.set()
+            self.assertEqual(slow.result(timeout=3), "pending")
+        self.assertEqual(worker.pending(), [lost])
+        self.now += timedelta(seconds=10)
+        self.assertEqual(worker.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+
+    def test_restore_clears_an_interrupted_lease_but_keeps_failure_delay(self):
+        first = self.replace_one()
+        self.now += timedelta(seconds=1)
+        second = self.replace_one()
+        self.assertEqual(self.queue.process_next(self.gateway.disable, lambda _: None), "pending")
+
+        def interrupted(_):
+            raise RuntimeError("Simulated interruption after disable")
+
+        with self.assertRaises(RuntimeError):
+            self.queue.process_next(self.gateway.disable, interrupted)
+        with restored_copy(self.sessions.ledger) as restored:
+            copy = TrialPeerRevocations(DeviceSessions(restored, lambda: self.now, 20))
+            self.assertEqual(copy.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+            self.assertEqual(copy.pending(), [first])
+            self.assertEqual(copy.process_next(self.gateway.disable, self.gateway.observe), "pending")
+            self.now += timedelta(seconds=5)
+            self.assertEqual(copy.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(self.queue.pending(), [first, second])
+
+    def test_expired_reply_cannot_confirm_without_a_fresh_observation(self):
+        lost = self.replace_one()
+
+        def delayed(peer):
+            self.now += timedelta(seconds=30)
+            return self.gateway.observe(peer)
+
+        self.assertEqual(self.queue.process_next(self.gateway.disable, delayed), "pending")
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+
+    def test_database_failure_after_disable_requires_readback_on_retry(self):
+        lost = self.replace_one()
+        stream, _ = self.gateway.connect(lost.peer_id)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER reject_confirmation BEFORE UPDATE OF confirmed
+                ON trial_peer_revoke_outbox BEGIN SELECT RAISE(ABORT, 'fixture failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.queue.process_next(self.gateway.disable, self.gateway.observe)
+        self.assertEqual(stream.recv(1), b"")
+        self.assertEqual(self.queue.pending(), [lost])
+        with self.sessions.ledger.transaction() as db:
+            db.execute("DROP TRIGGER reject_confirmation")
+        self.now += timedelta(seconds=30)
+        reopened = TrialPeerRevocations(self.sessions)
+        self.assertEqual(reopened.process_next(self.gateway.disable, lambda _: None), "pending")
+        self.now += timedelta(seconds=10)
+        self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "idle")
+
+    def test_preexisting_outbox_and_capped_retries(self):
+        lost = self.replace_one()
+        with self.sessions.ledger.transaction() as db:
+            # Reproduce the original schema on this disposable database only.
+            db.execute("DROP TABLE trial_peer_attempts")
+        queue = TrialPeerRevocations(self.sessions)
+        calls = []
+
+        def offline(peer):
+            calls.append(peer)
+            raise TimeoutError()
+
+        for count, seconds in enumerate((5, 10, 20, 40, 60, 60), 1):
+            self.assertEqual(queue.process_next(offline, self.gateway.observe), "pending")
+            self.now += timedelta(seconds=seconds - 1)
+            self.assertEqual(queue.process_next(offline, self.gateway.observe), "pending")
+            self.assertTrue(calls == [lost.peer_id] * count)
+            self.now += timedelta(seconds=1)
+        self.assertEqual(queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+
     def test_disconnects_held_stream_and_preserves_other_and_newer_paid_access(self):
         self.pay("a", 0)
         lost, old_session = self.add_peer()
@@ -119,9 +252,12 @@ class TrialPeerTests(unittest.TestCase):
                             PeerObservation(lost.peer_id, True, 0),
                             PeerObservation(lost.peer_id, False, 1),
                             PeerObservation(lost.peer_id, False, False)):
+            self.now += timedelta(seconds=60)
             self.assertEqual(reopened.process_next(lambda _: None, lambda _: observation), "pending")
+        self.now += timedelta(seconds=60)
         self.assertEqual(reopened.process_next(self.gateway.disable, timeout), "pending")
         self.assertEqual(reopened.pending(), [lost])
+        self.now += timedelta(seconds=60)
         self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
 
     def test_failed_replacement_rolls_back_both_session_and_revocation(self):
