@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark"><title>Закрытый пилот · TT VPN</title>
+<link rel="stylesheet" href="/pilot/pilot.css"><!--SDK--></head><body data-channel="CHANNEL">
+<header><span class="mark" aria-hidden="true">TT</span><strong>TT VPN</strong><span id="channel">Сайт</span></header>
+<main><p class="eyebrow">Закрытый пилот</p><h1>Личный кабинет</h1>
+<p class="lead">Оставьте заявку на подключение тестового устройства. Это не покупка подписки.</p>
+<section id="gate" hidden><h2>Вход по приглашению</h2>
+<p>Введите одноразовый код, полученный от организатора. Он действует 15 минут.</p>
+<form id="entry"><label for="invite">Код приглашения</label><input id="invite" type="password" maxlength="43" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+<button>Открыть кабинет</button></form></section>
+<section id="account" hidden><span class="eyebrow">Ваш доступ</span><h2 id="state"></h2>
+<p id="info"></p><p id="expires"></p><div class="buttons"><button id="submitRequest">Оставить заявку</button>
+<button id="cancel" class="secondary">Отменить заявку</button><button id="refresh" class="secondary">Обновить</button></div>
+<button id="logout" class="link">Выйти из кабинета</button></section>
+<p id="message" role="status" aria-live="polite"></p>
+<footer>В пилоте нет оплаты, автопродления и автоматической выдачи VPN-профилей.</footer>
+<noscript>Для кабинета нужен JavaScript. Включите его и снова откройте приглашение.</noscript>
+</main><script src="/pilot/pilot.js"></script></body></html>

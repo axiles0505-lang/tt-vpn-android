@@ -1,0 +1,109 @@
+"""Private mobile website and Mini App against a real local HTTPS listener.
+Only Telegram's client bridge and invitation credentials are fixtures; no external calls.
+"""
+from pathlib import Path
+from shutil import which
+import socket
+import ssl
+from urllib.request import urlopen
+import subprocess
+import sys
+import time
+from tempfile import TemporaryDirectory
+from playwright.sync_api import sync_playwright
+from private_pilot import Pilot
+from test_private_pilot import SECRET, launch
+
+
+def check():
+    with TemporaryDirectory() as tmp:
+        root=Path(tmp); state=root/"private"; state.mkdir(mode=0o700)
+        p=Pilot(state/"private-pilot.sqlite")
+        member,code=p.invite(2,123456)
+        _,other=p.invite()
+        key,cert=root/"key.pem",root/"cert.pem"
+        subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
+                        "-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+                        "-keyout",str(key),"-out",str(cert)],check=True,capture_output=True)
+        secret=root/"test-bot";secret.write_bytes(SECRET);secret.chmod(0o600)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+        origin=f"https://127.0.0.1:{port}"
+        with subprocess.Popen([sys.executable,"-B",str(Path(__file__).with_name("private_pilot.py")),
+                    "--state-dir",str(state),"serve","--origin",origin,"--cert",str(cert),"--key",str(key),
+                    "--bot-token-file",str(secret),"--port",str(port)]) as process:
+            try:
+                for _ in range(100):
+                    if process.poll() is not None: raise RuntimeError("local pilot exited")
+                    try:
+                        with urlopen(origin+"/pilot/",context=ssl.create_default_context(cafile=str(cert)),timeout=1) as resp:
+                            assert resp.status==200
+                        break
+                    except OSError: time.sleep(.05)
+                with sync_playwright() as pw:
+                    exe=which("google-chrome") or which("chromium")
+                    browser=pw.chromium.launch(executable_path=exe)
+                    try:
+                        def mobile():
+                            c=browser.new_context(ignore_https_errors=True,viewport={"width":360,"height":780})
+                            c.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+                            return c
+                        web=mobile(); w=web.new_page();w.set_default_timeout(7000)
+                        w.goto(origin+"/pilot/");w.get_by_label("Код приглашения").fill(code)
+                        w.get_by_role("button",name="Открыть кабинет").click()
+                        w.get_by_role("heading",name="Приглашение принято").wait_for()
+                        w.get_by_role("button",name="Оставить заявку").click()
+                        w.get_by_role("heading",name="Заявка получена").wait_for()
+                        w.reload();w.get_by_role("heading",name="Заявка получена").wait_for()
+                        assert not w.evaluate("document.cookie")
+                        assert w.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        assert not w.get_by_role("button",name="Оплатить").count()
+                        print("Private website: one-use invitation, submit, refresh and HttpOnly session confirmed")
+
+                        mini=mobile(); m=mini.new_page();m.set_default_timeout(7000)
+                        # Stand in for the official bridge, never send real initData to any site.
+                        sdk="https://telegram.org/js/telegram-web-app.js"
+                        from json import dumps
+                        proof=launch(123456,int(time.time()),"linked")
+                        m.route(sdk,lambda route:route.fulfill(content_type="application/javascript",
+                            body="window.Telegram={WebApp:{ready(){},initData:"+dumps(proof)+"}}"))
+                        m.goto(origin+"/pilot/mini")
+                        m.get_by_role("heading",name="Заявка получена").wait_for()
+                        m.get_by_role("button",name="Отменить заявку").click()
+                        m.get_by_role("heading",name="Приглашение принято").wait_for()
+                        w.get_by_role("button",name="Обновить").click()
+                        w.get_by_role("heading",name="Приглашение принято").wait_for()
+                        assert not mini.cookies() and not m.evaluate("sessionStorage.length || localStorage.length")
+                        assert m.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        assert p.pending()==[]
+                        print("Mini App: independently signed launch, same request, cross-channel cancellation confirmed")
+
+                        b=mobile().new_page();b.goto(origin+"/pilot/")
+                        b.get_by_label("Код приглашения").fill(code);b.locator("form button").click()
+                        b.get_by_text("Код не принят.",exact=False).wait_for()
+                        b.get_by_label("Код приглашения").fill(other);b.locator("form button").click()
+                        b.get_by_role("heading",name="Приглашение принято").wait_for()
+                        w.get_by_role("button",name="Оставить заявку").click()
+                        w.get_by_role("heading",name="Заявка получена").wait_for()
+                        b.get_by_role("button",name="Обновить").click()
+                        b.get_by_role("heading",name="Приглашение принято").wait_for()
+                        p.revoke(member)
+                        for page in [w,m]:
+                            page.get_by_role("button",name="Обновить").click()
+                            page.locator("#account").wait_for(state="hidden")
+                        assert not p.pending()
+                        mini_replay=mobile().new_page()
+                        mini_replay.route(sdk,lambda route:route.fulfill(content_type="application/javascript",
+                            body="window.Telegram={WebApp:{ready(){},initData:"+dumps(proof)+"}}"))
+                        mini_replay.goto(origin+"/pilot/mini")
+                        mini_replay.get_by_text("Вход не подтверждён.",exact=False).wait_for()
+                        assert b.request.get(origin+"/sample/session").status==404
+                        assert b.request.get(origin+"/v1/me/checkout").status==404
+                        print("Both channels: isolation, reused invite denial, operator revocation and no checkout confirmed")
+                    finally:
+                        browser.close()
+            finally:
+                process.terminate()
+
+
+if __name__=="__main__": check()

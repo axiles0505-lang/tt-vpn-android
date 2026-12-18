@@ -1,7 +1,7 @@
 name: TT Platform renewal unit tests
 on:
   push:
-    branches: [platform-integration, tt-vpn-android-rc]
+    branches: [platform-integration, tt-vpn-android-rc, 'qa/private-pilot-entry']
     paths:
       - 'platform/billing/**'
       - '.github/workflows/platform-billing.yml'
@@ -37,3 +37,6 @@ jobs:
       - name: Exercise the exported storefront in offline Chrome
         working-directory: platform/billing
         run: python -B export_browser_check.py
+      - name: Check both invitation-only HTTPS pilot paths with Chrome
+        working-directory: platform/billing
+        run: python -B pilot_browser_check.py
