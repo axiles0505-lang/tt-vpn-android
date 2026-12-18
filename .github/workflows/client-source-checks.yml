@@ -34,10 +34,12 @@ jobs:
         run: |
           javac --release 17 -d "$RUNNER_TEMP/backup" tool/backup/*.java
           java -cp "$RUNNER_TEMP/backup" com.ttvpn.backup.BackupTest
-      - run: flutter pub get
+      - run: python tool/test_fetch_packages.py
+      - name: Fetch locked Flutter packages
+        run: python tool/fetch_packages.py
       - run: python tool/patch_widget_runtime.py --check-always-on
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter test
+      - run: flutter analyze --no-pub --no-fatal-infos
+      - run: flutter test --no-pub
       - name: Verify the one-time exchange and failure paths against the local store
         run: python3 -B ../billing/pairing_check.py
       - name: Reject stale imports and failed storage writes with a 0.14.3 library

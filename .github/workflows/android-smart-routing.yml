@@ -63,9 +63,11 @@ jobs:
         run: python tool/test_preview_identity.py
       - name: Generate native host
         run: python tool/prepare_host.py ${{ matrix.platform }}
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter test
+      - run: python tool/test_fetch_packages.py
+      - name: Fetch locked Flutter packages
+        run: python tool/fetch_packages.py
+      - run: flutter analyze --no-pub --no-fatal-infos
+      - run: flutter test --no-pub
       - run: python tool/patch_widget_runtime.py --check-always-on
       - name: Integrate Android widget runtime
         if: matrix.platform == 'android'
@@ -103,7 +105,7 @@ jobs:
           print("Live VPN traffic counters unavailable on pinned native core")
           PY
       - name: Android optimized release-mode development APK
-        run: flutter build apk --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview46
+        run: flutter build apk --no-pub --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview46
       - name: Verify APK contents and size
         shell: bash
         run: |
@@ -166,7 +168,7 @@ jobs:
           TT_CI_X64: '1'
         run: |
           set -euo pipefail
-          flutter build apk --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview46
+          flutter build apk --no-pub --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview46
           apk=build/app/outputs/flutter-apk/app-release.apk
           sha256sum "$apk" > emulator.sha256
           python - <<'PY'
