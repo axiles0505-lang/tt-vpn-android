@@ -1,4 +1,4 @@
-"""Verify removal only after the disposable pairing test. Never tap a VPN action."""
+"""Exercise the disposable preview after pairing. Never tap a VPN action."""
 import re
 from pathlib import Path
 from time import sleep
@@ -31,6 +31,10 @@ def confirmation(root, reset, label):
         return None
     if not reset and matching_node(root, "TTDemo") is None:
         return None
+    return exact_button(root, label)
+
+
+def exact_button(root, label):
     matches = [node for node in root.iter("node") if node.get("package") == APP
                and node.get("clickable") == node.get("enabled") == "true"
                and any(node.get(a, "").strip() == label for a in ("text", "content-desc"))]
@@ -98,6 +102,37 @@ def import_demo():
     print("Android document picker: cancelled then imported both demo profiles, VPN off")
 
 
+def routing_save(root):
+    if matching_node(root, "Ограничения по приложениям отключены") is None:
+        return None
+    return exact_button(root, "Сохранить")
+
+
+def exercise_routing():
+    check_device()
+    for save in (False, True):
+        wait_for(lambda root: expected_home(root, 2), "two offline demo profiles")
+        tap("Приложения")
+        # The second visit must still have the original mode after Back and a
+        # cold start. Select the dropdown text only inside the preview package.
+        tap_node(find_text("Только выбранные"))
+        tap_node(find_text("Все приложения"))
+        button = wait_for(routing_save, "unrestricted app mode and enabled save")
+        check_device()
+        if save:
+            tap_node(button)
+        else:
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_for(lambda root: expected_home(root, 2), "unchanged library after routing")
+        adb("shell", "am", "force-stop", APP)
+        launch_preview()
+    wait_for(lambda root: expected_home(root, 2), "same selected demo on cold start")
+    tap("Приложения")
+    wait_for(routing_save, "saved mode on cold start")
+    print("Android app routing: discarded draft, persisted confirmed mode and both demo profiles, VPN off")
+
+
 if __name__ == "__main__":
     exercise()
     import_demo()
+    exercise_routing()

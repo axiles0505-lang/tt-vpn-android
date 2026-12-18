@@ -2,7 +2,8 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from removal_smoke import APP, confirmation, exercise, expected_home, import_demo
+from removal_smoke import (APP, confirmation, exercise, exercise_routing, expected_home,
+                           import_demo, routing_save)
 from backup_smoke import picker_target
 
 
@@ -14,7 +15,25 @@ class RemovalGuards(unittest.TestCase):
                 exercise()
             with self.assertRaises(RuntimeError):
                 import_demo()
+            with self.assertRaises(RuntimeError):
+                exercise_routing()
             wait.assert_not_called()
+
+    def test_routing_needs_correct_mode_and_unique_enabled_save(self):
+        root = ET.fromstring(f"""<hierarchy>
+            <node package="{APP}" text="Режим VPN"/>
+            <node package="other" text="Сохранить" clickable="true" enabled="true"/>
+            <node package="{APP}" text="Сохранить (1)" clickable="true" enabled="true"/>
+            <node package="{APP}" content-desc="Сохранить" clickable="true" enabled="true"/>
+        </hierarchy>""")
+        self.assertIsNone(routing_save(root))
+        root[0].set("text", "Ограничения по приложениям отключены")
+        self.assertIs(routing_save(root), root[3])
+        root[3].set("enabled", "false")
+        self.assertIsNone(routing_save(root))
+        root[3].set("enabled", "true")
+        root[2].set("text", "Сохранить")
+        self.assertIsNone(routing_save(root))
 
     def test_exact_filename_for_the_document_picker(self):
         name = "TT-VPN-Demo-Servers.json"

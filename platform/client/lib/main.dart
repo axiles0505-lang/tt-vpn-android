@@ -41,7 +41,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.6 · TEST 42';
+const _version = '0.15.7 · TEST 43';
 
 void main() => runApp(const TTApp());
 
@@ -94,12 +94,20 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
+typedef _TunnelSettings = ({
+  NetworkOptions network,
+  ExtraNetwork extra,
+  AppRoutingChoice? routing,
+});
+
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   static const _widgetChannel = MethodChannel('com.ttvpn.platform/widget');
   final _vpn = SingBoxFlutter();
   StreamSubscription<VpnStatus>? _events;
   VpnStatus _status = const VpnStatus(state: VpnConnectionState.disconnected);
   int _nativeStatusRevision = 0;
+  int _lastStopConflict = 0;
+  int _foregroundEpoch = 0;
   bool _resumeStatusUnconfirmed = false;
   final _profiles = ProfileLibrary();
   String? get _profile => _profiles.selected?.config;
@@ -212,6 +220,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   bool _autoRecovery = false;
   bool _foreground = true;
+  Completer<void>? _permissionResume;
   Timer? _retryTimer;
   LocalProfile? _recoveryProfile;
   bool _checkingRetry = false;
@@ -273,7 +282,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   // and failure if a newer event or cancellation arrived in the meantime.
   Future<bool> _readActionStatus({bool retry = false}) async {
     final revision = _nativeStatusRevision;
-    bool current() => mounted && revision == _nativeStatusRevision &&
+    final epoch = _foregroundEpoch;
+    bool current() => mounted && epoch == _foregroundEpoch && revision == _nativeStatusRevision &&
         (!retry || _canRecover);
     try {
       final status = await _vpn.getStatus().timeout(const Duration(seconds: 5));
@@ -309,6 +319,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground && wasForeground && mounted) {
       setState(() {
+        _foregroundEpoch++;
         _stopTraffic();
         _probeEpoch++;
         _probe = null;
@@ -317,7 +328,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _probeAge.reset();
       });
     } else if (_foreground && !wasForeground) {
-      if (mounted && _ready) setState(() => _resumeStatusUnconfirmed = true);
+      if (mounted && (_ready || _busy)) setState(() => _resumeStatusUnconfirmed = true);
+      _finishPermissionWait();
       unawaited(_readStatusOnResume());
       unawaited(_pollTraffic());
     }
@@ -355,13 +367,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }).toList();
   }
 
-  Future<String?> _effectiveProfile() async {
+  Future<String?> _effectiveProfile({_TunnelSettings? draft}) async {
     final raw = _profile;
     if (raw == null || !_android) return raw;
     if (_storeFailed || _writeFailed) throw StateError('Routing storage unavailable');
     checkProfileSafety(raw);
-    final configured = applyExtraNetwork(applyNetworkOptions(raw, _networkOptions), _extraNetwork);
-    final routing = _routing;
+    final configured = applyExtraNetwork(
+        applyNetworkOptions(raw, draft?.network ?? _networkOptions),
+        draft?.extra ?? _extraNetwork);
+    final routing = draft == null ? _routing : draft.routing;
     if (routing == null) return configured;
     final installed = routing.mode == AppRoutingMode.all
       ? <String>{}
@@ -370,62 +384,66 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ownPackage: _appId);
   }
 
+  bool get _canEditTunnel => mounted && _android && _ready && !_busy &&
+      _foreground && _idle && !_resumeStatusUnconfirmed && !_storeFailed && !_writeFailed;
+
   Future<void> _editExtraNetwork() async {
-    if (!_android || !_ready || _busy || !_idle || _storeFailed || _profile == null) return;
+    if (!_canEditTunnel || _profile == null) return;
     final choice = await Navigator.of(context).push<ExtraNetwork>(MaterialPageRoute(
       builder: (_) => ExtraNetworkPage(initial: _extraNetwork)));
-    if (!mounted || choice == null || !_idle || _busy) return;
-    await _run(() async {
-      final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
-      if (cleared != true || !mounted || !_idle) return;
-      final old = _extraNetwork;
-      _extraNetwork = choice;
-      try {
-        final effective = await _effectiveProfile();
-        if (effective == null) throw StateError('Missing profile');
-        await _vpn.checkConfig(effective);
-        _applyStatus(await _vpn.getStatus());
-        if (!mounted || !_idle) { _extraNetwork = old; return; }
-      } catch (_) {
-        _extraNetwork = old;
-        if (mounted) setState(() => _message = tt('Движок не принял новые маршруты или прокси. Сохранены прежние параметры.',
-          'Core rejected routes or proxies. Previous settings retained.'));
-        return;
-      }
-      setState(() => _smartHistory.clear());
-      await _saveProfiles();
-    });
+    if (choice != null) await _saveTunnelSettings(extra: choice);
   }
 
   Future<void> _editNetworkOptions() async {
-    if (!_android || !_ready || _busy || !_idle || _storeFailed || _profile == null) return;
+    if (!_canEditTunnel || _profile == null) return;
     final choice = await Navigator.of(context).push<NetworkOptions>(
       MaterialPageRoute(builder: (_) => NetworkOptionsPage(initial: _networkOptions)));
-    if (choice == null || !mounted || !_idle || _busy) return;
+    if (choice != null) await _saveTunnelSettings(network: choice);
+  }
+
+  Future<void> _saveTunnelSettings({NetworkOptions? network, ExtraNetwork? extra,
+      AppRoutingChoice? routing}) async {
+    if (!_canEditTunnel) return;
+    final selected = _profiles.selected;
+    if (selected == null && routing == null) return;
+    final revision = _nativeStatusRevision;
+    final epoch = _foregroundEpoch;
+    final draft = (network: network ?? _networkOptions, extra: extra ?? _extraNetwork,
+        routing: routing ?? _routing);
+    bool current() => mounted && _ready && _foreground && _idle && !_resumeStatusUnconfirmed &&
+        !_writeFailed && !_storeFailed && epoch == _foregroundEpoch &&
+        revision == _nativeStatusRevision && identical(selected, _profiles.selected);
+    void cancelled() => _showNotice(tt('Состояние VPN изменилось. Настройки не сохранены.',
+        'VPN state changed. Settings not saved.'));
     await _run(() async {
-      final cleared = await _widgetChannel.invokeMethod<bool>('selectProfile', null);
-      if (cleared != true || !mounted || !_idle) return;
-      final previous = _networkOptions;
-      _networkOptions = choice;
-      try {
-        final effective = await _effectiveProfile();
-        if (effective == null) throw StateError('Missing profile');
-        await _vpn.checkConfig(effective);
-        _applyStatus(await _vpn.getStatus());
-        if (!mounted || !_idle) {
-          _networkOptions = previous;
+      // The widget and unrelated preference saves must only see committed
+      // settings, even if the core is still validating an opt-in bypass rule.
+      if (selected != null) {
+        try {
+          const limit = Duration(seconds: 5);
+          final effective = await _effectiveProfile(draft: draft).timeout(limit);
+          if (!current() || effective == null) return cancelled();
+          await _vpn.checkConfig(effective).timeout(limit);
+        } catch (_) {
+          _showNotice(tt('Не удалось проверить настройки. Сохранены прежние параметры.',
+              'Could not validate settings. Previous settings retained.'));
           return;
         }
+      }
+      if (!current()) return cancelled();
+      try {
+        if (!await _commitLibrary(_profiles.fork(), settings: draft, allowed: current)) {
+          return cancelled();
+        }
       } catch (_) {
-        _networkOptions = previous;
-        if (mounted) setState(() => _message = tt('Движок не принял параметры. Сохранены прежние настройки.', 'The core rejected these options. Previous settings retained.'));
+        _showNotice(tt('Настройки не сохранены. Проверьте хранилище и состояние VPN.',
+            'Settings not saved. Check storage and VPN status.'));
         return;
       }
-      setState(() {
-        _smartHistory.clear();
-        _message = tt('Сетевые параметры проверены. Применятся при следующем подключении.', 'Network options validated. They apply on the next connection.');
-      });
-      await _saveProfiles();
+      if (!mounted) return;
+      if (routing != null && _tab == 1) setState(() => _tab = 0);
+      _showNotice(tt('Настройки сохранены. Применятся при следующем подключении.',
+          'Settings saved. They apply on the next connection.'));
     });
   }
 
@@ -442,22 +460,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _saveRoutingChoice(AppRoutingChoice choice) async {
-    if (!_android || !_ready || _busy || !_idle || _storeFailed) return;
-    await _run(() async {
-      await _widgetChannel.invokeMethod<bool>('selectProfile', null);
-      if (!mounted || !_idle) return;
-      setState(() {
-        _routing = choice;
-        _smartHistory.clear();
-        _routingRevision++;
-        _message = tt('Маршрутизация сохранена. Подключитесь для применения.', 'Routing saved. Connect to apply it.');
-        _tab = 0;
-      });
-      await _saveProfiles();
-    });
-  }
-
   Widget _appsTab() {
     if (!_android) return Center(child: Text(tt('Выбор приложений пока доступен только на Android.', 'App selection is currently available only on Android.')));
     if (_loadingApps && _routingApps == null) return Center(child: CircularProgressIndicator());
@@ -466,8 +468,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         child: Text(tt('Загрузить список приложений', 'Load app list'))));
     }
     return AppRoutingPage(key: ValueKey(_routingRevision), apps: _routingApps!,
-      initial: _routing, editable: _ready && !_busy && _idle && !_storeFailed,
-      onSave: (choice) => unawaited(_saveRoutingChoice(choice)));
+      initial: _routing, editable: _canEditTunnel,
+      onSave: (choice) => unawaited(_saveTunnelSettings(routing: choice)));
   }
 
   bool _storeFailed = false;
@@ -546,7 +548,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _saveProfiles({bool reset = false, ProfileLibrary? staged,
-      SubscriptionCatalog? stagedSources}) async {
+      SubscriptionCatalog? stagedSources, _TunnelSettings? settings}) async {
     // Preference changes can arrive while a native write is in flight. Encode
     // them against the committed library, never the pre-commit snapshot.
     while (_pendingLibraryWrite != null) {
@@ -562,20 +564,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         stagedSources == null || stagedSources.sources.isNotEmpty)) {
       throw StateError('Invalid reset');
     }
+    if (settings != null && (staged == null || reset)) {
+      throw StateError('Tunnel settings require a staged library');
+    }
     if (staged != null) _pendingLibraryWrite = Completer<void>();
     final revision = ++_saveRevision;
     try {
+      final routing = settings == null ? _routing : settings.routing;
       final encoded = jsonEncode({
         'library': (staged ?? _profiles).snapshot(), 'autoProbe': _autoProbe, 'autoProbePolicy': 3,
         'compact': _compact, 'advanced': _showAdvanced, 'autoRecovery': _autoRecovery,
         'theme': widget.themePreference.value.name,
         'fontSize': appFontSize.value.name,
         'language': appLanguage.value.name,
-        'networkOptions': (reset ? const NetworkOptions() : _networkOptions).toJson(),
-        'extraNetwork': (reset ? const ExtraNetwork() : _extraNetwork).toJson(),
+        'networkOptions': (reset ? const NetworkOptions() : settings?.network ?? _networkOptions).toJson(),
+        'extraNetwork': (reset ? const ExtraNetwork() : settings?.extra ?? _extraNetwork).toJson(),
         'subscriptions': (stagedSources ?? _subscriptions).snapshot(staged ?? _profiles),
-        if (!reset && _routing != null) 'appRouting': {
-          'mode': _routing!.mode.name, 'packages': _routing!.packages.toList(),
+        if (!reset && routing != null) 'appRouting': {
+          'mode': routing.mode.name, 'packages': routing.packages.toList(),
         },
       });
       if (utf8.encode(encoded).length > ProfileLibrary.maxSnapshotBytes) {
@@ -588,6 +594,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (mounted) setState(() {
           _profiles.replaceFrom(staged);
           if (stagedSources != null) _subscriptions = stagedSources;
+          if (settings != null) {
+            _networkOptions = settings.network;
+            _extraNetwork = settings.extra;
+            if (!identical(_routing, settings.routing)) _routingRevision++;
+            _routing = settings.routing;
+            _smartHistory.clear();
+          }
           if (reset) _clearLocalOptions();
         });
       }
@@ -642,34 +655,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  bool _checkingNative = false;
+  int? _checkingForeground;
   Future<void> _readStatusOnResume() async {
-    if (_checkingNative) return;
     if (!mounted || !_foreground || !_ready || _busy) return;
-    _checkingNative = true;
+    final epoch = _foregroundEpoch;
+    if (_checkingForeground == epoch) return;
+    _checkingForeground = epoch;
     final revision = _nativeStatusRevision;
+    bool current() => mounted && _foreground && _ready && !_busy &&
+        epoch == _foregroundEpoch && revision == _nativeStatusRevision;
     try {
       final status = await _vpn.getStatus().timeout(const Duration(seconds: 5));
-      // A newer native event or a connection action wins over this read.
-      if (!mounted || !_foreground || !_ready || _busy ||
-          revision != _nativeStatusRevision) return;
+      if (!current()) return;
       _applyStatus(status);
       _maybeRefreshSubscription();
     } catch (_) {
-      if (!mounted || !_foreground || !_ready || _busy ||
-          revision != _nativeStatusRevision) return;
+      if (!current()) return;
       setState(() {
         _resumeStatusUnconfirmed = true;
         _journal.add(DiagnosticKind.engineUnavailable);
       });
     } finally {
-      _checkingNative = false;
+      if (_checkingForeground == epoch) _checkingForeground = null;
     }
   }
 
   void _applyStatus(VpnStatus value) {
     if (!mounted) return;
     _nativeStatusRevision++;
+    // A stop can emit both disconnecting and disconnected before its Future
+    // returns. Any other state supersedes that pending handoff.
+    if (value.state != VpnConnectionState.disconnecting &&
+        value.state != VpnConnectionState.disconnected) {
+      _lastStopConflict = _nativeStatusRevision;
+    }
     _resumeStatusUnconfirmed = false;
     if (value.state == VpnConnectionState.disconnected ||
         (value.state == VpnConnectionState.error &&
@@ -842,11 +861,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   // Persist the entire candidate before publishing any change to the library.
   Future<bool> _commitLibrary(ProfileLibrary staged, {SubscriptionCatalog? sources,
-      bool reset = false, bool Function()? allowed}) async {
+      bool reset = false, bool Function()? allowed, _TunnelSettings? settings}) async {
     final revision = _nativeStatusRevision;
+    final epoch = _foregroundEpoch;
     final save = _saveRevision;
     bool current() => mounted && _ready && (reset || !_storeFailed) &&
-        _idle && _foreground && !_writeFailed && save == _saveRevision &&
+        _idle && _foreground && epoch == _foregroundEpoch && !_writeFailed && save == _saveRevision &&
         revision == _nativeStatusRevision && (allowed == null || allowed());
     if (!current()) return false;
     if (!_android) {
@@ -866,11 +886,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!current()) return false;
     _applyStatus(status);
     if (!_idle || !_ready) return false;
-    await _saveProfiles(staged: staged, stagedSources: sources, reset: reset);
+    await _saveProfiles(staged: staged, stagedSources: sources, reset: reset, settings: settings);
     return true;
   }
 
-  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview42' &&
+  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview43' &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
   Future<void> _pairTrial() async {
@@ -1522,7 +1542,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_android) IconButton(icon: const Icon(Icons.qr_code_scanner),
           tooltip: tt('Сканировать QR-код', 'Scan QR code'),
           onPressed: canAdd ? () => _run(_scanQr) : null),
-        if (_android && _appId == 'com.ttvpn.platform.preview42')
+        if (_android && _appId == 'com.ttvpn.platform.preview43')
           TextButton.icon(icon: const Icon(Icons.pin_outlined),
             label: Text(tt('Код TT VPN · демо', 'TT VPN code · demo')),
             onPressed: _canPair && !_busy ? () => _run(_pairTrial) : null),
@@ -1966,27 +1986,54 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool get _canSwitch => mounted && _foreground && _ready && !_resumeStatusUnconfirmed &&
       !_storeFailed && !_writeFailed && _status.state == VpnConnectionState.disconnected;
 
+  void _finishPermissionWait() {
+    _permissionResume?.complete();
+    _permissionResume = null;
+  }
+
   Future<void> _connect({bool switching = false}) async {
-    if (_profile == null || _storeFailed || _writeFailed) return;
+    if (_profile == null || _storeFailed || _writeFailed || !_foreground) return;
+    final epoch = _foregroundEpoch;
     checkProfileSafety(_profile!);
     // Keep the existing event listener during a switch. Reinitializing here
     // would leave a gap between the confirmed stop and the next start.
     if (!switching) await _initialize();
     final revision = _nativeStatusRevision;
     final selected = _profiles.selected;
-    bool current() => mounted && _ready && _idle && !_storeFailed && !_writeFailed &&
-        revision == _nativeStatusRevision && identical(selected, _profiles.selected) &&
-        (!switching || _canSwitch);
+    bool sameRequest() => mounted && _ready && _idle && !_storeFailed && !_writeFailed &&
+        revision == _nativeStatusRevision && identical(selected, _profiles.selected);
+    bool current() => sameRequest() && _foreground && epoch == _foregroundEpoch &&
+        !_resumeStatusUnconfirmed && (!switching || _canSwitch);
     if (!current()) return;
-    final effective = await _effectiveProfile();
+    final effective = await _effectiveProfile().timeout(const Duration(seconds: 5));
     if (!current() || effective == null) return;
-    await _vpn.checkConfig(effective);
+    await _vpn.checkConfig(effective).timeout(const Duration(seconds: 5));
     if (!current()) return;
     if (!await _vpn.requestPermission()) {
       if (mounted) setState(() => _message = tt('Разрешение VPN не предоставлено.', 'VPN permission was not granted.'));
       return;
     }
-    if (!current()) return;
+    if (_android && sameRequest() && epoch != _foregroundEpoch) {
+      // Android can deliver the permission result before onResume. Allow a
+      // brief return from the prompt, never queue a launch for a later visit.
+      if (!_foreground) {
+        final resumed = _permissionResume = Completer<void>();
+        try {
+          await resumed.future.timeout(const Duration(seconds: 2));
+        } on TimeoutException {
+          if (mounted) setState(() => _message = tt('Запуск отменён. Нажмите подключение снова.',
+              'Start cancelled. Tap connect again.'));
+          return;
+        } finally {
+          _permissionResume = null;
+        }
+      }
+      if (!sameRequest() || !_foreground || _foregroundEpoch != epoch + 1) return;
+      if (!await _readActionStatus() || !_canSwitch || revision + 1 != _nativeStatusRevision ||
+          !identical(selected, _profiles.selected)) return;
+    } else if (!current()) {
+      return;
+    }
     if (_android && _autoRecovery) {
       _recovery.arm();
       _recoveryProfile = _profiles.selected;
@@ -1996,6 +2043,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<bool> _disconnect() async {
     final revision = _nativeStatusRevision;
+    final epoch = _foregroundEpoch;
     try {
       await _vpn.stop().timeout(const Duration(seconds: 12));
     } catch (_) {
@@ -2004,13 +2052,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       rethrow;
     }
-    if (!mounted || !_ready) return false;
+    if (!mounted || !_ready || epoch != _foregroundEpoch || _lastStopConflict > revision) return false;
     return _readActionStatus();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _finishPermissionWait();
     _stopTraffic();
     _cancelRecovery();
     _timer?.cancel();
@@ -2233,8 +2282,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 leading: const Icon(Icons.settings_ethernet),
                 title: Text('DNS · MTU · QUIC'),
                 subtitle: Text(_networkOptions.isDefault ? tt('Параметры исходного профиля', 'Original profile options') : tt('Пользовательские настройки', 'Custom settings')),
-                enabled: _ready && !_busy && _idle && !_storeFailed && _profile != null,
-                onTap: _ready && !_busy && _idle && !_storeFailed && _profile != null ? _editNetworkOptions : null,
+                enabled: _canEditTunnel && _profile != null,
+                onTap: _canEditTunnel && _profile != null ? _editNetworkOptions : null,
               ) : null,
               protection: _android ? Column(children: [
                 ListTile(leading: const Icon(Icons.shield_outlined),
@@ -2267,7 +2316,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ListTile(leading: const Icon(Icons.route),
                 title: Text(tt('Proxy / Direct / Block · Inbounds', 'Proxy / Direct / Block · Inbounds')),
                 subtitle: Text(tt('Домены, CIDR, SOCKS5 и HTTP', 'Domains, CIDR, SOCKS5 and HTTP')),
-                onTap: _ready && !_busy && _idle && !_storeFailed && _profile != null ? _editExtraNetwork : null),
+                onTap: _canEditTunnel && _profile != null ? _editExtraNetwork : null),
               ListTile(leading: const Icon(Icons.battery_charging_full),
                 title: Text(tt('Фоновая активность', 'Background activity')),
                 subtitle: Text(tt('Открыть системные настройки приложения', 'Open Android app settings')),

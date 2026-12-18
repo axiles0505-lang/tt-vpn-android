@@ -138,7 +138,7 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> launch(WidgetTester tester) async {
+  Future<void> launch(WidgetTester tester, {bool awaitingConsent = false}) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.physicalSize = const Size(400, 850);
     tester.view.devicePixelRatio = 1;
@@ -151,9 +151,13 @@ void main() {
     await tester.pump();
     // Flush the EventChannel cancellation in the platform zone before reinitializing.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    await tester.pumpAndSettle();
+    if (awaitingConsent) {
+      await tester.pump(const Duration(milliseconds: 300));
+    } else {
+      await tester.pumpAndSettle();
+    }
     expect(permissions, 1);
-    expect(starts, 1);
+    expect(starts, awaitingConsent ? 0 : 1);
   }
 
   Future<void> finish(WidgetTester tester, int count) async {
@@ -261,6 +265,87 @@ void main() {
     await finish(tester, 1);
   });
 
+  for (final event in [connected, revoked]) {
+    testWidgets('a new ${event["state"]} during stop invalidates the entire switch',
+        (tester) async {
+      await switchDialog(tester);
+      final stop = stopResult = Completer<void>();
+      await confirmSwitch(tester);
+      expect(stops, 1);
+      await emit(tester, event);
+      stop.complete(); // The old stop completes with a stale disconnected snapshot.
+      await tester.pumpAndSettle();
+      originalSelection();
+      expect(find.text(event == connected ? 'VPN ПОДКЛЮЧЁН' : 'ОШИБКА ПОДКЛЮЧЕНИЯ'),
+          findsOneWidget);
+      await finish(tester, 1);
+    });
+  }
+
+  testWidgets('expected stopping events still allow a confirmed handoff',
+      (tester) async {
+    await switchDialog(tester);
+    final stop = stopResult = Completer<void>();
+    await confirmSwitch(tester);
+    await emit(tester, {'state': 'disconnecting'});
+    await emit(tester, disconnected);
+    stop.complete();
+    await tester.pumpAndSettle();
+    expect(starts, 2);
+    expect(writes, 1);
+    expect(jsonDecode(saved!)['library']['selected'], 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final failOld in [false, true]) {
+    testWidgets('only the last foreground visit can confirm status (error $failOld)',
+        (tester) async {
+      startResult = connected;
+      await launch(tester);
+      Future<void> resume() async {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+      }
+      final old = pending = Completer<Map<String, String>>();
+      await resume();
+      expect(pending, isNull);
+      final latest = pending = Completer<Map<String, String>>();
+      await resume();
+      expect(pending, isNull);
+      if (failOld) {
+        old.completeError(PlatformException(code: 'stale'));
+      } else {
+        old.complete(disconnected);
+      }
+      await tester.pump();
+      expect(find.text('СТАТУС VPN НЕ ПОДТВЕРЖДЁН'), findsOneWidget);
+      latest.complete(connected);
+      await tester.pumpAndSettle();
+      expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+      await finish(tester, 1);
+    });
+  }
+
+  testWidgets('late foreground read cannot undo a newer return and revocation',
+      (tester) async {
+    startResult = connected;
+    await launch(tester);
+    final read = pending = Completer<Map<String, String>>();
+    for (final _ in [1, 2]) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      status = revoked;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+    }
+    read.complete(connected);
+    await tester.pumpAndSettle();
+    expect(find.text('ОШИБКА ПОДКЛЮЧЕНИЯ'), findsOneWidget);
+    await finish(tester, 1);
+  });
+
   testWidgets('widget refusal keeps the running session and selection',
       (tester) async {
     await switchDialog(tester);
@@ -316,6 +401,57 @@ void main() {
     expect(starts, 1);
     expect(find.text('ОШИБКА ПОДКЛЮЧЕНИЯ'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('consent while minimized cannot start or defer a VPN launch',
+      (tester) async {
+    final consent = permissionResult = Completer<bool>();
+    await launch(tester, awaitingConsent: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    consent.complete(true);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(starts, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await finish(tester, 0);
+  });
+
+  for (final onReturn in [disconnected, connected, revoked]) {
+    testWidgets('permission prompt can precede resume with ${onReturn["state"]}',
+        (tester) async {
+      startResult = connected;
+      final consent = permissionResult = Completer<bool>();
+      await launch(tester, awaitingConsent: true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      consent.complete(true);
+      await tester.pump();
+      expect(starts, 0);
+      status = onReturn;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(onReturn == revoked ? 'ОШИБКА ПОДКЛЮЧЕНИЯ' : 'VPN ПОДКЛЮЧЁН'),
+          findsOneWidget);
+      await finish(tester, onReturn == disconnected ? 1 : 0);
+    });
+  }
+
+  testWidgets('permission after resume still requires a current idle status',
+      (tester) async {
+    final consent = permissionResult = Completer<bool>();
+    await launch(tester, awaitingConsent: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final read = pending = Completer<Map<String, String>>();
+    consent.complete(true);
+    await tester.pump();
+    expect(starts, 0);
+    expect(pending, isNull);
+    await emit(tester, revoked);
+    read.complete(disconnected);
+    await tester.pumpAndSettle();
+    expect(find.text('ОШИБКА ПОДКЛЮЧЕНИЯ'), findsOneWidget);
+    await finish(tester, 0);
   });
 
   testWidgets('network monitor failure retries only the user-started session',

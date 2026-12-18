@@ -72,8 +72,8 @@ jobs:
               grep 'certificate SHA-256 digest:' signer.txt | awk '{print $NF}' > cert.sha256
               test -s cert.sha256
               "$tools/aapt" dump badging "$apk" > metadata.txt
-              grep -F "package: name='com.ttvpn.platform.preview42' " metadata.txt | cut -d' ' -f1-4 > identity.txt
-              grep -F "application-label:'TT VPN Test 42'" metadata.txt
+              grep -F "package: name='com.ttvpn.platform.preview43' " metadata.txt | cut -d' ' -f1-4 > identity.txt
+              grep -F "application-label:'TT VPN Test 43'" metadata.txt
             )
           done
           cmp package/identity.txt companion/identity.txt
@@ -105,7 +105,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/phone-check"
           "$RUNNER_TEMP/phone-check/bin/python" -m pip install playwright==1.51.0
           "$RUNNER_TEMP/phone-check/bin/python" -B platform/qa/pairing_smoke.py
-      - name: Verify deletion, reset and the downloadable demo file across restarts
+      - name: Verify deletion, reset, the demo file and app routing across restarts
         env:
           TT_BACKUP_AVD: tt_smoke
         run: python3 -B platform/qa/removal_smoke.py
