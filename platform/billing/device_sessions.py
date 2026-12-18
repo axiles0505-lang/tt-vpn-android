@@ -56,5 +56,8 @@ class DeviceSessions:
 
     def revoke(self, authenticated_account, handle):
         with self.ledger.transaction() as db:
-            db.execute("DELETE FROM sessions_v1 WHERE account=? AND handle=?",
-                       (authenticated_account, handle))
+            key = (authenticated_account, handle)
+            # Repeated revocations are harmless, but an existing session
+            # must actually be deleted under the same ledger write lock.
+            if db.execute("SELECT 1 FROM sessions_v1 WHERE account=? AND handle=?", key).fetchone():
+                write_one(db, "DELETE FROM sessions_v1 WHERE account=? AND handle=?", key)

@@ -385,6 +385,92 @@ class Trials(unittest.TestCase):
         self.buy()
         self.assertEqual(self.trial.verify(), "confirmed")
 
+    def test_feed_rechecks_access_before_returning_slow_inventory(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pairing = FeedPairing(sessions)
+        inventory = self.trial.inventory
+
+        def read(token, change):
+            def slow_inventory():
+                change()
+                return inventory()
+
+            self.trial.inventory = slow_inventory
+            response = []
+            data = b"".join(self.trial.api(
+                {"REQUEST_METHOD": "GET", "PATH_INFO": "/v1/me/feed",
+                 "HTTP_AUTHORIZATION": "Bearer " + token},
+                lambda status, headers: response.append((int(status[:3]), dict(headers)))))
+            status, headers = response[0]
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            return status, "Subscription-Userinfo" in headers, data
+
+        for channel in ("web", "mini"):
+            for change in ("rotate", "expire", "revoke", "revoke_login"):
+                with self.subTest(channel=channel, change=change):
+                    if channel == "web":
+                        handle, login = sessions.issue(ACCOUNT)
+                    else:
+                        login = self.trial.auth.exchange(self.trial.launch())
+                        with self.store.ledger.transaction() as db:
+                            handle, = db.execute("SELECT handle FROM sessions_v1 WHERE digest=?",
+                                                 (sessions._digest(login),)).fetchone()
+                    token = (login if change == "revoke_login" else
+                             pairing.exchange(pairing.issue(login)["code"]))
+                    self.assertEqual(read(token, lambda: None)[:2], (200, True))
+
+                    def interrupt():
+                        if change == "rotate":
+                            pairing.issue(login)
+                        elif change == "expire":
+                            self.now += timedelta(minutes=15)
+                        else:
+                            sessions.revoke(ACCOUNT, handle)
+
+                    status, metadata, data = read(token, interrupt)
+                    self.assertEqual(status, 403)
+                    self.assertFalse(metadata)
+                    self.assertTrue(json.loads(data) == {"error": "access_denied"})
+
+    def test_skipped_pairing_rotation_and_revocation_are_reported(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pairing = FeedPairing(sessions)
+        handle, login = sessions.issue(ACCOUNT)
+        for step, statement in (("issue", "INSERT ON feed_pairing"),
+                                ("rotate", "UPDATE ON feed_pairing"),
+                                ("revoke", "DELETE ON sessions_v1")):
+            with self.subTest(step=step):
+                grant = None if step == "issue" else pairing.exchange(pairing.issue(login)["code"])
+                with self.store.ledger.transaction() as db:
+                    db.execute(f"""CREATE TRIGGER skip BEFORE {statement}
+                                   BEGIN SELECT RAISE(IGNORE); END""")
+                try:
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        if step == "revoke":
+                            sessions.revoke(ACCOUNT, handle)
+                        else:
+                            pairing.issue(login)
+                    if step != "revoke":
+                        statuses = []
+                        body = b"".join(self.trial.api(
+                            {"REQUEST_METHOD": "POST", "PATH_INFO": "/v1/me/pair",
+                             "HTTP_AUTHORIZATION": "Bearer " + login,
+                             "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": "2",
+                             "wsgi.input": BytesIO(b"{}")},
+                            lambda status, headers: statuses.append(int(status[:3]))))
+                        self.assertEqual(statuses, [503])
+                        self.assertTrue(json.loads(body) == {"error": "unavailable"})
+                finally:
+                    with self.store.ledger.transaction() as db:
+                        db.execute("DROP TRIGGER skip")
+                if grant is not None:
+                    self.assertEqual(pairing.resolve(grant), WEB)
+        sessions.revoke(ACCOUNT, handle)
+        sessions.revoke(ACCOUNT, handle)
+        self.assertIsNone(pairing.resolve(grant))
+
     def test_pairing_rechecks_activation_inside_each_operation(self):
         pair = FeedPairing(self.trial.sessions)
         _, login = self.trial.sessions.issue(ACCOUNT)

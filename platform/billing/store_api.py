@@ -55,9 +55,11 @@ def make_store_api(store, auth, inventory, begin):
                 return respond(start, "200 OK", {"token": token})
             header = env.get("HTTP_AUTHORIZATION", "")
             token = header[7:] if header.startswith("Bearer ") else ""
-            buyer = auth.resolve(token)
+            resolve = auth.resolve
+            buyer = resolve(token)
             if not buyer and path == "/v1/me/feed":
-                buyer = pairing.resolve(token)
+                resolve = pairing.resolve
+                buyer = resolve(token)
             if not buyer:
                 raise PermissionError()
             if path == "/v1/me/pair":
@@ -74,6 +76,10 @@ def make_store_api(store, auth, inventory, begin):
                 return respond(start, "200 OK", state)
             if path == "/v1/me/feed":
                 data, usage = synthetic_feed(store, buyer, inventory())
+                # Inventory can block. Recheck the same type of credential
+                # after building the list, before sending even the expiry.
+                if resolve(token) != buyer:
+                    raise PermissionError()
                 return respond(start, "200 OK", data.encode(), "text/plain; charset=utf-8",
                                [("Subscription-Userinfo", usage)])
             item = body(env, {"code", "request", "revision"})

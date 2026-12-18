@@ -3,7 +3,7 @@ from datetime import timedelta
 import re
 import secrets
 
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
 from storefront import Buyer
 
 
@@ -30,10 +30,10 @@ class FeedPairing:
                 raise PermissionError()
             handle, expires = session
             deadline = min(expires, (now + timedelta(minutes=2)).isoformat())
-            db.execute("""INSERT INTO feed_pairing VALUES (?,?,?,NULL)
-                          ON CONFLICT(issuer) DO UPDATE SET code_hash=excluded.code_hash,
-                          deadline=excluded.deadline, feed_hash=NULL""",
-                       (handle, self.sessions._digest(code), deadline))
+            write_one(db, """INSERT INTO feed_pairing VALUES (?,?,?,NULL)
+                             ON CONFLICT(issuer) DO UPDATE SET code_hash=excluded.code_hash,
+                             deadline=excluded.deadline, feed_hash=NULL""",
+                      (handle, self.sessions._digest(code), deadline))
         return {"code": code, "expires_at": deadline}
 
     def exchange(self, code):
