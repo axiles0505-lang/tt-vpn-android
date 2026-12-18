@@ -13,10 +13,11 @@ import socket
 import socketserver
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Event, Lock, Thread
+from threading import Event, Thread
 import time
 
 from device_recovery import DeviceRecovery
+from trial_gateway_keys import TrialGatewayKeys
 from store_demo import ACCOUNT, Trial
 from storefront import Buyer
 from trial_peer_revocations import PeerObservation, TrialPeerRevocations
@@ -68,19 +69,21 @@ class EchoServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def auth_handler(allowed, revoked, denied, lock):
+def auth_handler(keys, denied):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             if self.path != "/check":
                 return self.send_error(404)
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length < 4096:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length < 4096:
+                    raise ValueError
+                token = json.loads(self.rfile.read(length))["auth"]
+            except (ValueError, KeyError, TypeError):
                 return self.send_error(400)
-            token = json.loads(self.rfile.read(length))["auth"]
-            with lock:
-                identity = allowed.get(token)
-                if token in revoked:
-                    denied.set()
+            identity = keys.admit(token, int(time.time()))
+            if identity is None:
+                denied.set()
             result = json.dumps({"ok": identity is not None, "id": identity or ""}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -128,11 +131,16 @@ def smoke(binary):
         require(trial.verify() == "confirmed", "synthetic subscription activation failed")
         paid = trial.store.ledger.account_state(ACCOUNT)
 
-        lock, denied = Lock(), Event()
-        allowed, revoked = {}, set()
+        keyfile = root / "device-keys.db"
+        keys = TrialGatewayKeys.create(keyfile)
+        denied = Event()
         echo = stack.enter_context(serve(EchoServer((HOST, 0), Echo)))
-        auth = stack.enter_context(serve(ThreadingHTTPServer(
-            (HOST, 0), auth_handler(allowed, revoked, denied, lock))))
+        def start_auth(registry):
+            resources = stack.enter_context(ExitStack())
+            port = resources.enter_context(serve(ThreadingHTTPServer(
+                (HOST, 0), auth_handler(registry, denied))))
+            return resources, port
+        auth_resources, auth = start_auth(keys)
         ports = {echo, auth}
 
         def private_port(kind=socket.SOCK_STREAM):
@@ -163,12 +171,14 @@ def smoke(binary):
             stack.callback(stop, proc)
             return proc
 
-        launch("server", {
-            "listen": f"{HOST}:{gw}", "tls": {"cert": "cert.pem", "key": "key.pem"},
-            "auth": {"type": "http", "http": {"url": f"http://{HOST}:{auth}/check"}},
-            "trafficStats": {"listen": f"{HOST}:{api}", "secret": secret},
-            "acl": {"inline": [f"direct(127.0.0.1, tcp/{echo})", "reject(all)"]},
-        })
+        def start_gateway():
+            return launch("server", {
+                "listen": f"{HOST}:{gw}", "tls": {"cert": "cert.pem", "key": "key.pem"},
+                "auth": {"type": "http", "http": {"url": f"http://{HOST}:{auth}/check"}},
+                "trafficStats": {"listen": f"{HOST}:{api}", "secret": secret},
+                "acl": {"inline": [f"direct(127.0.0.1, tcp/{echo})", "reject(all)"]},
+            })
+        gateway = start_gateway()
 
         def stats(path, body=None):
             h = HTTPConnection(HOST, api, timeout=2)
@@ -192,22 +202,24 @@ def smoke(binary):
                 "tcpForwarding": [{"listen": f"{HOST}:{p}", "remote": f"{HOST}:{echo}"}]})
             return proc, p
 
-        def device(handle):
-            binding = queue.bind_for_trial(ACCOUNT, handle)
-            token = secrets.token_urlsafe(32)
-            with lock:
-                allowed[token] = binding.peer_id
+        def connect_token(token):
             proc, port = client(token)
             stream = until(lambda: socket.create_connection((HOST, port), timeout=2),
                            "client did not start its loopback forwarder")
             stack.callback(stream.close)
             probe(stream)
+            return proc, stream
+
+        def device(handle):
+            binding = queue.bind_for_trial(ACCOUNT, handle)
+            token = keys.issue(binding.peer_id, int(paid.expires_at.timestamp()), int(time.time()))
+            proc, stream = connect_token(token)
             return binding, token, proc, stream
 
         lost_handle, _ = trial.sessions.issue(ACCOUNT)
         kept_handle, _ = trial.sessions.issue(ACCOUNT)
         lost, token, old_process, old_stream = device(lost_handle)
-        kept, _, _, kept_stream = device(kept_handle)
+        kept, kept_token, kept_proc, kept_stream = device(kept_handle)
         live = stats("/online")
         require(live.get(lost.peer_id) == 1 and live.get(kept.peer_id) == 1,
                 "expected two distinct authenticated gateway sessions")
@@ -215,9 +227,7 @@ def smoke(binary):
 
         def disable(peer):
             require(peer == lost.peer_id, "unexpected revocation target")
-            with lock:
-                require(allowed.pop(token) == peer, "missing old credential")
-                revoked.add(token)
+            keys.revoke(peer)
             stats("/kick", [peer])
 
         def observe(peer):
@@ -229,8 +239,7 @@ def smoke(binary):
             except (ConnectionResetError, BrokenPipeError):
                 pass
             until(lambda: peer not in stats("/online"), "old gateway session still online")
-            with lock:
-                return PeerObservation(peer, peer in allowed.values(), 0)
+            return PeerObservation(peer, not keys.revoked(peer), 0)
 
         require(queue.process_next(disable, observe) == "confirmed", "queue not confirmed")
         try:
@@ -238,20 +247,46 @@ def smoke(binary):
         except ConnectionResetError:
             pass  # Timeout is NOT an acceptable disconnect.
         stop(old_process)
-        denied.clear()
-        rejected, rejected_port = client(token)
-        require(denied.wait(5), "gateway never observed the fresh revoked credential")
-        require(rejected.wait(5) != 0, "fresh revoked client should exit on authentication failure")
-        try:
-            with socket.create_connection((HOST, rejected_port), timeout=1):
-                raise RuntimeError("fresh revoked client exposed a usable forwarder")
-        except ConnectionRefusedError:
-            pass
+        def assert_denied(rejected_token):
+            denied.clear()
+            rejected, rejected_port = client(rejected_token)
+            require(denied.wait(5), "fresh credential was not rejected by the auth handler")
+            require(rejected.wait(5) != 0, "fresh denied client should exit on authentication failure")
+            try:
+                with socket.create_connection((HOST, rejected_port), timeout=1):
+                    raise RuntimeError("fresh denied client exposed a usable forwarder")
+            except ConnectionRefusedError:
+                pass
+        assert_denied(token)
         probe(kept_stream)
-        new, _, _, _ = device(new_handle)
+        new, new_token, new_proc, new_stream = device(new_handle)
         live = stats("/online")
         require(lost.peer_id not in live and live.get(kept.peer_id) == 1 and live.get(new.peer_id) == 1,
                 "final online identities do not match")
+        # No client, HTTP listener, or tunnel session survives this boundary. Only
+        # the node-local private database, certificate, and fixture ledger persist.
+        kept_stream.close()
+        new_stream.close()
+        stop(kept_proc)
+        stop(new_proc)
+        stop(gateway)
+        auth_resources.close()
+        keys = TrialGatewayKeys(keyfile)
+        _, auth = start_auth(keys)
+        start_gateway()
+        until(lambda: stats("/online") == {}, "cold-start gateway was not empty")
+        parked = root / "parked-keys.db"
+        keyfile.rename(parked)
+        try:
+            assert_denied(kept_token)
+            require(not keyfile.exists(), "missing key store was silently recreated")
+        finally:
+            parked.rename(keyfile)
+        assert_denied(token)
+        connect_token(kept_token)
+        connect_token(new_token)
+        require(stats("/online") == {kept.peer_id: 1, new.peer_id: 1},
+                "cold-start gateway did not preserve the two eligible profiles")
         require(not queue.pending() and trial.store.ledger.account_state(ACCOUNT) == paid,
                 "queue or paid term changed unexpectedly")
 
@@ -260,4 +295,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="pinned upstream Linux/amd64 binary")
     smoke(parser.parse_args().binary.resolve(strict=True))
-    print("PASS loopback Hysteria 2: old stream closed; fresh login rejected; other and replacement work; paid term unchanged")
+    print("PASS loopback Hysteria 2: old stream closed; fresh login rejected; other and replacement work; cold restart preserved revocation; paid term unchanged")
