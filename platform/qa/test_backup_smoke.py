@@ -4,7 +4,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from backup_smoke import (APP, FILE, check_device, confirmed_action, favorite_button, password_fields,
-                          picker_target, restored_home, verify_envelope)
+                          picker_target, preview_control, restored_home, verify_envelope)
 
 
 class BackupChecks(unittest.TestCase):
@@ -93,6 +93,40 @@ class BackupChecks(unittest.TestCase):
         self.assertIs(confirmed_action(tree, "Восстановить", existing=True), tree[1])
         tree[0].set("text", tree[0].get("text")[:-2] + "10.")
         self.assertIsNone(confirmed_action(tree, "Восстановить", existing=True))
+
+    def test_android_preview_requires_all_counts_despite_punctuation_and_line_breaks(self):
+        tree = ET.fromstring(f"""<hierarchy>
+            <node package="{APP}" text="Восстановить копию?"/>
+            <node package="{APP}"/>
+            <node package="{APP}" content-desc="Отмена" clickable="true" enabled="true"/>
+        </hierarchy>""")
+        summary = ("Новых серверов 1, подписок 0.\nУже в библиотеке — 0.\n"
+                   "Новых отметок в избранном — 1.\n\nТекущий выбор и настройки сохранятся.")
+        for dash in ("—", "?", ".", "–", " "):
+            tree[1].set("content-desc", summary.replace("—", dash).replace("в избранном", "в\nизбранном"))
+            self.assertIs(confirmed_action(tree, "Отмена"), tree[2])
+        for bad in (summary.replace("1,", "10,"), summary.replace("0.", "2."),
+                    summary.replace("— 1.", "— 0."), summary.replace("— 1.", "— 11."),
+                    summary.replace("— 1.", "— -1."), summary.replace("1.", "1.5.")):
+            tree[1].set("content-desc", bad)
+            self.assertIsNone(confirmed_action(tree, "Отмена"))
+        tree[1].set("content-desc", summary)
+        tree[1].set("package", "other")
+        self.assertIsNone(confirmed_action(tree, "Отмена"))
+        tree[1].set("package", APP)
+        tree[1].set("password", "true")
+        self.assertIsNone(confirmed_action(tree, "Отмена"))
+
+    @patch("backup_smoke.wait_for")
+    @patch("builtins.print")
+    def test_preview_diagnostics_only_report_fixed_ui_flags(self, output, wait):
+        tree = ET.fromstring(f"""<hierarchy>
+            <node package="{APP}" text="Открыть копию"/>
+            <node package="{APP}" class="android.widget.EditText" password="true" text="private fixture"/>
+        </hierarchy>""")
+        wait.side_effect = lambda match, description: match(tree)
+        self.assertIsNone(preview_control("Отмена"))
+        output.assert_called_once_with("Restore UI flags:", "prompt", flush=True)
 
     def test_favorite_button_requires_an_unambiguous_enabled_action_and_idle_home(self):
         tree = ET.fromstring(f'''<hierarchy>

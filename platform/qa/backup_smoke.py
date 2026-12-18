@@ -119,13 +119,33 @@ def check_file():
     raise RuntimeError("No complete backup in the emulator Downloads directory")
 
 
+# Match the displayed integers together, allowing accessibility line wrapping
+# and XML placeholder punctuation. Keep exact counts and the APK boundary.
+COUNT_LINE = re.compile(
+    r"Новых серверов ([0-9]+), подписок ([0-9]+)\.\s*(?:[.?�]\s*)?"
+    r"Уже в библиотеке (?:[—–.?�] )?([0-9]+)\.\s*(?:[.?�]\s*)?"
+    r"Новых отметок в избранном (?:[—–.?�] )?([0-9]+)\.(?![0-9])"
+)
+
+
+def preview_counts(root):
+    for node in root.iter("node"):
+        if (node.get("package") != APP or node.get("password") == "true"
+                or node.get("class") == "android.widget.EditText"):
+            continue
+        for attribute in ("text", "content-desc"):
+            summary = " ".join(node.get(attribute, "").split())
+            match = COUNT_LINE.search(summary)
+            if match:
+                return match.groups()
+    return None
+
+
 def confirmed_action(root, label, *, existing=False):
     # The heading also starts with "Восстановить". Never match the heading
     # or the underlying settings screen when confirming the preview.
-    expected = 0 if existing else 1
-    if (matching_node(root, f"Новых серверов {expected}, подписок 0.") is None
-            or matching_node(root, f"Уже в библиотеке — {1 - expected}.") is None
-            or matching_node(root, "Новых отметок в избранном — 1.") is None):
+    expected = ("0", "0", "1", "1") if existing else ("1", "0", "0", "1")
+    if preview_counts(root) != expected:
         return None
     for node in root.iter("node"):
         if (node.get("package") == APP and node.get("enabled") == "true"
@@ -133,6 +153,37 @@ def confirmed_action(root, label, *, existing=False):
                 and any(node.get(a, "").strip() == label for a in ("text", "content-desc"))):
             return node
     return None
+
+
+def preview_control(label, *, existing=False):
+    # Diagnostics are limited to names from this fixed set. Do not retain
+    # XML, display text, user data or screenshots from a private dialog.
+    states = {"prompt": "Открыть копию", "settings": "Резервная копия",
+              "review": "Восстановить копию?", "profiles": "Новых серверов",
+              "existing": "Уже в библиотеке", "stars": "Новых отметок",
+              "empty": "Изменений нет", "interrupted": "Состояние изменилось",
+              "rejected": "Неверный пароль", "config": "совместимость профилей",
+              "timeout": "Проверка заняла", "storage": "операцию с копией"}
+    last = None
+
+    def select(root):
+        nonlocal last
+        result = confirmed_action(root, label, existing=existing)
+        if result is None:
+            flags = [key for key, text in states.items() if matching_node(root, text) is not None]
+            if preview_counts(root) is not None:
+                flags.append("counts-readable")
+            if matching_node(root, label, clickable=True) is not None:
+                flags.append("action-visible")
+            if last != flags:
+                print("Restore UI flags:", ",".join(flags) or "transition", flush=True)
+                last = flags
+        elif matching_node(root, "Новых отметок в избранном — 1.") is None:
+            print("Matched the complete favorite preview after normalizing punctuation or whitespace",
+                  flush=True)
+        return result
+
+    return wait_for(select, "restore preview with matching counts and enabled action")
 
 
 def restored_home(root):
@@ -170,8 +221,7 @@ def favorite(marked):
 
 
 def confirm_restore(*, existing=False):
-    tap_node(wait_for(lambda r: confirmed_action(r, "Восстановить", existing=existing),
-                      "confirm restore preview with one new favorite"))
+    tap_node(preview_control("Восстановить", existing=existing))
     wait_for(lambda r: matching_node(r, "Восстановить", clickable=True)
              if matching_node(r, "Резервная копия") is not None else None,
              "settings ready after restore")
@@ -221,7 +271,7 @@ def main():
     tap("Настройки")
     open_archive()
     enter_password(FIXTURE)
-    tap_node(wait_for(lambda r: confirmed_action(r, "Отмена"), "cancel restore preview"))
+    tap_node(preview_control("Отмена"))
     home_empty()
     print("Cancelled restore left the library empty", flush=True)
 
