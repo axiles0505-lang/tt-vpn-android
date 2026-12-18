@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from socketserver import ThreadingMixIn
 from wsgiref.simple_server import make_server, WSGIRequestHandler, WSGIServer
 
-from mini_auth import unique_object, verify_init_data
+from pilot_identity import unique_object, verify_init_data
 
 COOKIE = "__Host-tt-pilot"
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")

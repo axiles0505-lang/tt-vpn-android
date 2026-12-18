@@ -5,6 +5,7 @@ import re
 import secrets
 import sqlite3
 
+from pilot_identity import telegram_user
 from renewal import Plan, VerifiedPayment, validate_receipt
 from sqlite_ledger import utc, write_one
 from subscription_api import subscription_snapshot
@@ -15,12 +16,6 @@ CATALOG = {
     "mini": (Plan("d30", 30, 200, "XTR"), Plan("d90", 90, 500, "XTR"),
              Plan("d365", 365, 1600, "XTR")),
 }
-
-
-def telegram_user(value):
-    if type(value) is not int or not 0 < value < 2**52:
-        raise ValueError("Invalid user")
-    return value
 
 
 @dataclass(frozen=True)
