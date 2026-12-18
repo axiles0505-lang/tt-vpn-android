@@ -2,7 +2,8 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from removal_smoke import APP, confirmation, exercise, expected_home
+from removal_smoke import APP, confirmation, exercise, expected_home, import_demo
+from backup_smoke import picker_target
 
 
 class RemovalGuards(unittest.TestCase):
@@ -11,7 +12,20 @@ class RemovalGuards(unittest.TestCase):
                 patch("removal_smoke.wait_for") as wait:
             with self.assertRaises(RuntimeError):
                 exercise()
+            with self.assertRaises(RuntimeError):
+                import_demo()
             wait.assert_not_called()
+
+    def test_exact_filename_for_the_document_picker(self):
+        name = "TT-VPN-Demo-Servers.json"
+        root = ET.fromstring(f"""<hierarchy>
+            <node package="com.android.documentsui" enabled="true" text="TT-VPN.ttvpn"/>
+            <node package="other" enabled="true" text="{name}"/>
+            <node package="com.android.documentsui" enabled="true" text="{name}.txt"/>
+            <node package="com.android.documentsui" enabled="true" text="{name}"/>
+        </hierarchy>""")
+        self.assertIs(picker_target(root, "file"), root[0])
+        self.assertIs(picker_target(root, "file", name), root[3])
 
     def test_count_is_exact_and_requires_the_offline_fixture(self):
         root = ET.fromstring(f"""<hierarchy>

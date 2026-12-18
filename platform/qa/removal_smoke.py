@@ -1,9 +1,10 @@
 """Verify removal only after the disposable pairing test. Never tap a VPN action."""
 import re
+from pathlib import Path
 from time import sleep
 
-from android_smoke import APP, adb, launch_preview, matching_node, tap, tap_node, wait_for
-from backup_smoke import check_device
+from android_smoke import APP, adb, find_text, launch_preview, matching_node, tap, tap_node, wait_for
+from backup_smoke import check_device, pick_download
 
 
 def expected_home(root, count):
@@ -71,5 +72,32 @@ def exercise():
         print("Android profile count after restart", before, "to", after, "VPN off", flush=True)
 
 
+def import_demo():
+    check_device()
+    wait_for(lambda root: expected_home(root, 0), "clean preview for demo file")
+    sample = Path(__file__).resolve().parents[1] / "compatibility" / "TT-VPN-Demo-Servers.json"
+    target = "/sdcard/Download/" + sample.name
+    if adb("shell", "ls", target, required=False) == target:
+        raise RuntimeError("Demo file already exists")
+    adb("push", str(sample), target)
+    if adb("exec-out", "cat", target, raw=True) != sample.read_bytes():
+        raise RuntimeError("Demo file transfer mismatch")
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+        "-d", "file://" + target)
+    for action, count in (("Отмена", 0), ("Добавить", 2)):
+        tap("Из файла")
+        pick_download(sample.name)
+        find_text("Импорт серверов")
+        find_text("TT Demo · Нидерланды")
+        find_text("TT Demo · Германия")
+        tap(action)
+        wait_for(lambda root: expected_home(root, count), "library after demo preview")
+    adb("shell", "am", "force-stop", APP)
+    launch_preview()
+    wait_for(lambda root: expected_home(root, 2), "demo profiles on cold start")
+    print("Android document picker: cancelled then imported both demo profiles, VPN off")
+
+
 if __name__ == "__main__":
     exercise()
+    import_demo()

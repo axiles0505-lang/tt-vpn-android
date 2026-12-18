@@ -51,8 +51,8 @@ def enter_password(value, *, creating=False):
     tap("Продолжить")
 
 
-def picker_target(root, action):
-    labels = {"save": {"save", "сохранить"}, "file": {FILE.lower()},
+def picker_target(root, action, filename=FILE):
+    labels = {"save": {"save", "сохранить"}, "file": {filename.lower()},
               "roots": {"show roots", "show navigation drawer", "открыть меню"},
               "downloads": {"downloads", "загрузки"}}[action]
     nodes = [n for n in root.iter("node") if n.get("package") in DOCUMENTS
@@ -80,8 +80,12 @@ def picker_tap(node):
 
 def open_archive():
     tap("Восстановить")
+    pick_download(FILE)
+
+
+def pick_download(filename):
     def destination(root):
-        item = picker_target(root, "file")
+        item = picker_target(root, "file", filename)
         if item is not None:
             return ("file", item)
         menu = picker_target(root, "roots")
@@ -89,11 +93,11 @@ def open_archive():
             return ("roots", menu)
         return None
 
-    action, node = wait_for(destination, "backup file or system file picker menu")
+    action, node = wait_for(destination, "fixture or system file picker menu")
     picker_tap(node)
     if action == "roots":
         picker_tap(wait_for(lambda r: picker_target(r, "downloads"), "local Downloads"))
-        picker_tap(wait_for(lambda r: picker_target(r, "file"), "saved test archive"))
+        picker_tap(wait_for(lambda r: picker_target(r, "file", filename), "saved fixture"))
 
 
 def verify_envelope(data):

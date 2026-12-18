@@ -1,0 +1,169 @@
+// Test the exact file distributed with the Android preview. The picker, engine
+// and encrypted storage are doubles. No network request or VPN is needed.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/main.dart';
+import 'package:tt_vpn/profile_export.dart';
+import 'package:tt_vpn/profile_library.dart';
+import 'package:tt_vpn/profile_safety.dart';
+
+const name = 'TT-VPN-Demo-Servers.json';
+const labels = ['TT Demo · Нидерланды', 'TT Demo · Германия'];
+
+class _Picker extends FileSelectorPlatform {
+  _Picker(this.data);
+  final Uint8List data;
+  int requests = 0;
+
+  @override
+  Future<XFile?> openFile({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async {
+    expect(acceptedTypeGroups!.single.extensions, contains('json'));
+    requests++;
+    return XFile.fromData(data, name: name, mimeType: 'application/json');
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final bytes = File('../compatibility/$name').readAsBytesSync();
+  test(
+    'offline sample round-trips with two reserved hosts and local DNS only',
+    () {
+      final raw = utf8.decode(bytes).trim();
+      final batch = decodeLibraryExport(raw)!;
+      expect(batch.profiles.map((p) => p.label), labels);
+      final library = ProfileLibrary();
+      for (final (index, item) in batch.profiles.indexed) {
+        checkProfileSafety(item.config);
+        final config = jsonDecode(item.config);
+        final outbound = config['outbounds'].single;
+        expect(outbound['type'], 'hysteria2');
+        expect(outbound['server'], ['ams.invalid', 'fra.invalid'][index]);
+        expect(outbound['tls']['server_name'], outbound['server']);
+        expect(outbound['password'] == 'synthetic', isTrue);
+        expect(config['dns']['servers'].single['server'], '127.0.0.1');
+        expect(config['dns']['servers'].single['type'], 'udp');
+        expect(config['route']['final'], outbound['tag']);
+        library.add(item.label, item.config);
+      }
+      expect(encodeLibraryExport(library.items) == raw, isTrue);
+    },
+  );
+
+  for (final legacy in [false, true]) {
+    testWidgets(
+      'preview, cancel, storage error and retry from file (legacy $legacy)',
+      (tester) async {
+        const native = MethodChannel('dev.idy.sing_box_flutter/methods');
+        const events = MethodChannel('dev.idy.sing_box_flutter/events');
+        const bridge = MethodChannel('com.ttvpn.platform/widget');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final picker = _Picker(bytes);
+        final previous = FileSelectorPlatform.instance;
+        FileSelectorPlatform.instance = picker;
+        final initial = legacy
+            ? File('../compatibility/profiles-0.14.3.json').readAsStringSync()
+            : null;
+        var saved = initial;
+        int starts = 0, writes = 0;
+        messenger.setMockMethodCallHandler(events, (_) async => null);
+        messenger.setMockMethodCallHandler(native, (call) async {
+          if (call.method == 'getVersion') return 'fixture';
+          if (call.method == 'getStatus') return {'state': 'disconnected'};
+          if (call.method == 'start' || call.method == 'requestPermission')
+            starts++;
+          return null;
+        });
+        messenger.setMockMethodCallHandler(bridge, (call) async {
+          if (call.method == 'loadProfiles') return saved;
+          if (call.method == 'saveProfiles') {
+            if (++writes == 1) return false;
+            saved = call.arguments as String;
+          }
+          if (call.method == 'listApps')
+            return [
+              {'package': 'example.app.synthetic', 'label': 'Demo'},
+            ];
+          if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
+          return true;
+        });
+        addTearDown(() {
+          FileSelectorPlatform.instance = previous;
+          for (final channel in [native, events, bridge]) {
+            messenger.setMockMethodCallHandler(channel, null);
+          }
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        tester.view.physicalSize = const Size(400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(const TTApp());
+        await tester.pumpAndSettle();
+        for (final step in ['cancel', 'denied', 'accept', 'duplicate']) {
+          await tester.tap(find.byTooltip('Импорт и экспорт'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Импорт файла'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
+          if (step != 'duplicate') {
+            final dialog = find.byType(AlertDialog);
+            for (final label in labels) {
+              expect(
+                find.descendant(of: dialog, matching: find.text(label)),
+                findsOneWidget,
+              );
+            }
+            expect(saved == initial, isTrue);
+            await tester.tap(
+              find.descendant(
+                of: dialog,
+                matching: find.text(step == 'cancel' ? 'Отмена' : 'Добавить'),
+              ),
+            );
+          }
+          await tester.pumpAndSettle();
+          if (step == 'cancel' || step == 'denied') {
+            expect(saved == initial, isTrue);
+            expect(writes, step == 'cancel' ? 0 : 1);
+            expect(find.text(labels.first), findsNothing);
+          }
+        }
+        expect(picker.requests, 4);
+        expect(writes, 2);
+        final data = jsonDecode(saved!);
+        final items = data['library']['items'] as List;
+        expect(items.length, legacy ? 5 : 2);
+        expect(items.skip(items.length - 2).map((v) => v['label']), labels);
+        if (initial != null) {
+          final original = jsonDecode(initial);
+          expect(data['subscriptions'], original['subscriptions']);
+          expect(items.take(3).toList(), original['library']['items']);
+          expect(data['library']['selected'], original['library']['selected']);
+        } else {
+          expect(data['subscriptions'], isEmpty);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(const TTApp());
+        await tester.pumpAndSettle();
+        expect(find.text(legacy ? 'Demo beta' : labels.first), findsOneWidget);
+        expect(starts, 0);
+        expect(writes, 2);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+}

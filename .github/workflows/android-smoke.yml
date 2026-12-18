@@ -6,6 +6,7 @@ on:
       - '.github/workflows/android-smoke.yml'
       - '.github/workflows/android-smart-routing.yml'
       - 'platform/qa/**'
+      - 'platform/compatibility/TT-VPN-Demo-Servers.json'
       - 'platform/client/**'
       - 'platform/billing/shop_browser_check.py'
       - 'platform/billing/web/store.js'
@@ -104,7 +105,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/phone-check"
           "$RUNNER_TEMP/phone-check/bin/python" -m pip install playwright==1.51.0
           "$RUNNER_TEMP/phone-check/bin/python" -B platform/qa/pairing_smoke.py
-      - name: Confirm cancellation, targeted deletion and reset across restarts
+      - name: Verify deletion, reset and the downloadable demo file across restarts
         env:
           TT_BACKUP_AVD: tt_smoke
         run: python3 -B platform/qa/removal_smoke.py
