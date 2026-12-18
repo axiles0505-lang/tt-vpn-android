@@ -220,10 +220,11 @@ def check(nginx, managed=False, site_only=False):
         require(send("/pilot/api/web/cancel", method="POST", body={}, headers={**browser,"Origin":"http://" + host})[0] == 403,
                 "foreign Origin could change an authenticated session")
         signed_launch=launch(112233,int(time.time()),"edge-test")
-        status, _, proof = send("/pilot/api/mini/enter", method="POST",
+        status, mini_headers, proof = send("/pilot/api/mini/enter", method="POST",
                                  body={"initData":signed_launch}, headers=browser)
         if site_only:
-            require(status == 503 and json.loads(proof) == {"error": "unavailable"},
+            require(status == 503 and mini_headers.get("Set-Cookie") is None
+                    and json.loads(proof) == {"error": "unavailable"},
                     "Mini App should not issue a session without a configured bot")
             status, _, info = send("/pilot/api/web/status", headers=browser)
             require(status == 200 and json.loads(info)["requested"] is True,
