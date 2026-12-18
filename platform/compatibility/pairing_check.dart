@@ -23,6 +23,7 @@ Future<void> main(List<String> args) async {
     'expired': PairingFailure.denied,
     'replay': PairingFailure.denied,
     'revoked': PairingFailure.denied,
+    'renewed': PairingFailure.denied,
     'offline': PairingFailure.unavailable,
     'redirect': PairingFailure.unavailable,
     'changed': PairingFailure.changed,

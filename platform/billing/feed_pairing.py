@@ -20,8 +20,12 @@ class FeedPairing:
         code = secrets.token_urlsafe(24)
         with self.sessions.ledger.transaction() as db:
             now = utc(self.sessions.clock())
-            session = db.execute("SELECT handle, expires FROM sessions_v1 WHERE digest=? AND expires>?",
-                                 (self.sessions._digest(token), now.isoformat())).fetchone()
+            # The cabinet's earlier summary is advisory. Recheck under the same
+            # write lock as rotation, including the end of the paid period.
+            session = db.execute("""SELECT s.handle, min(s.expires, a.expiry)
+                FROM sessions_v1 s JOIN accounts a ON a.id=s.account
+                WHERE s.digest=? AND s.expires>? AND a.expiry>? AND a.pending=0""",
+                (self.sessions._digest(token), now.isoformat(), now.isoformat())).fetchone()
             if not session:
                 raise PermissionError()
             handle, expires = session
@@ -38,20 +42,26 @@ class FeedPairing:
         token = secrets.token_urlsafe(32)
         with self.sessions.ledger.transaction() as db:
             now = utc(self.sessions.clock()).isoformat()
-            # Consume and delegate in one write, even across competing processes.
-            changed = db.execute("""UPDATE feed_pairing SET code_hash=NULL, feed_hash=?
-                WHERE code_hash=? AND deadline>? AND issuer IN
-                (SELECT handle FROM sessions_v1 WHERE expires>?)""",
-                (self.sessions._digest(token), self.sessions._digest(code), now, now))
+            # Exactly one hash is present. Replace the code deadline with the
+            # grant's own upper bound, so a later renewal cannot revive it.
+            changed = db.execute("""UPDATE feed_pairing
+                SET code_hash=NULL, feed_hash=?, deadline=min(s.expires, a.expiry)
+                FROM sessions_v1 s JOIN accounts a ON a.id=s.account
+                WHERE issuer=s.handle AND code_hash=? AND deadline>?
+                  AND s.expires>? AND a.expiry>? AND a.pending=0""",
+                (self.sessions._digest(token), self.sessions._digest(code), now, now, now))
             if changed.rowcount != 1:
                 raise PermissionError()
         return token
 
     def resolve(self, token):
-        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return None
         with self.sessions.ledger.transaction() as db:
-            row = db.execute("""SELECT account FROM sessions_v1 JOIN feed_pairing
-                ON handle=issuer WHERE feed_hash=? AND expires>?""",
-                (self.sessions._digest(token), utc(self.sessions.clock()).isoformat())).fetchone()
+            now = utc(self.sessions.clock()).isoformat()
+            row = db.execute("""SELECT s.account FROM feed_pairing f
+                JOIN sessions_v1 s ON s.handle=f.issuer JOIN accounts a ON a.id=s.account
+                WHERE f.feed_hash=? AND f.deadline>? AND s.expires>?
+                  AND a.expiry>? AND a.pending=0""",
+                (self.sessions._digest(token), now, now, now)).fetchone()
             return Buyer(row[0]) if row else None

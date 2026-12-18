@@ -1,17 +1,21 @@
 """Exercise the local shop in Chrome and the installed preview on a disposable AVD."""
-from datetime import timedelta
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from android_smoke import (APP, adb, find_text, launch_preview, matching_node,
                            tap, tap_node, wait_for)
 from backup_smoke import check_device, require_restored_home
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "billing"))
+from feed_pairing import FeedPairing
 from shop_browser_check import check
-from store_demo import device_bridge
+from store_demo import ACCOUNT, Trial, device_bridge
+from storefront import Buyer
 
 
 def private_field(root):
@@ -123,16 +127,50 @@ def exercise(trial, mode, issue):
         trial.inventory = inventory
 
 
-def paired(trial, mode, issue):
+@contextmanager
+def forward_to_device(trial):
     with device_bridge(trial):
         adb("reverse", "--no-rebind", "tcp:38740", "tcp:38740")
         try:
-            exercise(trial, mode, issue)
+            yield
         finally:
             adb("reverse", "--remove", "tcp:38740", required=False)
+
+
+def renewed_during_preview():
+    # Separate clock and account state. Leave both browser sessions untouched.
+    with TemporaryDirectory() as tmp:
+        now = datetime.now(timezone.utc)
+        trial = Trial(Path(tmp) / "renewal.db", lambda: now)
+        buyer = Buyer(ACCOUNT)
+        trial.begin(trial.store.create(buyer, "d30", "a"*20, 0))
+        assert trial.verify() == "confirmed"
+        expiry = trial.store.ledger.account_state(ACCOUNT).expires_at
+        now = expiry - timedelta(seconds=30)
+        _, login = trial.sessions.issue(ACCOUNT)
+        with forward_to_device(trial):
+            tap("Подписки")
+            enter("TT-" + FeedPairing(trial.sessions).issue(login)["code"])
+            find_text("Проверка серверов")
+            now = expiry
+            trial.begin(trial.store.create(buyer, "d30", "b"*20, 1))
+            assert trial.verify() == "confirmed"
+            tap("Импортировать")
+            rejected("Код недействителен")
+        adb("shell", "am", "force-stop", APP)
+        launch_preview()
+        require_restored_home()
+        print("Android rejected the previous paid period and kept the original profile after restart",
+              flush=True)
+
+
+def paired(trial, mode, issue):
+    with forward_to_device(trial):
+        exercise(trial, mode, issue)
 
 
 if __name__ == "__main__":
     check_device()
     require_restored_home()
+    renewed_during_preview()
     check(on_phone=paired)

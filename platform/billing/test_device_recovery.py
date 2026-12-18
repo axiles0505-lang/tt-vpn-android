@@ -109,6 +109,8 @@ class DeviceRecoveryTests(unittest.TestCase):
         self.assertEqual(self.sessions.resolve(results[0][1]), ACCOUNT)
 
     def test_storage_failure_leaves_old_session_feed_and_code_intact(self):
+        self.trial.begin(self.trial.store.create(Buyer(ACCOUNT), "d30", "s"*20, 0))
+        self.assertEqual(self.trial.verify(), "confirmed")
         handle, old = self.sessions.issue(ACCOUNT)
         pair = FeedPairing(self.sessions)
         feed = pair.exchange(pair.issue(old)["code"])

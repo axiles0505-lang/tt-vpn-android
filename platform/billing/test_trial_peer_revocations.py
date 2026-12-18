@@ -127,6 +127,7 @@ class TrialPeerTests(unittest.TestCase):
         self.assertEqual(self.trial.store.ledger.account_state(ACCOUNT), paid)
 
     def test_lost_queue_write_leaves_code_session_and_feed_available_for_retry(self):
+        self.pay("a", 0)
         lost, old = self.add_peer()
         pair = FeedPairing(self.sessions)
         feed = pair.exchange(pair.issue(old)["code"])

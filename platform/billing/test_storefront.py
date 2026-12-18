@@ -381,7 +381,76 @@ class Trials(unittest.TestCase):
         self.assertEqual(post(req, "/v1/me/feed"), 405)
         self.assertEqual(self.store.summary(WEB)["state"], "none")
 
+    def activate_pairing(self):
+        self.buy()
+        self.assertEqual(self.trial.verify(), "confirmed")
+
+    def test_pairing_rechecks_activation_inside_each_operation(self):
+        pair = FeedPairing(self.trial.sessions)
+        _, login = self.trial.sessions.issue(ACCOUNT)
+        with self.assertRaises(PermissionError):
+            pair.issue(login)
+        self.buy()
+        with self.assertRaises(PermissionError):
+            pair.issue(login)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        code = pair.issue(login)["code"]
+        grant = pair.exchange(pair.issue(self.trial.sessions.issue(ACCOUNT)[1])["code"])
+        self.buy(MINI, req="b"*20, revision=1)
+        with self.assertRaises(PermissionError):
+            pair.exchange(code)
+        self.assertIsNone(pair.resolve(grant))
+        self.assertEqual(self.trial.verify(), "confirmed")
+        # A continuous subscription can still use the remaining original window.
+        self.assertEqual(pair.resolve(pair.exchange(code)), WEB)
+        self.assertEqual(pair.resolve(grant), WEB)
+
+    def test_expired_code_and_grant_do_not_revive_after_renewal_on_either_channel(self):
+        self.activate_pairing()
+        end = self.store.ledger.account_state(ACCOUNT).expires_at
+        self.now = end - timedelta(seconds=30)
+        pair = FeedPairing(self.trial.sessions)
+        pending, grants, logins = [], [], []
+        for login in (lambda: self.trial.sessions.issue(ACCOUNT)[1],
+                      lambda: self.trial.auth.exchange(self.trial.launch())):
+            session = login()
+            logins.append(session)
+            pending.append(pair.issue(session))
+            grants.append(pair.exchange(pair.issue(login())["code"]))
+        for grant in grants:
+            self.assertEqual(pair.resolve(grant), WEB)
+        self.now = end
+        self.buy(MINI, req="r"*20, revision=1)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        reopened = FeedPairing(DeviceSessions(SQLiteLedger(self.path), self.trial.clock, 20))
+        for item, grant, session in zip(pending, grants, logins):
+            with self.assertRaises(PermissionError):
+                reopened.exchange(item["code"])
+            self.assertIsNone(reopened.resolve(grant))
+            self.assertEqual(item["expires_at"], end.isoformat())
+            fresh = reopened.exchange(reopened.issue(session)["code"])
+            self.assertEqual(reopened.resolve(fresh), WEB)
+
+    def test_grant_outlives_code_but_not_the_paid_period(self):
+        self.activate_pairing()
+        end = self.store.ledger.account_state(ACCOUNT).expires_at
+        self.now = end - timedelta(minutes=5)
+        pair = FeedPairing(self.trial.sessions)
+        _, login = self.trial.sessions.issue(ACCOUNT)
+        grant = pair.exchange(pair.issue(login)["code"])
+        self.now += timedelta(minutes=3)
+        self.assertEqual(pair.resolve(grant), WEB)
+        unused = pair.issue(self.trial.sessions.issue(ACCOUNT)[1])["code"]
+        self.now = end
+        self.assertIsNone(pair.resolve(grant))
+        with self.assertRaises(PermissionError):
+            pair.exchange(unused)
+        self.buy(req="z"*20, revision=1)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.assertIsNone(pair.resolve(grant))
+
     def test_pairing_single_use_rotation_expiry_and_restore(self):
+        self.activate_pairing()
         sessions = self.trial.sessions
         handle, web = sessions.issue(ACCOUNT)
         pair = FeedPairing(sessions)
@@ -423,6 +492,7 @@ class Trials(unittest.TestCase):
         self.assertIsNone(pair.resolve(token))
 
     def test_restore_discards_unused_codes_and_active_grants_from_both_channels(self):
+        self.activate_pairing()
         sessions = self.trial.sessions
         pair = FeedPairing(sessions)
         codes, grants, private = [], [], []
@@ -469,6 +539,7 @@ class Trials(unittest.TestCase):
             self.assertEqual(pair.resolve(grant), WEB)
 
     def test_failed_pairing_write_preserves_previous_grant_or_unused_code(self):
+        self.activate_pairing()
         sessions = self.trial.sessions
         pair = FeedPairing(sessions)
         _, login = sessions.issue(ACCOUNT)

@@ -31,6 +31,10 @@ def check(dart):
                 return respond(start, "403 Forbidden", {})
             requests.append(path)
             if path == "/v1/me/feed" and len(requests) == 3:
+                if mode == "renewed":
+                    now = demo.store.ledger.account_state(ACCOUNT).expires_at
+                    demo.begin(demo.store.create(Buyer(ACCOUNT), "d30", "synthetic_checkout_2", 1))
+                    assert demo.verify() == "confirmed"
                 if mode == "revoked":
                     demo.sessions.revoke(ACCOUNT, handle)
                 if mode == "offline":
@@ -56,9 +60,12 @@ def check(dart):
             Thread(target=server.serve_forever, daemon=True).start()
             try:
                 for mode in ("success", "replay", "expired", "cancel", "revoked",
-                             "offline", "changed", "redirect", "malformed", "lost_capacity", "reranked"):
+                             "offline", "changed", "redirect", "malformed", "lost_capacity",
+                             "reranked", "renewed"):
                     requests.clear()
                     demo.inventory = lambda: Trial.inventory(demo)
+                    if mode == "renewed":
+                        now = demo.store.ledger.account_state(ACCOUNT).expires_at - timedelta(seconds=30)
                     if mode != "replay":
                         handle, session = demo.sessions.issue(ACCOUNT)
                         code = FeedPairing(demo.sessions).issue(session)["code"]
