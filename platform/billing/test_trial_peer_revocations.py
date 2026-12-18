@@ -10,6 +10,8 @@ import unittest
 
 from device_recovery import DeviceRecovery
 from device_sessions import DeviceSessions
+from feed_pairing import FeedPairing
+from sqlite_ledger import SQLiteLedger
 from staging_restore import restored_copy
 from store_demo import ACCOUNT, Trial
 from storefront import Buyer
@@ -80,6 +82,85 @@ class TrialPeerTests(unittest.TestCase):
         lost, _ = self.add_peer(account)
         self.recovery.redeem(self.recovery.issue_for_verified_account(account, lost.handle))
         return lost
+
+    def reopen_recovery(self):
+        sessions = DeviceSessions(SQLiteLedger(self.sessions.ledger.path),
+                                  lambda: self.now, self.sessions.max_devices)
+        # A restarted account process need not also run the gateway worker.
+        return DeviceRecovery(sessions)
+
+    def test_restart_without_worker_still_queues_only_lost_peer_once(self):
+        self.pay("a", 0)
+        paid = self.trial.store.ledger.account_state(ACCOUNT)
+        lost, old = self.add_peer()
+        kept, other = self.add_peer()
+        stream, _ = self.gateway.connect(lost.peer_id)
+        client, server = self.gateway.connect(kept.peer_id)
+        pair = FeedPairing(self.sessions)
+        feed = pair.exchange(pair.issue(old)["code"])
+        code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+
+        def redeem(service):
+            try:
+                return service.redeem(code)
+            except PermissionError:
+                return None
+
+        services = [self.reopen_recovery() for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [r for r in pool.map(redeem, services) if r is not None]
+        self.assertEqual(len(results), 1)
+        self.assertIsNone(self.sessions.resolve(old))
+        self.assertIsNone(pair.resolve(feed))
+        self.assertEqual(self.sessions.resolve(results[0][1]), ACCOUNT)
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertEqual(self.gateway.observe(lost.peer_id).active_connections, 1)
+        worker = TrialPeerRevocations(self.sessions)
+        self.assertEqual(worker.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(stream.recv(1), b"")
+        with self.assertRaises(PermissionError):
+            self.gateway.connect(lost.peer_id)
+        self.assertEqual(worker.process_next(self.gateway.disable, self.gateway.observe), "idle")
+        client.sendall(b"ok")
+        self.assertEqual(server.recv(2), b"ok")
+        self.assertEqual(self.sessions.resolve(other), ACCOUNT)
+        self.assertEqual(self.trial.store.ledger.account_state(ACCOUNT), paid)
+
+    def test_lost_queue_write_leaves_code_session_and_feed_available_for_retry(self):
+        lost, old = self.add_peer()
+        pair = FeedPairing(self.sessions)
+        feed = pair.exchange(pair.issue(old)["code"])
+        code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        restarted = self.reopen_recovery()
+        with self.sessions.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_job BEFORE INSERT ON trial_peer_revoke_outbox
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(RuntimeError):
+            restarted.redeem(code)
+        self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+        self.assertEqual(pair.resolve(feed), Buyer(ACCOUNT))
+        self.assertEqual(self.queue.pending(), [])
+        with self.sessions.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_job")
+        restarted.redeem(code)
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertIsNone(pair.resolve(feed))
+
+    def test_inconsistent_binding_cannot_replace_or_revoke_another_device(self):
+        lost, old = self.add_peer()
+        code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("UPDATE trial_peer_bindings SET account=? WHERE handle=?",
+                       ("other-fictional-account", lost.handle))
+        with self.assertRaises(PermissionError):
+            self.recovery.redeem(code)
+        self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+        self.assertEqual(self.queue.pending(), [])
+        with self.sessions.ledger.transaction() as db:
+            db.execute("UPDATE trial_peer_bindings SET account=? WHERE handle=?",
+                       (ACCOUNT, lost.handle))
+        self.recovery.redeem(code)
+        self.assertEqual(self.queue.pending(), [lost])
 
     def test_unavailable_peer_does_not_block_a_second_account_or_retry_early(self):
         first = self.replace_one()
@@ -184,6 +265,21 @@ class TrialPeerTests(unittest.TestCase):
         self.now += timedelta(seconds=10)
         self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
         self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "idle")
+
+    def test_ignored_confirmation_never_reports_success_or_loses_attempt(self):
+        lost = self.replace_one()
+        with self.sessions.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_ack BEFORE UPDATE OF confirmed
+                          ON trial_peer_revoke_outbox BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(RuntimeError):
+            self.queue.process_next(self.gateway.disable, self.gateway.observe)
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "pending")
+        with self.sessions.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_ack")
+        self.now += timedelta(seconds=30)
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(self.queue.pending(), [])
 
     def test_preexisting_outbox_and_capped_retries(self):
         lost = self.replace_one()

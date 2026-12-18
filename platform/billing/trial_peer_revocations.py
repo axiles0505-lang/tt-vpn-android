@@ -59,10 +59,19 @@ class TrialPeerRevocations:
 
     def queue_in_transaction(self, db, account, handle):
         # Keep the binding after session deletion; never reassign it to a new device.
-        db.execute("""INSERT INTO trial_peer_revoke_outbox (peer,requested)
-            SELECT peer,? FROM trial_peer_bindings WHERE account=? AND handle=?
-            ON CONFLICT(peer) DO NOTHING""",
-            (utc(self.sessions.clock()).isoformat(), account, handle))
+        binding = db.execute("SELECT peer,account FROM trial_peer_bindings WHERE handle=?",
+                             (handle,)).fetchone()
+        if binding is None:
+            return  # Account-only session, without a gateway profile.
+        peer, owner = binding
+        if owner != account:
+            raise PermissionError("Recovery unavailable")
+        db.execute("""INSERT INTO trial_peer_revoke_outbox (peer,requested) VALUES (?,?)
+                      ON CONFLICT(peer) DO NOTHING""",
+                   (peer, utc(self.sessions.clock()).isoformat()))
+        if not db.execute("SELECT 1 FROM trial_peer_revoke_outbox WHERE peer=?",
+                          (peer,)).fetchone():
+            raise RuntimeError("Device revocation was not recorded")
 
     def pending(self):
         with self.sessions.ledger.transaction() as db:
@@ -110,7 +119,9 @@ class TrialPeerRevocations:
                 db.execute("UPDATE trial_peer_attempts SET leased=0,available=? WHERE peer=?",
                            ((now + timedelta(seconds=delay)).isoformat(), peer))
                 return "pending"
-            db.execute("""UPDATE trial_peer_revoke_outbox SET confirmed=?
+            changed = db.execute("""UPDATE trial_peer_revoke_outbox SET confirmed=?
                 WHERE peer=? AND confirmed IS NULL""", (now.isoformat(), peer))
+            if changed.rowcount != 1:
+                raise RuntimeError("Device revocation confirmation was not recorded")
             db.execute("DELETE FROM trial_peer_attempts WHERE peer=?", (peer,))
         return "confirmed"
