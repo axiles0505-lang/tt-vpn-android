@@ -1,5 +1,7 @@
 # TT Web local preview
 
-From platform/billing run python3 demo_cabinet.py and open the loopback address printed by the server. Enter the temporary synthetic token printed locally. This displays an expired demo account using the same read-only API contract as the Flutter client. CSS and JS are local; no external CDN or Telegram script. Payment is deliberately disabled.
+From `platform/billing`, run `python3 -B demo_cabinet.py` and open the loopback address it prints. Select **Проверить подписку** to view the expired synthetic account. The preview loads CSS, JavaScript and the TT logo locally. It requires no credentials or payment.
 
-Do not expose this development server to the Internet, use real credentials, or accept money. Production needs HTTPS, verified independent sign-in, durable storage, merchant onboarding and gateway integration, direct-network reachability tests and applicable policy/legal review. The browser demo currently uses manual synthetic token entry, not real recovery or sign-in.
+Only the standalone demo serves `GET /sample/subscription`. The response is a fixed synthetic example of the subscription status schema. The separate `/v1/me/subscription` API still requires a valid bearer session. Tests that supply an explicit credential disable the sample endpoint.
+
+Run `python3 -B cabinet_browser_check.py` with Playwright and Chrome for keyboard, outage and retry checks at two screen widths. For the interactive store and Android pairing, use [the isolated storefront instructions](../SHOP.md). Keep both servers on loopback and use synthetic data only.

@@ -31,6 +31,9 @@ jobs:
         run: |
           python -m pip install playwright==1.51.0
           python shop_browser_check.py
+      - name: Check the read-only local cabinet in Chrome
+        working-directory: platform/billing
+        run: python -B cabinet_browser_check.py
       - name: Exercise the exported storefront in offline Chrome
         working-directory: platform/billing
         run: python -B export_browser_check.py

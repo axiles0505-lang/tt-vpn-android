@@ -10,23 +10,16 @@ function formatDate(value) {
   if (!Number.isFinite(date.getTime())) throw Error("date");
   return date.toLocaleString("ru-RU");
 }
-byId("lookup").addEventListener("submit", async event => {
-  event.preventDefault();
-  const token = byId("session").value;
-  byId("session").value = "";
+byId("check").addEventListener("click", async () => {
   byId("subscription").hidden = true;
   byId("message").textContent = "Проверяем…";
   byId("check").disabled = true;
   try {
-    const response = await fetch("/v1/me/subscription", {
-      headers: {Authorization: "Bearer " + token, Accept: "application/json"},
+    const response = await fetch("/sample/subscription", {
+      headers: {"X-TT-Demo": "read-only", Accept: "application/json"},
       cache: "no-store", credentials: "omit", redirect: "error",
       signal: AbortSignal.timeout(15000)
     });
-    if (response.status === 401) {
-      byId("message").textContent = "Тестовая сессия недействительна.";
-      return;
-    }
     if (!response.ok) throw Error("response");
     const result = await response.json();
     if (result.schema_version !== 1 || !labels.has(result.state) ||
@@ -43,7 +36,7 @@ byId("lookup").addEventListener("submit", async event => {
       ? "Продление предусмотрено. Реальная оплата ещё не подключена."
       : "Продление недоступно.";
     byId("subscription").hidden = false;
-    byId("message").textContent = "";
+    byId("message").textContent = "Статус обновлён.";
   } catch (_) {
     byId("message").textContent = "Не удалось получить статус. Повторите проверку позже.";
   } finally {
