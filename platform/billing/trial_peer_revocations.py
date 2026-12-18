@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 import secrets
 
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
 
 
 @dataclass(frozen=True)
@@ -53,8 +53,8 @@ class TrialPeerRevocations:
                           (handle,)).fetchone():
                 raise ValueError("This device already has a fixture peer")
             peer = "trial-" + secrets.token_urlsafe(24)
-            db.execute("INSERT INTO trial_peer_bindings VALUES (?,?,?)",
-                       (peer, handle, account))
+            write_one(db, "INSERT INTO trial_peer_bindings VALUES (?,?,?)",
+                      (peer, handle, account))
             return PeerBinding(account, handle, peer)
 
     def queue_in_transaction(self, db, account, handle):
@@ -97,10 +97,10 @@ class TrialPeerRevocations:
             peer, attempt, due = row
             if due > now.isoformat():
                 return "pending"
-            db.execute("""INSERT INTO trial_peer_attempts VALUES (?,?,?,1)
+            write_one(db, """INSERT INTO trial_peer_attempts VALUES (?,?,?,1)
                 ON CONFLICT(peer) DO UPDATE SET attempt=excluded.attempt,
                 available=excluded.available, leased=1""",
-                (peer, attempt, (now + timedelta(seconds=30)).isoformat()))
+                      (peer, attempt, (now + timedelta(seconds=30)).isoformat()))
         try:
             disable_fixture(peer)
             seen = observe_fixture(peer)
@@ -116,12 +116,12 @@ class TrialPeerRevocations:
                     or seen.enabled is not False or type(seen.active_connections) is not int
                     or seen.active_connections != 0):
                 delay = min(60, 5 * 2 ** min(attempt - 1, 4))
-                db.execute("UPDATE trial_peer_attempts SET leased=0,available=? WHERE peer=?",
-                           ((now + timedelta(seconds=delay)).isoformat(), peer))
+                write_one(db, "UPDATE trial_peer_attempts SET leased=0,available=? WHERE peer=?",
+                          ((now + timedelta(seconds=delay)).isoformat(), peer))
                 return "pending"
             changed = db.execute("""UPDATE trial_peer_revoke_outbox SET confirmed=?
                 WHERE peer=? AND confirmed IS NULL""", (now.isoformat(), peer))
             if changed.rowcount != 1:
                 raise RuntimeError("Device revocation confirmation was not recorded")
-            db.execute("DELETE FROM trial_peer_attempts WHERE peer=?", (peer,))
+            write_one(db, "DELETE FROM trial_peer_attempts WHERE peer=?", (peer,))
         return "confirmed"

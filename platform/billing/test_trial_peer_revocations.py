@@ -267,6 +267,57 @@ class TrialPeerTests(unittest.TestCase):
         self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
         self.assertEqual(reopened.process_next(self.gateway.disable, self.gateway.observe), "idle")
 
+    def test_ignored_binding_never_returns_an_untracked_device(self):
+        handle, _ = self.sessions.issue(ACCOUNT)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_binding BEFORE INSERT ON trial_peer_bindings
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.queue.bind_for_trial(ACCOUNT, handle)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_binding")
+        binding = self.queue.bind_for_trial(ACCOUNT, handle)
+        self.recovery.redeem(self.recovery.issue_for_verified_account(ACCOUNT, handle))
+        self.assertEqual(self.queue.pending(), [binding])
+
+    def test_ignored_initial_and_reclaimed_attempt_never_touch_the_gateway(self):
+        lost = self.replace_one()
+        calls = []
+        for operation in ("INSERT", "UPDATE"):
+            with self.sessions.ledger.transaction() as db:
+                db.execute(f"""CREATE TRIGGER skip_claim BEFORE {operation} ON trial_peer_attempts
+                               BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.queue.process_next(calls.append, self.gateway.observe)
+            self.assertFalse(calls, "An unclaimed worker contacted the fixture")
+            self.assertEqual(self.queue.pending(), [lost])
+            with self.sessions.ledger.transaction() as db:
+                db.execute("DROP TRIGGER skip_claim")
+            if operation == "INSERT":
+                self.assertEqual(self.queue.process_next(lambda _: None, lambda _: None), "pending")
+                self.now += timedelta(seconds=5)
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+
+    def test_skipped_backoff_or_cleanup_rolls_back_until_fresh_readback(self):
+        lost = self.replace_one()
+        for operation in ("UPDATE OF leased", "DELETE"):
+            with self.sessions.ledger.transaction() as db:
+                db.execute(f"""CREATE TRIGGER skip_finish BEFORE {operation} ON trial_peer_attempts
+                               BEGIN SELECT RAISE(IGNORE); END""")
+            observe = self.gateway.observe if operation == "DELETE" else lambda _: None
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.queue.process_next(self.gateway.disable, observe)
+            with self.sessions.ledger.transaction() as db:
+                db.execute("DROP TRIGGER skip_finish")
+                self.assertEqual(db.execute("SELECT leased FROM trial_peer_attempts").fetchall(), [(1,)])
+            self.assertEqual(self.queue.pending(), [lost])
+            self.assertEqual(self.queue.process_next(lambda _: self.fail("Unexpired lease"),
+                                                    self.gateway.observe), "pending")
+            self.now += timedelta(seconds=30)
+        restarted = TrialPeerRevocations(self.sessions)
+        self.assertEqual(restarted.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(restarted.pending(), [])
+
     def test_ignored_confirmation_never_reports_success_or_loses_attempt(self):
         lost = self.replace_one()
         with self.sessions.ledger.transaction() as db:

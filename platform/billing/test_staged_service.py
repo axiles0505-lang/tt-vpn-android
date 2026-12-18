@@ -1,6 +1,8 @@
 """Local end-to-end checks. Nothing in this suite opens a network connection."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
+from unittest.mock import patch
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import sqlite3
@@ -249,6 +251,98 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.queue.verify_next(race, self.clock), "superseded")
         self.assertEqual(self.db.pending_jobs()[0][1], 2)
         self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    @contextmanager
+    def advance_at_next_lock(self, delay):
+        # Move the synthetic clock between requesting the transaction and
+        # obtaining the SQLite write lock. No sleeps or time-sensitive races.
+        transaction = self.db.transaction
+
+        @contextmanager
+        def delayed():
+            with transaction() as db:
+                self.now += delay.pop() if delay else timedelta()
+                yield db
+
+        with patch.object(self.db, "transaction", delayed):
+            yield
+
+    def test_paid_term_ends_while_waiting_for_initial_claim(self):
+        paid = self.pay()
+        self.now = paid.expires_at - timedelta(seconds=1)
+        with self.advance_at_next_lock([timedelta(seconds=1)]):
+            result = self.queue.verify_next(lambda _: self.fail("Read after expiry"), self.clock)
+        self.assertEqual(result, "idle")
+        self.assertEqual(self.db.account_state("account"), paid)
+        with self.db.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM activation_claims").fetchone(), (0,))
+
+    def test_lease_expires_waiting_for_the_preflight_read(self):
+        paid = self.pay()
+        # The first transaction takes the claim, the second checks it before I/O.
+        with self.advance_at_next_lock([timedelta(seconds=90), timedelta()]):
+            result = self.queue.verify_next(lambda _: self.fail("Panel read after lease"), self.clock)
+        self.assertEqual(result, "superseded")
+        self.assertEqual(self.db.account_state("account"), paid)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_lease_boundary_during_sqlite_wait(self):
+        for result in ("matching", "offline", "mismatch"):
+            with self.subTest(result=result):
+                paid = self.pay({"matching": 1, "offline": 2, "mismatch": 3}[result])
+                delay = []
+
+                def panel(path):
+                    response = self.panel(path)
+                    self.now += timedelta(seconds=89)
+                    delay.append(timedelta(seconds=1))
+                    if result == "offline":
+                        raise TimeoutError("synthetic transport failure")
+                    if result == "mismatch":
+                        response["response"]["id"] = 102
+                    return response
+
+                with self.advance_at_next_lock(delay):
+                    self.assertEqual(self.queue.verify_next(panel, self.clock), "superseded")
+                self.assertEqual(self.db.account_state("account"), paid)
+                self.assertEqual(self.db.pending_jobs(), [("account", paid.revision, paid.expires_at)])
+                restarted = ActivationQueue(SQLiteLedger(self.path))
+                self.assertEqual(restarted.verify_next(self.panel, self.clock), "confirmed")
+                self.assertEqual(self.db.account_state("account"),
+                                 replace(paid, provisioning_pending=False))
+                self.assertEqual(restarted.verify_next(self.panel, self.clock), "idle")
+
+    def test_term_ends_during_confirmation_lock_but_lease_is_still_valid(self):
+        paid = self.pay()
+        self.now = paid.expires_at - timedelta(seconds=2)
+        delay = []
+
+        def panel(path):
+            response = self.panel(path)
+            delay.append(timedelta(seconds=2))
+            return response
+
+        with self.advance_at_next_lock(delay):
+            self.assertEqual(self.queue.verify_next(panel, self.clock), "superseded")
+        self.assertEqual(self.db.account_state("account"), paid)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "idle")
+        renewal = self.pay(2)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+        self.assertEqual(self.db.account_state("account").expires_at, renewal.expires_at)
+
+    def test_confirmation_just_before_lease_expiry_still_works(self):
+        self.pay()
+        delay = []
+
+        def panel(path):
+            response = self.panel(path)
+            self.now += timedelta(seconds=89)
+            delay.append(timedelta(microseconds=999999))
+            return response
+
+        with self.advance_at_next_lock(delay):
+            self.assertEqual(self.queue.verify_next(panel, self.clock), "confirmed")
+        self.assertFalse(self.db.account_state("account").provisioning_pending)
 
     def test_slow_read_cannot_outlive_lease(self):
         self.pay()

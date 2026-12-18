@@ -14,6 +14,13 @@ from remnawave_adapter import GatewayBinding, GatewayMismatch, confirm_panel_ent
 from sqlite_ledger import utc, write_one
 
 
+def _locked_time(now):
+    # The worker passes its clock so time spent waiting for BEGIN IMMEDIATE
+    # counts against both deadlines. Explicit timestamps remain supported
+    # for direct callers replaying a fixed instant.
+    return utc(now() if callable(now) else now)
+
+
 def _lease_digest(token):
     if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{48}", token):
         raise ValueError("Invalid activation claim")
@@ -68,8 +75,8 @@ class ActivationQueue:
                 raise ValueError("Gateway identity already in use")
 
     def claim(self, now):
-        now = utc(now)
         with self.ledger.transaction() as db:
+            now = _locked_time(now)
             row = db.execute("""
                 SELECT o.account, o.revision, o.expiry, b.panel_id, b.username,
                        CASE WHEN c.revision=o.revision THEN c.attempts ELSE 0 END
@@ -110,8 +117,8 @@ class ActivationQueue:
 
     def defer(self, claim, now, *, review=False):
         """End a lease and report the disposition written in the transaction."""
-        now = utc(now)
         with self.ledger.transaction() as db:
+            now = _locked_time(now)
             attempts = self._active(db, claim, now)
             blocked = review or attempts >= 8
             seconds = min(3600, 15 * (2 ** min(8, attempts - 1)))
@@ -136,8 +143,8 @@ class ActivationQueue:
             return cursor.rowcount == 1
 
     def _confirm(self, claim, account, revision, expiry, now):
-        now = utc(now)
         with self.ledger.transaction() as db:
+            now = _locked_time(now)
             self._active(db, claim, now)
             if (claim.binding.account_id != account or claim.revision != revision or
                     claim.expires_at != utc(expiry)):
@@ -148,23 +155,25 @@ class ActivationQueue:
         """Call the read-only adapter outside the database lock. Workers must
         supply a bounded transport. Never persist raw exceptions or tokens.
         """
-        claim = self.claim(clock())
+        claim = self.claim(clock)
         if claim is None:
             return "idle"
         queue = self
 
         class LeasedLedger:
             def account_state(self, account_id):
-                return queue.ledger.account_state(account_id)
+                with queue.ledger.transaction() as db:
+                    queue._active(db, claim, utc(clock()))
+                    return queue.ledger._state(db, account_id)
 
             def confirm_gateway_activation(self, account_id, revision, observed_expiry, now):
-                return queue._confirm(claim, account_id, revision, observed_expiry, clock())
+                return queue._confirm(claim, account_id, revision, observed_expiry, clock)
 
         try:
             confirm_panel_entitlement(LeasedLedger(), claim.binding, claim.revision, clock(), get_json)
             return "confirmed"
         except (ValueError, OSError) as exc:
             try:
-                return self.defer(claim, clock(), review=isinstance(exc, ValueError))
+                return self.defer(claim, clock, review=isinstance(exc, ValueError))
             except ValueError:
                 return "superseded"
