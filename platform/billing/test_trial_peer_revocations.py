@@ -360,15 +360,16 @@ class TrialPeerTests(unittest.TestCase):
     def test_failed_replacement_rolls_back_both_session_and_revocation(self):
         lost, old = self.add_peer()
         code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
-        with self.sessions.ledger.transaction() as db:
-            db.execute("""CREATE TRIGGER reject_fixture_session BEFORE INSERT ON sessions_v1
-                          BEGIN SELECT RAISE(ABORT, 'fixture failure'); END""")
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.recovery.redeem(code)
-        self.assertEqual(self.queue.pending(), [])
-        self.assertEqual(self.sessions.resolve(old), ACCOUNT)
-        with self.sessions.ledger.transaction() as db:
-            db.execute("DROP TRIGGER reject_fixture_session")
+        for error in ("RAISE(ABORT, 'fixture failure')", "RAISE(IGNORE)"):
+            with self.sessions.ledger.transaction() as db:
+                db.execute(f"""CREATE TRIGGER reject_fixture_session BEFORE INSERT ON sessions_v1
+                               BEGIN SELECT {error}; END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.recovery.redeem(code)
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+            with self.sessions.ledger.transaction() as db:
+                db.execute("DROP TRIGGER reject_fixture_session")
         self.recovery.redeem(code)
         self.assertEqual(self.queue.pending(), [lost])
 

@@ -16,6 +16,12 @@ def utc(value):
     return value.astimezone(timezone.utc)
 
 
+def write_one(db, sql, params):
+    """Abort the transaction if a required mutation was silently skipped."""
+    if db.execute(sql, params).rowcount != 1:
+        raise sqlite3.IntegrityError("Required ledger change was not recorded")
+
+
 class SQLiteLedger:
     def __init__(self, path):
         self.path = str(path)
@@ -91,13 +97,13 @@ class SQLiteLedger:
         current = self._state(db, account)
         expiry = (max(now, current.expires_at) if current else now) + timedelta(days=days)
         revision = current.revision + 1 if current else 1
-        db.execute("INSERT INTO payments VALUES (?, ?, ?, ?)",
-                   (payment.provider_id, payment.order_id, amount, currency))
-        db.execute("""INSERT INTO accounts VALUES (?, ?, ?, 1)
+        write_one(db, "INSERT INTO payments VALUES (?, ?, ?, ?)",
+                  (payment.provider_id, payment.order_id, amount, currency))
+        write_one(db, """INSERT INTO accounts VALUES (?, ?, ?, 1)
                    ON CONFLICT(id) DO UPDATE SET expiry=excluded.expiry,
                    revision=excluded.revision, pending=1""",
-                   (account, expiry.isoformat(), revision))
-        db.execute("""INSERT INTO outbox VALUES (?, ?, ?)
+                  (account, expiry.isoformat(), revision))
+        write_one(db, """INSERT INTO outbox VALUES (?, ?, ?)
                    ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
                    expiry=excluded.expiry""", (account, revision, expiry.isoformat()))
         return Renewal(expiry, True, revision)
@@ -119,6 +125,15 @@ class SQLiteLedger:
             if (not current or current.revision != revision or
                     current.expires_at != observed_expiry or now >= current.expires_at):
                 raise ValueError("Gateway confirmation does not match current entitlement")
-            db.execute("UPDATE accounts SET pending=0 WHERE id=?", (account_id,))
-            db.execute("DELETE FROM outbox WHERE account=? AND revision=?", (account_id, revision))
-            return Renewal(current.expires_at, False, revision)
+            if not current.provisioning_pending:
+                return current
+            return self._confirm_locked(db, account_id, revision, observed_expiry)
+
+    @staticmethod
+    def _confirm_locked(db, account, revision, expiry):
+        """Complete the matching term and job together after verifying the read-back."""
+        key = (account, revision, expiry.isoformat())
+        write_one(db, """UPDATE accounts SET pending=0
+                       WHERE id=? AND revision=? AND expiry=? AND pending=1""", key)
+        write_one(db, "DELETE FROM outbox WHERE account=? AND revision=? AND expiry=?", key)
+        return Renewal(expiry, False, revision)

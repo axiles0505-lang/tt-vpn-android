@@ -128,6 +128,19 @@ class DeviceRecoveryTests(unittest.TestCase):
         self.assertEqual(self.sessions.resolve(fresh), ACCOUNT)
         self.assertIsNone(pair.resolve(feed))
 
+    def test_skipped_code_rotation_keeps_the_previous_challenge(self):
+        handle, old = self.sessions.issue(ACCOUNT)
+        code = self.recovery.issue_for_verified_account(ACCOUNT, handle)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_rotation BEFORE UPDATE ON device_recovery_v1
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.recovery.issue_for_verified_account(ACCOUNT, handle)
+        self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+        _, fresh = self.recovery.redeem(code)
+        self.assertIsNone(self.sessions.resolve(old))
+        self.assertEqual(self.sessions.resolve(fresh), ACCOUNT)
+
     def test_recovery_does_not_revive_expired_subscription(self):
         ticket = self.trial.store.create(Buyer(ACCOUNT), "d30", "r"*20, 0)
         self.trial.begin(ticket)

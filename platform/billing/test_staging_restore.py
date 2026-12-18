@@ -5,11 +5,14 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from activation_queue import ActivationQueue
+from device_recovery import DeviceRecovery
 from device_sessions import DeviceSessions
+from feed_pairing import FeedPairing
 from remnawave_adapter import GatewayBinding
 from renewal import Order, Plan, VerifiedPayment
 from sqlite_ledger import SQLiteLedger
 from staging_restore import restored_copy
+from trial_peer_revocations import TrialPeerRevocations
 
 
 class RestoreTest(unittest.TestCase):
@@ -42,6 +45,9 @@ class RestoreTest(unittest.TestCase):
         old = original.claim(self.now)
         with restored_copy(self.ledger) as restored:
             path = Path(restored.path)
+            for file in (path, Path(self.ledger.path)):
+                self.assertFalse(any(value.encode() in file.read_bytes() for value in (token, old.token)),
+                                 "Raw session or activation lease found in the ledger")
             self.assertEqual(sessions.resolve(token), "demo")
             sessions.revoke("demo", handle)
             fresh = DeviceSessions(restored, self.clock, 1)
@@ -71,6 +77,65 @@ class RestoreTest(unittest.TestCase):
             self.assertIsNone(worker.claim(self.now))
             self.now += timedelta(seconds=15)
             self.assertEqual(worker.verify_next(self.panel, self.clock), "confirmed")
+
+    def test_incomplete_session_cleanup_never_exposes_a_restored_account(self):
+        self.ledger.confirm_gateway_activation("demo", 1, self.paid.expires_at, self.now)
+        sessions = DeviceSessions(self.ledger, self.clock, 4)
+        pairing, recovery = FeedPairing(sessions), DeviceRecovery(sessions)
+        handle, token = sessions.issue("demo")
+        _, second = sessions.issue("demo")
+        grant = pairing.exchange(pairing.issue(token)["code"])
+        unused = pairing.issue(second)["code"]
+        challenge = recovery.issue_for_verified_account("demo", handle)
+        with self.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER keep_session BEFORE DELETE ON sessions_v1
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(ValueError):
+            with restored_copy(self.ledger):
+                self.fail("Copy with retained session reached the caller")
+        with self.ledger.transaction() as db:
+            db.execute("DROP TRIGGER keep_session")
+        with restored_copy(self.ledger) as clean:
+            with clean.transaction() as db:
+                for table in ("sessions_v1", "device_recovery_v1", "feed_pairing"):
+                    self.assertIsNone(db.execute(f"SELECT 1 FROM {table}").fetchone())
+            self.assertFalse(any(item.encode() in Path(clean.path).read_bytes()
+                                 for item in (token, second, grant, unused, challenge)))
+        self.assertEqual(pairing.resolve(grant).account, "demo")
+        self.assertEqual(pairing.resolve(pairing.exchange(unused)).account, "demo")
+        recovery.redeem(challenge)
+        self.assertIsNone(pairing.resolve(grant))
+
+    def test_abandoned_worker_leases_must_be_invalidated_before_copy_is_exposed(self):
+        queue = self.queue()
+        claim = queue.claim(self.now)
+        sessions = DeviceSessions(self.ledger, self.clock, 2)
+        peers = TrialPeerRevocations(sessions)
+        recovery = DeviceRecovery(sessions)
+        handle, _ = sessions.issue("demo")
+        lost = peers.bind_for_trial("demo", handle)
+        recovery.redeem(recovery.issue_for_verified_account("demo", handle))
+
+        def interrupted(_):
+            raise RuntimeError("Interrupted worker")
+
+        with self.assertRaises(RuntimeError):
+            peers.process_next(interrupted, interrupted)
+        for table in ("activation_claims", "trial_peer_attempts"):
+            with self.ledger.transaction() as db:
+                db.execute(f"""CREATE TRIGGER keep_lease BEFORE UPDATE ON {table}
+                               BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                with restored_copy(self.ledger):
+                    self.fail("Copy with a retained worker lease reached the caller")
+            with self.ledger.transaction() as db:
+                db.execute("DROP TRIGGER keep_lease")
+        with restored_copy(self.ledger) as clean:
+            self.assertIsNotNone(ActivationQueue(clean).claim(self.now))
+            self.assertEqual(TrialPeerRevocations(DeviceSessions(clean, self.clock, 2)).pending(),
+                             [lost])
+        self.assertEqual(queue.defer(claim, self.now), "deferred")
+        self.assertEqual(peers.process_next(interrupted, interrupted), "pending")
 
     def test_review_hold_survives_restore(self):
         queue = self.queue()

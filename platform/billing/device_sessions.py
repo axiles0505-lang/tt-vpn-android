@@ -8,7 +8,7 @@ from datetime import timedelta
 from hashlib import sha256
 import re
 import secrets
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
 
 
 class DeviceSessions:
@@ -41,7 +41,7 @@ class DeviceSessions:
                             (authenticated_account,)).fetchone()
         if count >= self.max_devices:
             raise ValueError("Session limit reached")
-        db.execute("INSERT INTO sessions_v1 VALUES (?,?,?,?)", (
+        write_one(db, "INSERT INTO sessions_v1 VALUES (?,?,?,?)", (
             handle, authenticated_account, self._digest(token),
             (now + timedelta(minutes=15)).isoformat()))
         return handle, token

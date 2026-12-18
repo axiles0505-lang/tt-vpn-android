@@ -30,7 +30,9 @@ an ephemeral loopback port and verifies session, payment replay, activation,
 revocation and expiry. It deletes its temporary database on exit.
 
 ActivationQueue stores unique bindings and uses a 90-second exclusive claim
-per paid revision. A crash allows a later read after the lease expires.
+per paid revision. It stores a digest of the random lease credential and
+converts older in-flight rows on startup without extending the lease.
+A crash allows a later read after the lease expires.
 A transport failure releases the lease. The first seven failures return
 `deferred` with delays of 15, 30, 60, 120, 240, 480 and 960 seconds.
 From attempt eight, a transport failure returns `review` and puts the
@@ -45,13 +47,21 @@ identity service must issue them. Its policy caps concurrent sessions and is
 separate from any limit or revocation at the VPN gateway. The synthetic
 sign-in in staging_check.py is never a public endpoint.
 
+The ledger checks each required row change before committing a receipt,
+a renewal or an activation. The account and its pending job must match by
+identity, revision and expiry. A skipped database change rolls back the
+transaction, including when a trigger ignores the write without raising.
+The same rule applies to issuing a replacement session or recovery challenge.
+
 ## Recovery rehearsal
 
 Run `python3 -m unittest -v test_staging_restore` on synthetic data only.
 The rehearsal copies the last committed SQLite state into a private temporary
 directory. It checks integrity, foreign keys, receipt totals, revision counts
 and pending activations before opening the copy. Copied sessions and in-flight
-leases are invalidated. Pending work requires a fresh read-back. Transport
+leases are invalidated. Before exposing the copy, the rehearsal checks that
+no session, delegated feed access, recovery challenge or worker lease remains
+and rechecks the subscription records. Pending work requires a fresh read-back. Transport
 backoff and manual review remain in force. The source is opened read-only.
 
 This test has no restore-in-place command. It does not reconcile events after

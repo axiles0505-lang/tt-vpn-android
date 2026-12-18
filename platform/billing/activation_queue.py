@@ -6,12 +6,18 @@ Only a matching, unexpired lease may acknowledge the latest paid revision.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from hashlib import sha256
 import re
 import secrets
 
 from remnawave_adapter import GatewayBinding, GatewayMismatch, confirm_panel_entitlement
-from renewal import Renewal
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
+
+
+def _lease_digest(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{48}", token):
+        raise ValueError("Invalid activation claim")
+    return sha256(token.encode("ascii")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,15 @@ class ActivationQueue:
                 revision INTEGER NOT NULL, token TEXT NOT NULL,
                 retry_at TEXT NOT NULL, attempts INTEGER NOT NULL,
                 blocked INTEGER NOT NULL DEFAULT 0)""")
+            # Older workers stored the original 48-character lease. Preserve
+            # the deadline and attempt count without retaining the bearer value.
+            legacy = db.execute("""SELECT account,token FROM activation_claims
+                                  WHERE length(token)=48""").fetchall()
+            if legacy:
+                db.execute("PRAGMA secure_delete=ON")
+            for account, token in legacy:
+                write_one(db, "UPDATE activation_claims SET token=? WHERE account=?",
+                          (_lease_digest(token), account))
 
     def bind(self, binding):
         """Trusted server setup only. Never silently reassign an identity."""
@@ -70,11 +85,11 @@ class ActivationQueue:
             account, revision, expiry, user, name, attempts = row
             token = secrets.token_hex(24)
             lease_end = (now + timedelta(seconds=90)).isoformat()
-            db.execute("""INSERT INTO activation_claims VALUES (?,?,?,?,?,0)
+            write_one(db, """INSERT INTO activation_claims VALUES (?,?,?,?,?,0)
                        ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
                        token=excluded.token, retry_at=excluded.retry_at,
                        attempts=excluded.attempts, blocked=0""",
-                       (account, revision, token, lease_end, attempts + 1))
+                      (account, revision, _lease_digest(token), lease_end, attempts + 1))
             return Claim(GatewayBinding(account, user, name), revision,
                          datetime.fromisoformat(expiry), token)
 
@@ -86,7 +101,7 @@ class ActivationQueue:
             WHERE c.account=? AND c.revision=? AND c.token<>'' AND c.token=? AND c.retry_at>?
             AND c.blocked=0 AND o.expiry=? AND o.expiry>?
             AND b.panel_id=? AND b.username=? COLLATE BINARY""",
-            (claim.binding.account_id, claim.revision, claim.token, now.isoformat(),
+            (claim.binding.account_id, claim.revision, _lease_digest(claim.token), now.isoformat(),
              claim.expires_at.isoformat(), now.isoformat(),
              claim.binding.user_id, claim.binding.username)).fetchone()
         if not row:
@@ -100,10 +115,10 @@ class ActivationQueue:
             attempts = self._active(db, claim, now)
             blocked = review or attempts >= 8
             seconds = min(3600, 15 * (2 ** min(8, attempts - 1)))
-            db.execute("""UPDATE activation_claims SET retry_at=?, token='', blocked=?
+            write_one(db, """UPDATE activation_claims SET retry_at=?, token='', blocked=?
                        WHERE account=?""",
-                       ((now + timedelta(seconds=seconds)).isoformat(), int(blocked),
-                        claim.binding.account_id))
+                      ((now + timedelta(seconds=seconds)).isoformat(), int(blocked),
+                       claim.binding.account_id))
         return "review" if blocked else "deferred"
 
     def resume_reviewed(self, account, revision):
@@ -127,13 +142,7 @@ class ActivationQueue:
             if (claim.binding.account_id != account or claim.revision != revision or
                     claim.expires_at != utc(expiry)):
                 raise GatewayMismatch("Unexpected account or expiry")
-            row = db.execute("""UPDATE accounts SET pending=0
-                       WHERE id=? AND revision=? AND expiry=? AND pending=1""",
-                       (account, revision, claim.expires_at.isoformat()))
-            if row.rowcount != 1:
-                raise ValueError("Entitlement changed")
-            db.execute("DELETE FROM outbox WHERE account=? AND revision=?", (account, revision))
-            return Renewal(claim.expires_at, False, revision)
+            return self.ledger._confirm_locked(db, account, revision, claim.expires_at)
 
     def verify_next(self, get_json, clock):
         """Call the read-only adapter outside the database lock. Workers must

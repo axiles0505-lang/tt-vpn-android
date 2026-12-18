@@ -69,7 +69,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_expires_and_no_plaintext_session_in_database(self):
         _, token = self.sessions.issue("account")
-        self.assertNotIn(token.encode(), self.path.read_bytes())
+        self.assertFalse(token.encode() in self.path.read_bytes(), "Session retained in clear text")
         self.assertIsNone(self.sessions.resolve("bad"))
         self.assertEqual(DeviceSessions(SQLiteLedger(self.path), self.clock, 2).resolve(token), "account")
         self.now += timedelta(minutes=15)
@@ -97,6 +97,67 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNotNone(restarted.claim(self.now))
         with self.assertRaises(ValueError):
             self.queue.defer(claimed[0], self.now)
+
+    def test_activation_lease_is_not_stored_in_clear_or_replayable_from_storage(self):
+        self.pay()
+        claim = self.queue.claim(self.now)
+        self.assertFalse(claim.token in repr(claim))
+        self.assertFalse(any(claim.token.encode() in f.read_bytes()
+                             for f in self.path.parent.glob(self.path.name + "*")))
+        with self.db.transaction() as db:
+            stored, = db.execute("SELECT token FROM activation_claims").fetchone()
+        with self.assertRaises(ValueError):
+            self.queue.defer(replace(claim, token=stored), self.now)
+        reopened = ActivationQueue(SQLiteLedger(self.path))
+        self.assertEqual(reopened.defer(claim, self.now), "deferred")
+
+    def test_legacy_activation_lease_survives_digest_migration_without_a_second_worker(self):
+        self.pay()
+        claim = self.queue.claim(self.now)
+        with self.db.transaction() as db:
+            db.execute("UPDATE activation_claims SET token=?", (claim.token,))
+        for _ in range(2):
+            reopened = ActivationQueue(SQLiteLedger(self.path))
+            self.assertIsNone(reopened.claim(self.now))
+            with self.db.transaction() as db:
+                stored, = db.execute("SELECT token FROM activation_claims").fetchone()
+            self.assertFalse(stored == claim.token)
+        self.assertEqual(reopened.defer(claim, self.now), "deferred")
+
+    def test_ignored_job_deletion_cannot_report_success_after_panel_readback(self):
+        original = self.pay()
+        with self.db.transaction() as db:
+            db.execute("""CREATE TRIGGER keep_job BEFORE DELETE ON outbox
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.queue.verify_next(self.panel, self.clock)
+        self.assertEqual(self.db.account_state("account"), original)
+        self.assertEqual(self.db.pending_jobs(), [("account", 1, original.expires_at)])
+        with self.db.transaction() as db:
+            db.execute("DROP TRIGGER keep_job")
+        self.now += timedelta(seconds=90)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+        self.assertEqual(self.db.pending_jobs(), [])
+
+    def test_skipped_lease_or_hold_does_not_authorize_or_release_a_worker(self):
+        original = self.pay()
+        with self.db.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_lease BEFORE INSERT ON activation_claims
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.queue.verify_next(lambda _: self.fail("Panel read without lease"), self.clock)
+        with self.db.transaction() as db:
+            db.execute("DROP TRIGGER skip_lease")
+            db.execute("""CREATE TRIGGER skip_hold BEFORE UPDATE ON activation_claims
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        claim = self.queue.claim(self.now)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.queue.defer(claim, self.now, review=True)
+        self.assertIsNone(self.queue.claim(self.now))
+        self.assertEqual(self.db.account_state("account"), original)
+        with self.db.transaction() as db:
+            db.execute("DROP TRIGGER skip_hold")
+        self.assertEqual(self.queue.defer(claim, self.now, review=True), "review")
 
     def test_timeout_backoff_and_retry(self):
         self.pay()

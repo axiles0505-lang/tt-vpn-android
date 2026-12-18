@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,7 +55,6 @@ class SQLiteLedgerTests(unittest.TestCase):
         self.ledger.add_order(Order("o1", "account", Plan("demo", 30, 19900)))
         with self.ledger.transaction() as db:
             db.execute("CREATE TRIGGER fail_job BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-        import sqlite3
         payment = VerifiedPayment("p1", "o1", 19900, "RUB", True)
         with self.assertRaises(sqlite3.IntegrityError):
             self.ledger.apply_verified_payment(payment, self.now)
@@ -64,3 +64,41 @@ class SQLiteLedgerTests(unittest.TestCase):
             db.execute("DROP TRIGGER fail_job")
         self.ledger.apply_verified_payment(payment, self.now)
         self.assertEqual(len(self.ledger.pending_jobs()), 1)
+
+    def test_skipped_renewal_write_preserves_the_previous_term_and_job(self):
+        first = self.pay(1)
+        self.ledger.add_order(Order("o2", "account", Plan("demo", 30, 19900)))
+        receipt = VerifiedPayment("p2", "o2", 19900, "RUB", True)
+        for table in ("payments", "accounts", "outbox"):
+            with self.ledger.transaction() as db:
+                db.execute(f"""CREATE TRIGGER skip_write BEFORE INSERT ON {table}
+                               BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.ledger.apply_verified_payment(receipt, self.now)
+            reopened = SQLiteLedger(self.path)
+            self.assertEqual(reopened.account_state("account"), first)
+            self.assertEqual(reopened.pending_jobs(), [("account", 1, first.expires_at)])
+            with reopened.transaction() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM payments").fetchone(), (1,))
+                db.execute("DROP TRIGGER skip_write")
+        for _ in range(2):
+            renewed = self.ledger.apply_verified_payment(receipt, self.now)
+            self.assertEqual(renewed.revision, 2)
+            self.assertEqual(renewed.expires_at, self.now + timedelta(days=60))
+        self.assertEqual(self.ledger.pending_jobs(), [("account", 2, renewed.expires_at)])
+
+    def test_activation_cannot_commit_without_clearing_its_matching_job(self):
+        paid = self.pay(1)
+        with self.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER keep_job BEFORE DELETE ON outbox
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.confirm_gateway_activation("account", 1, paid.expires_at, self.now)
+        self.assertEqual(self.ledger.account_state("account"), paid)
+        self.assertEqual(self.ledger.pending_jobs(), [("account", 1, paid.expires_at)])
+        with self.ledger.transaction() as db:
+            db.execute("DROP TRIGGER keep_job")
+        for _ in range(2):
+            active = self.ledger.confirm_gateway_activation("account", 1, paid.expires_at, self.now)
+            self.assertFalse(active.provisioning_pending)
+        self.assertEqual(self.ledger.pending_jobs(), [])

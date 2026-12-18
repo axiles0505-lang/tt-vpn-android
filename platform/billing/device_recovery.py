@@ -8,7 +8,7 @@ import re
 import secrets
 from datetime import timedelta
 
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
 from trial_peer_revocations import TrialPeerRevocations
 
 
@@ -40,7 +40,7 @@ class DeviceRecovery:
                               (account, lost_handle)).fetchone():
                 raise PermissionError("Verified recovery target required")
             db.execute("DELETE FROM device_recovery_v1 WHERE expires<=?", (now.isoformat(),))
-            db.execute("""INSERT INTO device_recovery_v1 VALUES (?,?,?,?)
+            write_one(db, """INSERT INTO device_recovery_v1 VALUES (?,?,?,?)
                 ON CONFLICT(account) DO UPDATE SET lost_handle=excluded.lost_handle,
                 digest=excluded.digest, expires=excluded.expires""",
                 (account, lost_handle, self.sessions._digest(code),

@@ -44,6 +44,20 @@ def _check_state(db):
             raise ValueError("Non-canonical expiry")
 
 
+def _check_reset(db, tables):
+    # Check the result of the cleanup, including tables normally emptied by
+    # cascades. Keep replay nonces, retry delays and operator holds intact.
+    for table in ("sessions_v1", "mini_sessions", "feed_pairing", "device_recovery_v1"):
+        if table in tables and db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            raise ValueError("Restored copy retained account access")
+    if "activation_claims" in tables and db.execute(
+            "SELECT 1 FROM activation_claims WHERE token<>'' LIMIT 1").fetchone():
+        raise ValueError("Restored copy retained an activation lease")
+    if "trial_peer_attempts" in tables and db.execute(
+            "SELECT 1 FROM trial_peer_attempts WHERE leased<>0 LIMIT 1").fetchone():
+        raise ValueError("Restored copy retained a device lease")
+
+
 @contextmanager
 def restored_copy(ledger):
     """Yield a disposable copy. The source must be a local test fixture."""
@@ -71,4 +85,6 @@ def restored_copy(ledger):
                     # Retain transport backoff, manual holds and attempt counts.
                     copy.execute("""UPDATE activation_claims SET token='', retry_at=''
                                  WHERE blocked=0 AND token<>''""")
+                _check_reset(copy, tables)
+                _check_state(copy)
         yield SQLiteLedger(path)
