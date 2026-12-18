@@ -60,9 +60,13 @@ void main() {
     },
   );
 
-  for (final legacy in [false, true]) {
+  const appId = String.fromEnvironment('TT_APP_ID');
+  for (final (offline, legacy) in [
+    (false, false), (false, true),
+    if (appId.isNotEmpty) ...[(true, false), (true, true)],
+  ]) {
     testWidgets(
-      'preview, cancel, storage error and retry from file (legacy $legacy)',
+      'preview, cancel, storage error and retry (legacy $legacy, built-in $offline)',
       (tester) async {
         const native = MethodChannel('dev.idy.sing_box_flutter/methods');
         const events = MethodChannel('dev.idy.sing_box_flutter/events');
@@ -76,7 +80,7 @@ void main() {
             ? File('../compatibility/profiles-0.14.3.json').readAsStringSync()
             : null;
         var saved = initial;
-        int starts = 0, writes = 0;
+        int starts = 0, writes = 0, widgetConfigs = 0;
         messenger.setMockMethodCallHandler(events, (_) async => null);
         messenger.setMockMethodCallHandler(native, (call) async {
           if (call.method == 'getVersion') return 'fixture';
@@ -87,6 +91,7 @@ void main() {
         });
         messenger.setMockMethodCallHandler(bridge, (call) async {
           if (call.method == 'loadProfiles') return saved;
+          if (call.method == 'selectProfile' && call.arguments != null) widgetConfigs++;
           if (call.method == 'saveProfiles') {
             if (++writes == 1) return false;
             saved = call.arguments as String;
@@ -114,9 +119,23 @@ void main() {
         await tester.pumpWidget(const TTApp());
         await tester.pumpAndSettle();
         for (final step in ['cancel', 'denied', 'accept', 'duplicate']) {
-          await tester.tap(find.byTooltip('Импорт и экспорт'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Импорт файла'));
+          if (offline) {
+            // Let the storage error toast leave the last row unobstructed.
+            await tester.pump(const Duration(seconds: 5));
+            await tester.pumpAndSettle();
+            if (step == 'cancel' || step == 'duplicate') {
+              await tester.tap(find.byIcon(Icons.layers_outlined).last);
+              await tester.pumpAndSettle();
+            }
+            final demo = find.text('Демосерверы без кода');
+            await tester.ensureVisible(demo);
+            await tester.pumpAndSettle();
+            await tester.tap(demo);
+          } else {
+            await tester.tap(find.byTooltip('Импорт и экспорт'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Импорт файла'));
+          }
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 450));
           if (step != 'duplicate') {
@@ -142,12 +161,15 @@ void main() {
             expect(find.text(labels.first), findsNothing);
           }
         }
-        expect(picker.requests, 4);
+        expect(picker.requests, offline ? 0 : 4);
         expect(writes, 2);
         final data = jsonDecode(saved!);
         final items = data['library']['items'] as List;
         expect(items.length, legacy ? 5 : 2);
         expect(items.skip(items.length - 2).map((v) => v['label']), labels);
+        final distributed = decodeLibraryExport(utf8.decode(bytes).trim())!;
+        expect(items.skip(items.length - 2).map((v) => v['config']).join() ==
+            distributed.profiles.map((p) => p.config).join(), isTrue);
         if (initial != null) {
           final original = jsonDecode(initial);
           expect(data['subscriptions'], original['subscriptions']);
@@ -160,6 +182,12 @@ void main() {
         await tester.pumpWidget(const TTApp());
         await tester.pumpAndSettle();
         expect(find.text(legacy ? 'Demo beta' : labels.first), findsOneWidget);
+        if (!legacy) {
+          expect(find.text('Демо без подключения'), findsOneWidget);
+          await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+          await tester.pumpAndSettle();
+          expect(widgetConfigs, 0);
+        }
         expect(starts, 0);
         expect(writes, 2);
         await tester.pumpWidget(const SizedBox.shrink());

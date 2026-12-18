@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from removal_smoke import (APP, confirmation, exercise, exercise_routing, expected_home,
+from removal_smoke import (APP, built_in_preview, confirmation, exercise, exercise_routing, expected_home,
                            import_demo, routing_save)
 from backup_smoke import picker_target
 
@@ -15,6 +15,8 @@ class RemovalGuards(unittest.TestCase):
                 exercise()
             with self.assertRaises(RuntimeError):
                 import_demo()
+            with self.assertRaises(RuntimeError):
+                built_in_preview()
             with self.assertRaises(RuntimeError):
                 exercise_routing()
             wait.assert_not_called()

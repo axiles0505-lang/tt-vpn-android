@@ -18,6 +18,8 @@ import 'profile_export.dart';
 import 'backup_prompt.dart';
 import 'portable_backup.dart';
 import 'pairing_dialog.dart';
+import 'trial_pairing.dart';
+import 'subscription_summary.dart';
 import 'profile_safety.dart';
 import 'subscription_health.dart';
 import 'qr_scanner_page.dart';
@@ -41,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.7 · TEST 43';
+const _version = '0.15.8 · TEST 44';
 
 void main() => runApp(const TTApp());
 
@@ -111,6 +113,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _resumeStatusUnconfirmed = false;
   final _profiles = ProfileLibrary();
   String? get _profile => _profiles.selected?.config;
+  bool get _offlineSample => TrialPreview.isSample(_profile);
   String? _core;
   String _message = '';
   bool _ready = false;
@@ -243,7 +246,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _ready && !_storeFailed && !_writeFailed && !_resumeStatusUnconfirmed &&
     _status.state == VpnConnectionState.error && _recovery.armed &&
     _recovery.retryable(_status.message) && _recoveryProfile != null &&
-    identical(_recoveryProfile, _profiles.selected);
+    identical(_recoveryProfile, _profiles.selected) && !_offlineSample;
 
   void _maybeRecover() {
     if (_busy || !_canRecover || _retryTimer != null) return;
@@ -645,7 +648,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     final revision = ++_widgetRevision;
     try {
-      final effective = _ready && !_writeFailed ? await _effectiveProfile() : null;
+      final effective = _ready && !_writeFailed && !_offlineSample ? await _effectiveProfile() : null;
       if (!mounted || revision != _widgetRevision) return;
       await _widgetChannel.invokeMethod<bool>('selectProfile', effective);
     } catch (_) {
@@ -890,8 +893,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _canPair => _android && _appId == 'com.ttvpn.platform.preview43' &&
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview44';
+  bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
+
+  Future<void> _tryOffline() async {
+    if (!_canPair) return;
+    if (await _acceptBatch(TrialPreview.offlineSample(), demo: true) && mounted) {
+      setState(() => _tab = 0);
+    }
+  }
 
   Future<void> _pairTrial() async {
     if (!_canPair) return;
@@ -1128,12 +1139,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<bool> _acceptBatch(SubscriptionBatch batch,
-      {void Function(List<LocalProfile>)? onAccepted}) async {
+      {void Function(List<LocalProfile>)? onAccepted, bool demo = false}) async {
     if (!_canManageSubscriptions || _writeFailed) return false;
     final selectedBefore = _profiles.selected;
     final save = _saveRevision;
     final revision = _nativeStatusRevision;
+    final epoch = _foregroundEpoch;
     bool current() => _canManageSubscriptions && !_writeFailed && save == _saveRevision &&
+        (!demo || (_canPair && epoch == _foregroundEpoch)) &&
         revision == _nativeStatusRevision && identical(selectedBefore, _profiles.selected);
     if (batch.profiles.isEmpty) {
       _showNotice(tt('Совместимые серверы не найдены. Проверьте протокол и формат ссылки или JSON.', 'No compatible servers found. Check the protocol and link or JSON format.'));
@@ -1145,8 +1158,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!current()) return false;
       try {
         checkProfileSafety(profile.config);
-        await _vpn.checkConfig(profile.config);
+        await _vpn.checkConfig(profile.config).timeout(const Duration(seconds: 5));
         accepted.add(LocalProfile(profile.label, profile.config));
+      } on TimeoutException {
+        _showNotice(tt('Проверка заняла слишком много времени. Импорт отменён.',
+            'Validation timed out. Import cancelled.'));
+        return false;
       } catch (_) {
         skipped++;
       }
@@ -1177,7 +1194,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(tt('Новых: $added. Пропущено несовместимых: $skipped.', 'New: $added. Incompatible entries skipped: $skipped.')),
-          Text(tt('Профили Xray преобразуются с упрощённой маршрутизацией. Исходные исключения и DNS могут отличаться. Подключение только вручную.', 'Xray profiles use simplified routing after conversion. Original exclusions and DNS may differ. Connection is manual.')),
+          if (demo)
+            Text(tt('Учебные адреса не подключаются к VPN. Подписка не создаётся. Прежние профили останутся.',
+                'Sample addresses cannot connect to VPN. No subscription will be created. Existing profiles are kept.'))
+          else Text(tt('Профили Xray преобразуются с упрощённой маршрутизацией. Исходные исключения и DNS могут отличаться. Подключение только вручную.', 'Xray profiles use simplified routing after conversion. Original exclusions and DNS may differ. Connection is manual.')),
           const SizedBox(height: 8),
           for (final profile in staged.items.where((item) =>
               !_profiles.items.any((old) => old.config == item.config)))
@@ -1209,7 +1229,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     if (!mounted) return false;
     onAccepted?.call(matched());
-    _showNotice(tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.'));
+    _showNotice(demo ? tt('Демосерверы добавлены. Это пример без подключения.',
+        'Sample servers added. This demo is offline.') :
+        tt('Добавлено: $added. Пропущено: $skipped. Выберите сервер для подключения.', 'Added: $added. Skipped: $skipped. Select a server to connect.'));
     return true;
   }
 
@@ -1396,11 +1418,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted || !_subscriptions.isCurrent(source) || !_foreground || !_idle ||
         !_ready || _storeFailed || _writeFailed || _resumeStatusUnconfirmed) return;
     final revision = _nativeStatusRevision;
+    final epoch = _foregroundEpoch;
     final attempted = source.attempted(DateTime.now().toUtc());
-    setState(() => _subscriptions.replace(source, attempted));
-    await _saveProfiles();
+    if (!await _saveSource(source, attempted)) return;
     final save = _saveRevision;
     bool current() => _canManageSubscriptions && _foreground && _idle &&
+        epoch == _foregroundEpoch &&
         !_writeFailed && !_resumeStatusUnconfirmed && revision == _nativeStatusRevision &&
         save == _saveRevision && _subscriptions.isCurrent(attempted) &&
         (_refreshProgress == null || !_cancelRefresh);
@@ -1414,8 +1437,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (!current()) return;
         try {
           checkProfileSafety(profile.config);
-          await _vpn.checkConfig(profile.config);
+          await _vpn.checkConfig(profile.config).timeout(const Duration(seconds: 5));
           accepted.add(LocalProfile(profile.label, profile.config));
+        } on TimeoutException {
+          // A hung engine is not an authoritative partial response.
+          rethrow;
         } catch (_) { skipped++; }
       }
       if (!current()) return;
@@ -1440,6 +1466,41 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
         'Subscription refresh failed. Existing servers retained; check source availability and library capacity.'));
+    }
+  }
+
+  // Metadata changes never change the selected tunnel. Publish them only
+  // after the full snapshot has been accepted, including the attempt time.
+  Future<bool> _saveSource(SavedSubscription source, SavedSubscription? next,
+      {bool retryToggle = false}) async {
+    if (!_canManageSubscriptions || !_foreground || _writeFailed ||
+        !_subscriptions.isCurrent(source)) return false;
+    final sources = _subscriptions.fork();
+    if (next == null) {
+      sources.forget(source);
+    } else {
+      sources.replace(source, next);
+    }
+    try {
+      await _saveProfiles(staged: _profiles.fork(), stagedSources: sources);
+      return true;
+    } catch (_) {
+      if (!mounted) return false;
+      if (_refreshProgress != null) _cancelRefresh = true;
+      final message = tt('Запись не удалась. Настройки подписки не изменены.',
+          'Save failed. Subscription settings are unchanged.');
+      setState(() => _message = message);
+      final epoch = _foregroundEpoch;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message),
+        action: !retryToggle || next == null ? null : SnackBarAction(
+          label: tt('Повторить', 'Retry'), onPressed: () {
+            if (!mounted || _busy || epoch != _foregroundEpoch ||
+                !_subscriptions.isCurrent(source)) return;
+            unawaited(_run(() async {
+              await _saveSource(source, next, retryToggle: true);
+            }));
+          })));
+      return false;
     }
   }
 
@@ -1491,8 +1552,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       )));
     if (!mounted || !_idle || edited == null || !_subscriptions.isCurrent(source)) return;
-    setState(() => _subscriptions.replace(source, edited));
-    await _saveProfiles();
+    await _saveSource(source, edited);
   }
 
   bool _cancelRefresh = false;
@@ -1529,32 +1589,67 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget _subscriptionSourcePanel() {
     final sources = _subscriptions.sources;
-    final canAdd = _canManageSubscriptions && !_busy;
+    final canAdd = _canManageSubscriptions && !_busy && !_writeFailed;
+    if (sources.isEmpty) {
+      Widget option(IconData icon, String title, String hint, VoidCallback? action) =>
+        ListTile(contentPadding: EdgeInsets.zero, minLeadingWidth: 32,
+          leading: Icon(icon, color: action == null ? null : ttAccent(context)),
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text(hint), trailing: const Icon(Icons.chevron_right),
+          enabled: action != null, onTap: action);
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _panel(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(tt('Подписки · 0', 'Subscriptions · 0'), style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Text(tt('Выберите способ добавления. Сначала вы увидите список серверов.',
+              'Choose a method. You can review servers before adding them.')),
+          const SizedBox(height: 8),
+          option(Icons.link, tt('По ссылке', 'From a link'),
+              tt('HTTPS-адрес от поставщика', 'Provider HTTPS address'),
+              canAdd ? () => _run(_importSubscription) : null),
+          if (_android) option(Icons.qr_code_scanner, tt('Сканировать QR-код', 'Scan QR code'),
+              tt('Открыть камеру', 'Open camera'), canAdd ? () => _run(_scanQr) : null),
+          if (_trialBuild) ...[
+            const Divider(),
+            option(Icons.pin_outlined, tt('Код TT VPN · демо', 'TT VPN code · demo'),
+                tt('Из тестового кабинета на стенде', 'From the local trial account'),
+                _canPair && !_busy ? () => _run(_pairTrial) : null),
+            option(Icons.offline_bolt_outlined, tt('Демосерверы без кода', 'Offline sample servers'),
+                tt('Два примера без подключения и оплаты', 'Two samples without VPN or payment'),
+                _canPair && !_busy ? () => _run(_tryOffline) : null),
+            if (!_idle) Text(tt('Для демо отключите VPN.', 'Disconnect VPN to try the demo.')),
+          ],
+        ])),
+        if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_message)),
+      ]);
+    }
     return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(tt('Подписки · ${sources.length}', 'Subscriptions · ${sources.length}'),
         style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 8),
-      if (sources.isEmpty) Text(tt('Добавьте HTTPS-ссылку или QR-код от своего поставщика. Серверы появятся во вкладке VPN.',
-          'Add an HTTPS link or QR code from your provider. Servers appear on the VPN tab.')),
       Wrap(spacing: 8, runSpacing: 4, children: [
         FilledButton.tonalIcon(icon: const Icon(Icons.link), label: Text(tt('Добавить', 'Add')),
           onPressed: canAdd ? () => _run(_importSubscription) : null),
         if (_android) IconButton(icon: const Icon(Icons.qr_code_scanner),
           tooltip: tt('Сканировать QR-код', 'Scan QR code'),
           onPressed: canAdd ? () => _run(_scanQr) : null),
-        if (_android && _appId == 'com.ttvpn.platform.preview43')
+        if (_trialBuild)
           TextButton.icon(icon: const Icon(Icons.pin_outlined),
             label: Text(tt('Код TT VPN · демо', 'TT VPN code · demo')),
             onPressed: _canPair && !_busy ? () => _run(_pairTrial) : null),
-        if (sources.isNotEmpty && _refreshProgress == null)
+        if (_refreshProgress == null)
           TextButton.icon(icon: const Icon(Icons.sync), label: Text(tt('Обновить все', 'Refresh all')),
             onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ?
               () => _run(() => _refreshAll(sources)) : null),
       ]),
-      if (sources.isNotEmpty && _connected)
+      if (_connected)
         Text(tt('Для обновления списка серверов отключите VPN.', 'Disconnect VPN to refresh the server list.')),
       if (_message.isNotEmpty) Text(_message),
       for (final source in sources) _subscriptionGroup(source),
+      if (_trialBuild)
+        TextButton.icon(icon: const Icon(Icons.offline_bolt_outlined),
+            label: Text(tt('Демосерверы без кода', 'Offline sample servers')),
+            onPressed: _canPair && !_busy ? () => _run(_tryOffline) : null),
     ]));
   }
 
@@ -1575,6 +1670,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final favorites = all.where(_profiles.isFavorite).where((p) => p != _profiles.selected).toList();
     final shortcuts = favorites.isNotEmpty ? favorites : all.where((p) => p != _profiles.selected).toList();
     final enabled = _canManageSubscriptions && !_busy;
+    final addSubscription = OutlinedButton.icon(
+        icon: const Icon(Icons.add_link),
+        onPressed: () => setState(() => _tab = 2),
+        label: Text(tt('Добавить подписку', 'Add subscription')));
     if (all.isEmpty) {
       return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text(tt('Первое подключение', 'First connection'), style: Theme.of(context).textTheme.titleLarge),
@@ -1593,6 +1692,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: enabled ? () => _run(_manualProfile) : null,
             child: Text(tt('Ввести вручную', 'Enter manually'))),
         ]),
+        addSubscription,
       ]));
     }
     return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1605,7 +1705,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       OutlinedButton.icon(icon: const Icon(Icons.search),
         onPressed: enabled ? _chooseProfile : null,
         label: Text(tt('Все серверы · ${all.length}', 'All servers · ${all.length}'))),
-      if (_subscriptions.sources.isNotEmpty) ListTile(contentPadding: EdgeInsets.zero,
+      if (_subscriptions.sources.isEmpty) addSubscription
+      else ListTile(contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.layers_outlined), trailing: const Icon(Icons.chevron_right),
         title: Text(tt('Подписки', 'Subscriptions')),
         subtitle: Text(tt('Источников · ${_subscriptions.sources.length}', 'Sources · ${_subscriptions.sources.length}')),
@@ -1615,15 +1716,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _openTcpTests(List<LocalProfile> profiles) async {
     if (!mounted || !_ready || _busy || !_idle || !_foreground) return;
+    final candidates = profiles.where((p) => !TrialPreview.isSample(p.config)).toList();
+    if (candidates.isEmpty) {
+      _showNotice(tt('Демосерверы исключены из проверки сети.', 'Offline samples are excluded from network tests.'));
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
-      TcpProbePage(profiles: List.unmodifiable(profiles),
+      TcpProbePage(profiles: List.unmodifiable(candidates),
         canTest: () => mounted && _ready && !_busy && _idle && _foreground)));
   }
 
   Widget _subscriptionGroup(SavedSubscription source) {
     final members = _subscriptions.members(source, _profiles);
     final usage = source.usage;
-    final expiry = usage?.expiry;
     return ExpansionTile(
       key: ValueKey(_subscriptions.sources.indexOf(source)),
       tilePadding: EdgeInsets.zero,
@@ -1631,6 +1736,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       title: Text(source.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(tt('${members.length} серверов · ${source.uri.host}', '${members.length} servers · ${source.uri.host}')),
+        if (usage != null) SubscriptionSummary(usage),
         for (final warning in subscriptionWarnings(source, DateTime.now().toUtc()))
           if (warning != SubscriptionWarning.refreshFailed || !_busy) _warning(warning),
       ]),
@@ -1641,7 +1747,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           IconButton(icon: const Icon(Icons.refresh), tooltip: tt('Обновить', 'Refresh'),
             onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ? () => _run(() => _refreshSavedSubscription(source)) : null),
           IconButton(icon: const Icon(Icons.edit_outlined), tooltip: tt('Редактировать', 'Edit'),
-            onPressed: _busy || _storeFailed || !_idle ? null : () => _run(() => _editSubscription(source))),
+            onPressed: _busy || _storeFailed || _writeFailed || !_idle ? null : () => _run(() => _editSubscription(source))),
           IconButton(icon: const Icon(Icons.qr_code), tooltip: tt('QR подписки', 'Subscription QR'),
             onPressed: _busy || _storeFailed ? null : () => _run(() => _showExportQr(source.uri.toString()))),
           IconButton(icon: const Icon(Icons.copy), tooltip: tt('Копировать ссылку', 'Copy URL'),
@@ -1649,20 +1755,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ]),
         if (usage != null) ...[
           Text(tt('Трафик по данным поставщика', 'Provider-reported usage')),
-          Text('${usage.used == null ? "—" : formatTraffic(usage.used!)} / ${usage.total == null ? "—" : usage.total == 0 ? "∞" : formatTraffic(usage.total!)}'),
-          if (usage.used != null && (usage.total ?? 0) > 0)
-            LinearProgressIndicator(value: (usage.used! / usage.total!).clamp(0.0, 1.0).toDouble()),
-          Text(tt('Истекает: ', 'Expires: ') + (expiry?.toLocal().toString().substring(0, 10) ?? '—')),
+          if (usage.used != null)
+            Text(tt('Использовано ${formatTraffic(usage.used!)}', '${formatTraffic(usage.used!)} used')),
         ] else Text(tt('Срок и лимиты не получены.', 'Expiry and limits not received.')),
         Text(tt('Обновлено: ', 'Refreshed: ') + (source.lastSuccess?.toLocal().toString().substring(0, 16) ?? '—')),
         SwitchListTile(contentPadding: EdgeInsets.zero,
           title: Text(tt('Автообновление', 'Auto-refresh')),
           subtitle: Text(tt('Каждые ${source.refreshHours} ч. при открытии приложения с отключённым VPN.',
             'Every ${source.refreshHours} h when opening the app with VPN disconnected.')),
-          value: source.autoRefresh, onChanged: _busy || _storeFailed ? null : (value) {
-            setState(() => _subscriptions.replace(source, source.withAutoRefresh(value)));
-            unawaited(_saveProfiles());
-          }),
+          value: source.autoRefresh, onChanged: _busy || _writeFailed || !_canManageSubscriptions
+            ? null : (value) => _run(() async {
+              await _saveSource(source, source.withAutoRefresh(value), retryToggle: true);
+            })),
         if (members.isEmpty) Text(tt('Обновите подписку для определения её серверов.', 'Refresh the subscription to identify its servers.')),
         for (final item in members)
           ListTile(contentPadding: EdgeInsets.zero,
@@ -1671,7 +1775,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             subtitle: Text(_smartHistory.median(item) == null ? tt('Нет свежей проверки', 'No recent check') :
               'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms'),
             onTap: _canManageSubscriptions && !_busy ? () => _selectProfileFromList(item) : null),
-        TextButton(onPressed: _busy || _storeFailed ? null : () async {
+        TextButton(onPressed: _busy || _writeFailed || !_canManageSubscriptions ? null : () => _run(() async {
           final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
             title: Text(tt('Забыть подписку?', 'Forget subscription?')),
             content: Text(tt('Ссылка и настройки подписки удалятся. Серверы останутся в библиотеке.', 'The URL and settings will be removed. Servers remain in the library.')),
@@ -1679,10 +1783,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
               FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Забыть', 'Forget'))),
             ]));
-          if (!mounted || confirmed != true || !_subscriptions.isCurrent(source) || _busy) return;
-          setState(() => _subscriptions.forget(source));
-          await _saveProfiles();
-        }, child: Text(tt('Забыть подписку', 'Forget subscription'))),
+          if (confirmed == true) await _saveSource(source, null);
+        }), child: Text(tt('Забыть подписку', 'Forget subscription'))),
         Text(tt('Обновление добавляет новые серверы, старые сохраняются.', 'Refresh adds new servers and retains existing ones.')),
       ]);
   }
@@ -1695,6 +1797,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     if (_connected) {
+      if (TrialPreview.isSample(item.config)) {
+        _showNotice(tt('Демосервер не заменит активное подключение.', 'A demo server cannot replace an active connection.'));
+        return;
+      }
       final old = _profiles.selected;
       final revision = _nativeStatusRevision;
       bool current() => _canManageSubscriptions && _foreground &&
@@ -1768,7 +1874,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _chooseProfile() async {
     if (!_canManageSubscriptions || _busy) return;
     final items = _profiles.items;
-    final recommended = _smartHistory.recommend(items);
+    final recommended = _smartHistory.recommend(items.where((p) => !TrialPreview.isSample(p.config)).toList());
     var search = '';
     var favoritesOnly = false;
     var sort = ServerSort.favorites;
@@ -1992,7 +2098,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _connect({bool switching = false}) async {
-    if (_profile == null || _storeFailed || _writeFailed || !_foreground) return;
+    if (_profile == null || _offlineSample || _storeFailed || _writeFailed || !_foreground) return;
     final epoch = _foregroundEpoch;
     checkProfileSafety(_profile!);
     // Keep the existing event listener during a switch. Reinitializing here
@@ -2095,7 +2201,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _status.state == VpnConnectionState.connecting ? tt('Подключение', 'Connecting') :
       _status.state == VpnConnectionState.error ? tt('Ошибка подключения', 'Connection error') :
       _idle ? tt('VPN отключён', 'VPN disconnected') : tt('Изменение состояния', 'Changing state');
-    final canConnect = !_busy && _ready && !_storeFailed && !_writeFailed && !_resumeStatusUnconfirmed && _idle && _profile != null;
+    final canConnect = !_busy && _ready && !_storeFailed && !_writeFailed && !_resumeStatusUnconfirmed && _idle && _profile != null && !_offlineSample;
     final canStop = !_busy && _active;
     final action = canStop ? () => _run(() async { await _disconnect(); }) :
       canConnect ? () => _run(_connect) : null;
@@ -2232,7 +2338,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Text(tt('СЕРВЕР', 'SERVER'), style: TextStyle(fontSize: 10, color: ttMuted(context), letterSpacing: 1)),
                 Text(_profiles.selected?.label ?? tt('Выберите профиль', 'Select profile'), maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                if (_profile != null) Text(_protocol, style: TextStyle(fontSize: 12, color: ttMuted(context))),
+                if (_profile != null) Text(_offlineSample ? tt('Демо без подключения', 'Offline demo') : _protocol,
+                  style: TextStyle(fontSize: 12, color: ttMuted(context))),
               ])),
               const Icon(Icons.chevron_right),
             ]))),

@@ -161,7 +161,9 @@ void main() {
   }
 
   Future<void> saveAppearance(WidgetTester tester) async {
-    await tester.tap(find.byIcon(Icons.tune).last);
+    if (tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex != 3) {
+      await tester.tap(find.byIcon(Icons.tune).last);
+    }
     await tester.pump(const Duration(milliseconds: 450));
     await setting(tester, 'Компактный главный экран');
   }

@@ -195,6 +195,68 @@ void main() {
     await tester.pump(const Duration(milliseconds: 450));
   }
 
+  for (final action in ['toggle', 'edit', 'forget']) {
+    for (final success in [true, false]) {
+      testWidgets('subscription $action is atomic with a preference save ($success)',
+          (tester) async {
+        final original = snapshot();
+        saved = jsonEncode(original);
+        delayedWrite = Completer<bool>();
+        await start(tester);
+        await tester.tap(find.byIcon(Icons.layers_outlined).last);
+        await tester.pumpAndSettle();
+        switch (action) {
+          case 'forget':
+            await tapSetting(tester, 'Забыть подписку');
+            await tester.tap(find.text('Отмена'));
+            await tester.pumpAndSettle();
+            expect(writes, 0);
+            await tapSetting(tester, 'Забыть подписку');
+            await tester.tap(find.text('Забыть'));
+          case 'edit':
+            final edit = find.byTooltip('Редактировать');
+            await tester.ensureVisible(edit);
+            await tester.tap(edit);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 450));
+            await tester.enterText(find.byType(TextFormField).first, 'Renamed');
+            await tapSetting(tester, 'Сохранить');
+          case 'toggle':
+            await tapSetting(tester, 'Автообновление');
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(writes, 1);
+        expect(saved, jsonEncode(original));
+        expect(find.text('Saved source'), findsOneWidget);
+        expect(tester.widget<SwitchListTile>(
+            find.widgetWithText(SwitchListTile, 'Автообновление')).value, isFalse);
+        await tester.tap(find.byIcon(Icons.tune).last);
+        await tester.pump(const Duration(milliseconds: 400));
+        await tapSetting(tester, 'Компактный главный экран');
+        expect(writes, 1);
+        delayedWrite!.complete(success);
+        await tester.pumpAndSettle();
+        final data = jsonDecode(saved!);
+        expect(writes, 2);
+        expect(data['compact'], isTrue);
+        expect(data['library'], original['library']);
+        final groups = data['subscriptions'];
+        if (!success) {
+          expect(groups, original['subscriptions']);
+        } else if (action == 'forget') {
+          expect(groups, isEmpty);
+        } else {
+          expect(groups.single['source']['autoRefresh'], action == 'toggle');
+          expect(groups.single['source']['title'], action == 'edit' ? 'Renamed' : 'Saved source');
+          expect(groups.single['members'], [0]);
+        }
+        expect(starts, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
+
   const resetAll = 'Сброс локальных профилей';
   const removeOne = 'Удалить выбранный профиль';
   for (final action in [resetAll, removeOne]) {

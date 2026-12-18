@@ -76,6 +76,35 @@ def exercise():
         print("Android profile count after restart", before, "to", after, "VPN off", flush=True)
 
 
+def built_in_preview():
+    check_device()
+    wait_for(lambda root: expected_home(root, 0), "clean preview for offline examples")
+    tap("Подписки")
+    for action in ("Отмена", "Добавить"):
+        tap("Демосерверы без кода")
+        find_text("Учебные адреса")
+        find_text("TT Demo · Нидерланды")
+        find_text("TT Demo · Германия")
+        tap_node(wait_for(lambda root: exact_button(root, action), "preview decision"))
+        if action == "Отмена":
+            find_text("Демосерверы без кода")
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            wait_for(lambda root: expected_home(root, 0), "cancelled offline import")
+            tap("Подписки")
+    wait_for(lambda root: expected_home(root, 2), "accepted offline examples")
+    adb("shell", "am", "force-stop", APP)
+    launch_preview()
+    wait_for(lambda root: expected_home(root, 2), "cold read of built-in examples")
+    find_text("Демо без подключения")
+    print("Android built-in demo: cancel, confirm and restart, two profiles, VPN off", flush=True)
+    # Leave an empty library for the independent document picker check.
+    check_device()
+    open_confirmation(True)
+    tap_node(wait_for(lambda root: confirmation(root, True, "Удалить"), "reset examples"))
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_for(lambda root: expected_home(root, 0), "reset after offline examples")
+
+
 def import_demo():
     check_device()
     wait_for(lambda root: expected_home(root, 0), "clean preview for demo file")
@@ -134,5 +163,6 @@ def exercise_routing():
 
 if __name__ == "__main__":
     exercise()
+    built_in_preview()
     import_demo()
     exercise_routing()

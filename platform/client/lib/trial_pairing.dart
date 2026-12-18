@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'clipboard_profile.dart';
 import 'profile_library.dart';
 import 'profile_safety.dart';
 import 'subscription_batch.dart';
@@ -19,6 +20,44 @@ class TrialPreview {
   final DateTime expiry;
   const TrialPreview._(this.profiles, this.expiry);
 
+  static const _regions = {'ams': 'Нидерланды', 'fra': 'Германия'};
+  static final _allowed = Map<String, String>.unmodifiable({
+    for (final entry in _regions.entries)
+      'hy2://synthetic@${entry.key}.invalid:443#${Uri.encodeComponent(entry.value)}':
+          entry.value,
+  });
+
+  static ClipboardProfile _sample(String line) {
+    final profile = parseSubscriptionBatch(line).profiles.single;
+    // Match the distributed fixture exactly. The general-purpose share
+    // parser has a public DNS fallback which does not belong in this demo.
+    final config = jsonDecode(profile.config) as Map<String, dynamic>;
+    config['dns'] = {
+      'servers': [
+        {'type': 'udp', 'tag': 'bootstrap', 'server': '127.0.0.1', 'server_port': 38744}
+      ],
+      'final': 'bootstrap',
+    };
+    final encoded = jsonEncode(config);
+    checkProfileSafety(encoded);
+    return ClipboardProfile(encoded, false, label: 'TT Demo · ${_allowed[line]}');
+  }
+
+  // Built-in, inert examples only. This path has no grant or subscription.
+  static SubscriptionBatch offlineSample() =>
+      SubscriptionBatch(_allowed.keys.map(_sample).toList(), 0);
+
+  // Match exact canonical configurations, never a user-editable display name.
+  // Also recognize examples from the previous pairing preview after a restore.
+  static final _demoConfigs = <String>{
+    for (final line in _allowed.keys) ...[
+      _sample(line).config,
+      parseSubscriptionBatch(line).profiles.single.config,
+    ],
+  };
+  static bool isSample(String? config) =>
+      config != null && config.contains('.invalid') && _demoConfigs.contains(config);
+
   // The demo bridge is unauthenticated loopback. Only accept the exact,
   // non-routable fixtures. Never turn arbitrary network text into a profile.
   static TrialPreview parse(String body, String? usage) {
@@ -26,23 +65,16 @@ class TrialPreview {
     if (expiry == null || !expiry.isAfter(DateTime.now().toUtc())) {
       throw PairingFailure.denied;
     }
-    const regions = {'ams': 'Нидерланды', 'fra': 'Германия'};
-    final allowed = {
-      for (final entry in regions.entries)
-        'hy2://synthetic@${entry.key}.invalid:443#${Uri.encodeComponent(entry.value)}':
-            entry.value,
-    };
     final lines = body.split('\n');
-    if (lines.length > allowed.length ||
+    if (lines.length > _allowed.length ||
         lines.toSet().length != lines.length ||
-        !lines.every(allowed.containsKey)) {
+        !lines.every(_allowed.containsKey)) {
       throw PairingFailure.invalid;
     }
     final profiles = <LocalProfile>[];
     for (final line in lines) {
-      final profile = parseSubscriptionBatch(line).profiles.single;
-      checkProfileSafety(profile.config);
-      profiles.add(LocalProfile('TT Demo · ${allowed[line]}', profile.config));
+      final profile = _sample(line);
+      profiles.add(LocalProfile(profile.label, profile.config));
     }
     return TrialPreview._(List.unmodifiable(profiles), expiry);
   }
