@@ -422,6 +422,76 @@ class Trials(unittest.TestCase):
         self.now += timedelta(minutes=1)
         self.assertIsNone(pair.resolve(token))
 
+    def test_restore_discards_unused_codes_and_active_grants_from_both_channels(self):
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+        codes, grants, private = [], [], []
+        # Leave one unused code and one active delegation per channel.
+        for login in (lambda: sessions.issue(ACCOUNT)[1],
+                      lambda: self.trial.auth.exchange(self.trial.launch())):
+            first, second = login(), login()
+            unused = pair.issue(first)["code"]
+            used = pair.issue(second)["code"]
+            grant = pair.exchange(used)
+            self.assertEqual(pair.resolve(grant), WEB)
+            codes.append(unused)
+            grants.append(grant)
+            private.extend((first, second, unused, used, grant))
+
+        def check_files(path):
+            # Never include either operand in an assertion failure or CI log.
+            files = [p for p in path.parent.glob(path.name + "*") if p.is_file()]
+            self.assertIn(path, files)
+            for file in files:
+                data = file.read_bytes()
+                self.assertFalse(any(value.encode("ascii") in data for value in private),
+                                 "Raw pairing material found in a database file")
+
+        check_files(self.path)
+        with restored_copy(self.store.ledger) as copy:
+            check_files(Path(copy.path))
+            fresh = DeviceSessions(copy, self.trial.clock, 20)
+            restored = FeedPairing(fresh)
+            with copy.transaction() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM feed_pairing").fetchone(), (0,))
+            # Signing in again as the same account must not revive old grants.
+            _, new_login = fresh.issue(ACCOUNT)
+            new_grant = restored.exchange(restored.issue(new_login)["code"])
+            self.assertEqual(restored.resolve(new_grant), WEB)
+            for code in codes:
+                with self.assertRaises(PermissionError):
+                    restored.exchange(code)
+            for grant in grants:
+                self.assertIsNone(restored.resolve(grant))
+            self.assertIsNone(pair.resolve(new_grant))
+        for code, grant in zip(codes, grants):
+            self.assertEqual(pair.resolve(pair.exchange(code)), WEB)
+            self.assertEqual(pair.resolve(grant), WEB)
+
+    def test_failed_pairing_write_preserves_previous_grant_or_unused_code(self):
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+        _, login = sessions.issue(ACCOUNT)
+        grant = pair.exchange(pair.issue(login)["code"])
+        _, another = sessions.issue(ACCOUNT)
+        unused = pair.issue(another)["code"]
+        with self.store.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER reject_pairing AFTER UPDATE ON feed_pairing
+                          BEGIN SELECT RAISE(FAIL, 'fixture write failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            pair.issue(login)
+        with self.assertRaises(sqlite3.IntegrityError):
+            pair.exchange(unused)
+        with self.store.ledger.transaction() as db:
+            db.execute("DROP TRIGGER reject_pairing")
+        reopened = FeedPairing(DeviceSessions(SQLiteLedger(self.path), self.trial.clock, 20))
+        self.assertEqual(reopened.resolve(grant), WEB)
+        self.assertEqual(reopened.resolve(reopened.exchange(unused)), WEB)
+        with self.assertRaises(PermissionError):
+            pair.exchange(unused)
+        reopened.issue(login)
+        self.assertIsNone(pair.resolve(grant))
+
     def test_loopback_shop_to_mini_and_back(self):
         with make_server("127.0.0.1", 0, self.trial, handler_class=QuietRequest) as server:
             thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True)
