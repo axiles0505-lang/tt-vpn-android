@@ -12,8 +12,10 @@ from sqlite_ledger import utc
 
 
 class DeviceRecovery:
-    def __init__(self, sessions):
-        self.sessions = sessions
+    def __init__(self, sessions, trial_peers=None):
+        if trial_peers is not None and trial_peers.sessions is not sessions:
+            raise ValueError("Revocation queue must share the session ledger")
+        self.sessions, self.trial_peers = sessions, trial_peers
         with sessions.ledger.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS device_recovery_v1 (
                 account TEXT PRIMARY KEY NOT NULL,
@@ -52,6 +54,8 @@ class DeviceRecovery:
             if not row:
                 raise PermissionError("Recovery unavailable")
             account, handle = row
+            if self.trial_peers is not None:
+                self.trial_peers.queue_in_transaction(db, account, handle)
             changed = db.execute("DELETE FROM sessions_v1 WHERE account=? AND handle=?",
                                  (account, handle))
             if changed.rowcount != 1:
