@@ -113,6 +113,7 @@ enum _Refresh {
   coreRejectsOne,
   coreTimeout,
   expiredAndExhausted,
+  refreshFiltered,
   backgroundRoundTrip,
   attemptRefused,
   unavailable,
@@ -229,7 +230,8 @@ void main() {
         final client = _Client();
         final nextClient = _Client();
         var clients = 0;
-        final manualFirst = scenario == _Refresh.manualStopRetry ||
+        final filtered = scenario == _Refresh.refreshFiltered;
+        final manualFirst = filtered || scenario == _Refresh.manualStopRetry ||
             scenario == _Refresh.manualResume;
         final original = jsonDecode(fixture);
         final groups = original['subscriptions'] as List;
@@ -238,6 +240,10 @@ void main() {
             scenario == _Refresh.mixedResults;
         groups.first['source']['autoRefresh'] = !manualFirst || manualAfterDisconnect;
         groups.first['source']['lastAttempt'] = null;
+        if (filtered) {
+          groups.first['source']['usage']['expire'] = 1;
+          groups.last['source']['usage']['expire'] = 0;
+        }
         if (scenario == _Refresh.stopBatch || multiple) {
           groups.last['source']['autoRefresh'] = true;
           groups.last['source']['lastAttempt'] = null;
@@ -318,6 +324,36 @@ void main() {
           await tester.pumpWidget(const TTApp());
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 350));
+          if (filtered) {
+            await tester.pumpAndSettle();
+            await tester.tap(find.byIcon(Icons.layers_outlined).last);
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Проверить срок · 1'));
+            await tester.pumpAndSettle();
+            expect(find.text('Source 1'), findsNothing);
+            expect(clients, 0);
+            await tester.tap(find.text('Обновить показанные'));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+            expect(client.requested, [Uri.parse('https://unit.invalid/sub/0')]);
+            expect(find.text('Обновление 1 из 1'), findsOneWidget);
+            client.reply.complete(_Reply(200, link));
+            await tester.pumpAndSettle();
+            expect(clients, 1);
+            expect(attemptedWrites, 2);
+            expect(find.text('Срок подписки истёк'), findsNothing);
+            expect(find.byType(FilterChip), findsNothing);
+            expect(find.text('Обновить все'), findsOneWidget);
+            expect(find.text('Source 1'), findsOneWidget);
+            final result = jsonDecode(stored);
+            expect(result['subscriptions'].first['members'], [3]);
+            expect(result['subscriptions'].last, groups.last);
+            expect(result['library']['items'].take(3).toList(), original['library']['items']);
+            expect(result['library']['selected'], original['library']['selected']);
+            expect(starts, 0);
+            await tester.pumpWidget(const SizedBox.shrink());
+            return;
+          }
           if (scenario == _Refresh.attemptRefused) {
             await tester.pumpAndSettle();
             expect(client.requested, isEmpty);

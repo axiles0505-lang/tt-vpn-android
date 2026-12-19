@@ -10,6 +10,16 @@ import 'package:tt_vpn/traffic_stats.dart';
 void main() {
   setUp(() => appLanguage.value = AppLanguage.ru);
   tearDown(() => appLanguage.value = AppLanguage.ru);
+  test('server counts use singular, plural and Russian teen forms', () {
+    expect([1, 2, 4, 5, 11, 12, 14, 21, 22, 111].map(serverCount), [
+      '1 сервер', '2 сервера', '4 сервера', '5 серверов', '11 серверов',
+      '12 серверов', '14 серверов', '21 сервер', '22 сервера', '111 серверов',
+    ]);
+    appLanguage.value = AppLanguage.en;
+    expect(serverCount(1), '1 server');
+    expect(serverCount(2), '2 servers');
+  });
+
   test('language preference defaults to Russian and accepts English', () {
     expect(parseLanguage(null), AppLanguage.ru);
     expect(parseLanguage('unknown'), AppLanguage.ru);

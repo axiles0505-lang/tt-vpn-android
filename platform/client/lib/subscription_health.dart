@@ -9,18 +9,22 @@ enum SubscriptionWarning {
   refreshFailed
 }
 
+SubscriptionWarning? expiryWarning(SavedSubscription source, DateTime now) {
+  final expiry = source.usage?.expiry;
+  if (expiry == null) return null;
+  if (!expiry.isAfter(now)) return SubscriptionWarning.expired;
+  return expiry.difference(now) <= const Duration(days: 3)
+      ? SubscriptionWarning.dueSoon
+      : null;
+}
+
 List<SubscriptionWarning> subscriptionWarnings(
     SavedSubscription source, DateTime now) {
   final warnings = <SubscriptionWarning>[];
-  final expiry = source.usage?.expiry;
+  final deadline = expiryWarning(source, now);
+  if (deadline != null) warnings.add(deadline);
   final used = source.usage?.used;
   final total = source.usage?.total;
-  if (expiry != null && !expiry.isAfter(now)) {
-    warnings.add(SubscriptionWarning.expired);
-  } else if (expiry != null &&
-      expiry.difference(now) <= const Duration(days: 3)) {
-    warnings.add(SubscriptionWarning.dueSoon);
-  }
   if (total != null && total > 0 && used != null) {
     if (used >= total) {
       warnings.add(SubscriptionWarning.exhausted);

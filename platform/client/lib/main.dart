@@ -43,12 +43,13 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.13 · TEST 49';
+const _version = '0.15.14 · TEST 50';
 
 void main() => runApp(const TTApp());
 
 class TTApp extends StatefulWidget {
-  const TTApp({super.key});
+  final DateTime Function() now;
+  const TTApp({super.key, this.now = DateTime.now});
   @override
   State<TTApp> createState() => _TTAppState();
 }
@@ -84,14 +85,15 @@ class _TTAppState extends State<TTApp> {
             textScaler: TextScaler.linear(media.textScaler.scale(16) / 16 * fontMultiplier(size))),
             child: child ?? const SizedBox.shrink());
         }),
-      home: Home(themePreference: preference),
+      home: Home(themePreference: preference, now: widget.now),
     )),
   );
 }
 
 class Home extends StatefulWidget {
   final ValueNotifier<ThemeMode> themePreference;
-  const Home({super.key, required this.themePreference});
+  final DateTime Function() now;
+  const Home({super.key, required this.themePreference, this.now = DateTime.now});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -125,6 +127,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   NetworkOptions _networkOptions = const NetworkOptions();
   ExtraNetwork _extraNetwork = const ExtraNetwork();
   var _subscriptions = SubscriptionCatalog();
+  bool _deadlinesOnly = false;
+
+  // A filter that disappeared after renewal must not silently return when
+  // another subscription approaches its deadline later in the session.
+  void _checkDeadlineFilter(DateTime now) {
+    if (!_deadlinesOnly) return;
+    final sources = _subscriptions.sources;
+    if (sources.length < 2 || !sources.any((s) => expiryWarning(s, now) != null)) {
+      _deadlinesOnly = false;
+    }
+  }
+
+  void _replaceSubscriptions(SubscriptionCatalog next) {
+    // Keep a newly added or readdressed subscription visible after saving.
+    if (_deadlinesOnly && next.sources.any((s) => _subscriptions.get(s.uri) == null)) {
+      _deadlinesOnly = false;
+    }
+    _subscriptions = next;
+    _checkDeadlineFilter(widget.now().toUtc());
+  }
+
   static const _trafficSupported = bool.fromEnvironment('TT_VPN_TRAFFIC_AVAILABLE', defaultValue: true);
   TrafficSample? _traffic;
   TrafficRate? _trafficRate;
@@ -349,7 +372,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _probeAge.reset();
       });
     } else if (_foreground && !wasForeground) {
-      if (mounted && (_ready || _busy)) setState(() => _resumeStatusUnconfirmed = true);
+      if (mounted && (_ready || _busy)) setState(() {
+        _resumeStatusUnconfirmed = true;
+        _checkDeadlineFilter(widget.now().toUtc());
+      });
       _finishPermissionWait();
       unawaited(_readStatusOnResume());
       unawaited(_pollTraffic());
@@ -545,7 +571,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final theme = parseThemePreference(data['theme']);
       setState(() {
         _profiles.replaceFrom(library);
-        _subscriptions = sources;
+        _replaceSubscriptions(sources);
         _networkOptions = network;
         _extraNetwork = extra;
         _routing = choice;
@@ -614,7 +640,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (revision != _saveRevision) throw StateError('Data changed during restore');
         if (mounted) setState(() {
           _profiles.replaceFrom(staged);
-          if (stagedSources != null) _subscriptions = stagedSources;
+          if (stagedSources != null) _replaceSubscriptions(stagedSources);
           if (settings != null) {
             _networkOptions = settings.network;
             _extraNetwork = settings.extra;
@@ -786,11 +812,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _foreground = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    var previous = widget.now().toUtc();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _foreground && _connected) {
-        setState(() {});
-        unawaited(_pollTraffic());
+      if (!mounted || !_foreground) return;
+      // Reuse the connection clock. An idle client only needs a new frame
+      // at a warning boundary. No fetch, storage write or VPN action.
+      final now = widget.now().toUtc();
+      if (_connected || _subscriptions.deadlinesChanged(previous, now)) {
+        setState(() => _checkDeadlineFilter(now));
       }
+      previous = now;
+      if (_connected) unawaited(_pollTraffic());
     });
     unawaited(_run(_initialize).then((_) { if (mounted) _maybeRefreshSubscription(); }));
   }
@@ -902,7 +934,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!_android) {
       setState(() {
         _profiles.replaceFrom(staged);
-        if (sources != null) _subscriptions = sources;
+        if (sources != null) _replaceSubscriptions(sources);
         if (reset) _clearLocalOptions();
       });
       return true;
@@ -921,7 +953,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview49';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview50';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1466,7 +1498,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Сохранить', 'Save'))),
         ]));
     if (remember != true || !_canManageSubscriptions) return;
-    final now = DateTime.now().toUtc();
+    final now = widget.now().toUtc();
     final existing = _subscriptions.get(uri);
     final sources = _subscriptions.fork()..put((existing ?? SavedSubscription(uri)).attempted(now)
         .succeeded(now, usage: batch.usage), members: members);
@@ -1483,7 +1515,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _maybeRefreshSubscription() {
     if (!_canRefreshSubscription || _writeFailed || _resumeStatusUnconfirmed) return;
-    final due = _subscriptions.sources.where((s) => s.due(DateTime.now().toUtc())).toList();
+    final now = widget.now().toUtc();
+    final due = _subscriptions.sources.where((s) => s.due(now)).toList();
     if (due.isEmpty) return;
     // Do not change the library behind an open picker or dialog.
     if (ModalRoute.of(context)?.isCurrent != true) return;
@@ -1495,7 +1528,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         !_ready || _storeFailed || _writeFailed || _resumeStatusUnconfirmed) return null;
     final revision = _nativeStatusRevision;
     final epoch = _foregroundEpoch;
-    final attempted = source.attempted(DateTime.now().toUtc());
+    final attempted = source.attempted(widget.now().toUtc());
     if (!await _saveSource(source, attempted)) return null;
     final save = _saveRevision;
     bool current() => _canManageSubscriptions && _foreground && _idle &&
@@ -1532,7 +1565,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final added = staged.addBatch(accepted);
       final configs = accepted.map((p) => p.config).toSet();
       final sources = _subscriptions.fork()..refresh(attempted,
-        attempted.succeeded(DateTime.now().toUtc(), usage: batch.usage),
+        attempted.succeeded(widget.now().toUtc(), usage: batch.usage),
         staged.items.where((p) => configs.contains(p.config)), complete: skipped == 0);
       try {
         if (!await _commitLibrary(staged, sources: sources, allowed: current,
@@ -1697,8 +1730,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Widget _subscriptionSourcePanel() {
-    final sources = _subscriptions.sources;
+  Widget _subscriptionSourcePanel(List<SavedSubscription> sources,
+      List<SavedSubscription> urgent, DateTime now) {
     final canAdd = _canManageSubscriptions && !_busy && !_writeFailed;
     if (sources.isEmpty) {
       Widget option(IconData icon, String title, String hint, VoidCallback? action) =>
@@ -1733,9 +1766,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_message.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(_message)),
       ]);
     }
+    final canFilter = sources.length > 1 && urgent.isNotEmpty;
+    final filtered = canFilter && _deadlinesOnly;
+    final visible = filtered ? urgent : sources;
     return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(tt('Подписки · ${sources.length}', 'Subscriptions · ${sources.length}'),
         style: Theme.of(context).textTheme.titleLarge),
+      if (canFilter) ...[
+        Align(alignment: AlignmentDirectional.centerStart, child: FilterChip(
+          selected: filtered,
+          label: Text(tt('Проверить срок · ${urgent.length}', 'Check expiry · ${urgent.length}')),
+          tooltip: tt('Срок истёк или истекает в ближайшие 72 часа', 'Expired or due within 72 hours'),
+          onSelected: _busy ? null : (value) => setState(() => _deadlinesOnly = value))),
+        if (filtered) Text(tt('Показаны только истёкшие подписки и те, что истекают в ближайшие 72 часа.',
+            'Showing only subscriptions that expired or expire within 72 hours.')),
+      ],
       const SizedBox(height: 8),
       Wrap(spacing: 8, runSpacing: 4, children: [
         FilledButton.tonalIcon(icon: const Icon(Icons.link), label: Text(tt('Добавить', 'Add')),
@@ -1748,14 +1793,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             label: Text(tt('Код TT VPN · демо', 'TT VPN code · demo')),
             onPressed: _canPair && !_busy ? () => _run(_pairTrial) : null),
         if (_refreshProgress == null)
-          TextButton.icon(icon: const Icon(Icons.sync), label: Text(tt('Обновить все', 'Refresh all')),
+          TextButton.icon(icon: const Icon(Icons.sync), label: Text(filtered
+              ? tt('Обновить показанные', 'Refresh shown') : tt('Обновить все', 'Refresh all')),
             onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ?
-              () => _run(() => _refreshAll(sources)) : null),
+              () => _run(() => _refreshAll(visible)) : null),
       ]),
       if (_connected)
         Text(tt('Для обновления списка серверов отключите VPN.', 'Disconnect VPN to refresh the server list.')),
       if (_message.isNotEmpty) Text(_message),
-      for (final source in sources) _subscriptionGroup(source),
+      for (final source in visible) _subscriptionGroup(source, now),
       if (_trialBuild)
         TextButton.icon(icon: const Icon(Icons.offline_bolt_outlined),
             label: Text(tt('Демосерверы без кода', 'Offline sample servers')),
@@ -1771,8 +1817,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       SubscriptionWarning.lowQuota => tt('Осталось не более 10% трафика', '10% of quota or less remaining'),
       SubscriptionWarning.refreshFailed => tt('Последнее обновление не завершено', 'Last refresh incomplete'),
     };
-    return Padding(padding: const EdgeInsets.only(top: 5), child: Text(text,
-      style: TextStyle(color: Theme.of(context).colorScheme.error, fontWeight: FontWeight.w600)));
+    final deadline = warning == SubscriptionWarning.expired || warning == SubscriptionWarning.dueSoon;
+    return Semantics(liveRegion: deadline && _tab == 2 && _foreground,
+      child: Padding(padding: const EdgeInsets.only(top: 5), child: Text(text,
+        style: TextStyle(color: Theme.of(context).colorScheme.error, fontWeight: FontWeight.w600))));
   }
 
   Widget _profileSummary() {
@@ -1836,18 +1884,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         canTest: () => mounted && _ready && !_busy && _idle && _foreground)));
   }
 
-  Widget _subscriptionGroup(SavedSubscription source) {
+  Widget _subscriptionGroup(SavedSubscription source, DateTime now) {
     final members = _subscriptions.members(source, _profiles);
     final usage = source.usage;
     return ExpansionTile(
-      key: ValueKey(_subscriptions.sources.indexOf(source)),
+      // Follow the provider when filtering. Do not put its private URL in
+      // a printable value key, or transfer an expanded state by list index.
+      key: ObjectKey(source.uri),
       tilePadding: EdgeInsets.zero,
       initiallyExpanded: _subscriptions.sources.length == 1,
       title: Text(source.displayTitle),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(tt('${members.length} серверов · ${source.uri.host}', '${members.length} servers · ${source.uri.host}')),
+        Text('${serverCount(members.length)} · ${source.uri.host}'),
         if (usage != null) SubscriptionSummary(usage),
-        for (final warning in subscriptionWarnings(source, DateTime.now().toUtc()))
+        for (final warning in subscriptionWarnings(source, now))
           if (warning != SubscriptionWarning.refreshFailed || !_busy) _warning(warning),
       ]),
       children: [
@@ -2377,6 +2427,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final now = widget.now().toUtc();
+    final sources = _storeFailed ? const <SavedSubscription>[] : _subscriptions.sources;
+    final urgent = sources.where((s) => expiryWarning(s, now) != null).toList();
     final red = dark ? const Color(0xffe53935) : const Color(0xffb3261e);
     // The power indicator is native tunnel state, not the result of an HTTPS probe.
     // Probe freshness and failure are displayed separately below it.
@@ -2397,7 +2450,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return PopScope<Object?>(
       canPop: _tab == 0,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && mounted && _tab != 0) setState(() => _tab = 0);
+        if (!didPop && mounted && _tab != 0) setState(() {
+          _tab = 0;
+          _deadlinesOnly = false;
+        });
       },
       child: Scaffold(
       appBar: AppBar(
@@ -2553,7 +2609,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ]),
           _appsTab(),
           _section([
-            if (!_storeFailed) _subscriptionSourcePanel(),
+            if (!_storeFailed) _subscriptionSourcePanel(sources, urgent, now),
             if (const String.fromEnvironment('TT_ACCOUNT_ORIGIN') != '') ...[
               const SizedBox(height: 14), const AccountPanel(),
             ],
@@ -2721,13 +2777,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ])),
       bottomNavigationBar: NavigationBar(selectedIndex: _tab,
         onDestinationSelected: (index) {
-          setState(() => _tab = index);
+          setState(() {
+            _tab = index;
+            if (index != 2) _deadlinesOnly = false;
+          });
           if (index == 1) unawaited(_loadRoutingApps());
         },
         destinations: [
           NavigationDestination(icon: Icon(Icons.power_settings_new), label: 'VPN'),
           NavigationDestination(icon: Icon(Icons.apps), label: tt('Приложения', 'Apps')),
-          NavigationDestination(icon: Icon(Icons.layers_outlined), label: tt('Подписки', 'Subscriptions')),
+          NavigationDestination(icon: Badge(
+            isLabelVisible: urgent.isNotEmpty,
+            label: Text('${urgent.length}', semanticsLabel: tt(
+                'Истекли или истекают в течение 72 часов — ${urgent.length}',
+                'Expired or due within 72 hours — ${urgent.length}')),
+            child: const Icon(Icons.layers_outlined)), label: tt('Подписки', 'Subscriptions')),
           NavigationDestination(icon: Icon(Icons.tune), label: tt('Настройки', 'Settings')),
         ]),
     ));

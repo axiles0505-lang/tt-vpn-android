@@ -1,5 +1,6 @@
 import 'profile_library.dart';
 import 'saved_subscription.dart';
+import 'subscription_health.dart';
 
 /// Groups use the identity of canonical library entries, never guess from labels
 /// or country flags. Identical configurations can belong to several providers.
@@ -12,6 +13,10 @@ class SubscriptionCatalog {
   SavedSubscription? get(Uri uri) => _sources[uri];
   bool isCurrent(SavedSubscription source) => identical(get(source.uri), source);
   bool canAdd(Uri uri) => _sources.containsKey(uri) || _sources.length < maxSources;
+
+  /// Compare warning states in both directions in case the wall clock changes.
+  bool deadlinesChanged(DateTime previous, DateTime now) => _sources.values.any(
+      (s) => expiryWarning(s, previous) != expiryWarning(s, now));
 
   /// Preserve the immutable source and profile identities used by a batch.
   /// Membership sets are mutable and must never leak changes into the live catalog.

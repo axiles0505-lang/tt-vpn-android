@@ -73,13 +73,14 @@ void main() {
       messenger.setMockMethodCallHandler(channel, null);
     }
   });
-  Future<void> start(WidgetTester tester) async {
+  Future<void> start(WidgetTester tester,
+      {DateTime Function() now = DateTime.now}) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const TTApp());
+    await tester.pumpWidget(TTApp(now: now));
     await tester.pumpAndSettle();
   }
 
@@ -101,6 +102,161 @@ void main() {
       'subscriptions': sources.snapshot(library),
     };
   }
+
+  final deadline = DateTime.utc(2027, 1, 4, 12);
+
+  String withExpiries(List<DateTime?> times) {
+    final data = snapshot();
+    final library = ProfileLibrary()..restore(data['library']);
+    final sources = SubscriptionCatalog();
+    for (final (i, time) in times.indexed) {
+      final source = SavedSubscription(
+        Uri.https('source-$i.invalid', '/subscription'),
+        title: 'Source $i',
+        usage: SubscriptionUsage(
+          expires: time == null ? 0 : time.millisecondsSinceEpoch ~/ 1000,
+        ),
+      );
+      sources.put(source, members: library.items);
+    }
+    data['subscriptions'] = sources.snapshot(library);
+    return jsonEncode(data);
+  }
+
+  const soon = 'До окончания подписки не более 72 часов';
+  const expired = 'Срок подписки истёк';
+
+  testWidgets('open offline tab crosses both date boundaries without a write',
+      (tester) async {
+    var now = deadline.subtract(const Duration(hours: 72, seconds: 1));
+    saved = withExpiries([deadline]);
+    await start(tester, now: () => now);
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    expect(find.text(soon), findsNothing);
+    final before = saved;
+    final beforeWrites = writes;
+    final beforeSelections = widgetSelections.length;
+    final group = tester.element(find.byType(ExpansionTile));
+    final beforeTick = group.widget;
+    await tester.pump(const Duration(seconds: 2));
+    expect(group.widget, same(beforeTick));
+    now = deadline.subtract(const Duration(days: 3));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(soon), findsOneWidget);
+    expect(find.text(expired), findsNothing);
+    now = deadline.subtract(const Duration(milliseconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(soon), findsOneWidget);
+    now = deadline;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(expired), findsOneWidget);
+    expect(tester.semantics.find(find.text(expired)).flagsCollection.isLiveRegion, isTrue);
+    expect(find.text(soon), findsNothing);
+    now = deadline.subtract(const Duration(days: 4));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(expired), findsNothing);
+    expect(find.text(soon), findsNothing);
+    expect(saved, before);
+    expect(writes, beforeWrites);
+    expect(widgetSelections.length, beforeSelections);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('foreground return catches up without reconnect or subscription reload',
+      (tester) async {
+    var now = deadline.subtract(const Duration(seconds: 5));
+    saved = withExpiries([deadline]);
+    await start(tester, now: () => now);
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    expect(find.text(soon), findsOneWidget);
+    final before = saved;
+    final loadCount = loads;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    now = deadline;
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text(expired), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(expired), findsOneWidget);
+    expect(find.text(soon), findsNothing);
+    expect(saved, before);
+    expect(loads, loadCount);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('deadline filter follows clock changes without moving expansion or exposing URLs',
+      (tester) async {
+    var now = deadline;
+    saved = withExpiries([
+      null, deadline, deadline.add(const Duration(hours: 72)),
+      deadline.add(const Duration(hours: 73)),
+    ]);
+    await start(tester, now: () => now);
+    final before = saved;
+    final nav = find.byIcon(Icons.layers_outlined).last;
+    expect(find.descendant(of: find.byType(Badge), matching: find.text('2')), findsOneWidget);
+    await tester.tap(nav);
+    await tester.pumpAndSettle();
+    expect(find.text('1 сервер · source-0.invalid'), findsOneWidget);
+    await tester.tap(find.text('Source 0'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Обновить'), findsOneWidget);
+    for (final tile in tester.widgetList<ExpansionTile>(find.byType(ExpansionTile))) {
+      expect(tile.key.toString().contains('source-'), isFalse);
+    }
+    await tester.tap(find.text('Проверить срок · 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Source 0'), findsNothing);
+    expect(find.text('Source 1'), findsOneWidget);
+    expect(find.text('Source 2'), findsOneWidget);
+    expect(find.text('Source 3'), findsNothing);
+    expect(find.byTooltip('Обновить'), findsNothing);
+    expect(find.text('Обновить показанные'), findsOneWidget);
+    expect(find.text('Обновить все'), findsNothing);
+    expect(find.text(soon), findsOneWidget);
+    expect(find.text(expired), findsOneWidget);
+    now = deadline.add(const Duration(hours: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Проверить срок · 3'), findsOneWidget);
+    expect(find.text('Source 3'), findsOneWidget);
+    now = deadline.subtract(const Duration(days: 4));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(FilterChip), findsNothing);
+    expect(find.byType(ExpansionTile), findsNWidgets(4));
+    now = deadline;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ExpansionTile), findsNWidgets(4));
+    expect(find.text('Обновить все'), findsOneWidget);
+    expect(saved, before);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('deadline controls fit a 320 point screen at double text size',
+      (tester) async {
+    saved = withExpiries([deadline, null]);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await start(tester, now: () => deadline);
+    tester.view.physicalSize = const Size(320, 720);
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byType(FilterChip));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text(expired));
+    await tester.pumpAndSettle();
+    expect(find.text(expired).hitTestable(), findsOneWidget);
+    expect(find.text('Source 1'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('a failed read followed by a missing file cannot empty the store',
       (tester) async {
