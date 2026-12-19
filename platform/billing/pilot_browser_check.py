@@ -1,7 +1,9 @@
 """Private mobile website and Mini App against a real local HTTPS listener.
 Only Telegram's client bridge and invitation credentials are fixtures; no external calls.
 """
+from json import loads
 from pathlib import Path
+from urllib.parse import urlsplit
 from shutil import which
 import socket
 import ssl
@@ -77,7 +79,17 @@ def check():
                         proof=launch(123456,int(time.time()),"linked")
                         m.route(sdk,lambda route:route.fulfill(content_type="application/javascript",
                             body="window.Telegram={WebApp:{ready(){},initData:"+dumps(proof)+"}}"))
-                        m.goto(origin+"/pilot/mini")
+                        # Rehearse the same scoped payloads the operator receives. Do not send them.
+                        plan=loads(Path(__file__).with_name("pilot_menu_example.json").read_text())
+                        assert set(plan)=={"set","restore"}
+                        apply,restore=plan["set"],plan["restore"]
+                        assert set(apply)=={"chat_id","menu_button"}
+                        assert apply["chat_id"]==123456 and restore=={"chat_id":123456,"menu_button":{"type":"default"}}
+                        button=apply["menu_button"]
+                        assert button=={"type":"web_app","text":"Кабинет TT VPN",
+                                        "web_app":{"url":"https://pilot.example.invalid/pilot/mini"}}
+                        # Keep all browser traffic inside the fixture. The document's route is the one launched.
+                        m.goto(origin+urlsplit(button["web_app"]["url"]).path)
                         m.get_by_role("heading",name="Заявка получена").wait_for()
                         m.get_by_role("button",name="Отменить заявку").click()
                         m.get_by_role("heading",name="Приглашение принято").wait_for()
@@ -86,7 +98,7 @@ def check():
                         assert not mini.cookies() and not m.evaluate("sessionStorage.length || localStorage.length")
                         assert m.evaluate("document.documentElement.scrollWidth <= innerWidth")
                         assert p.pending()==[]
-                        print("Mini App: independently signed launch, same request, cross-channel cancellation confirmed")
+                        print("Mini App: documented single-chat button route, signed fixture, shared request and cancellation confirmed")
 
                         b=mobile().new_page();b.goto(origin+"/pilot/")
                         b.get_by_label("Код приглашения").fill(code);b.locator("form button").click()

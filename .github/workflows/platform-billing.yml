@@ -1,7 +1,7 @@
 name: TT Platform renewal unit tests
 on:
   push:
-    branches: [platform-integration, tt-vpn-android-rc, 'qa/private-pilot-entry']
+    branches: [platform-integration, tt-vpn-android-rc, 'qa/private-pilot-entry', 'qa/pilot-menu-rehearsal']
     paths:
       - 'platform/billing/**'
       - '.github/workflows/platform-billing.yml'
