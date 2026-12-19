@@ -387,6 +387,132 @@ class Trials(unittest.TestCase):
         self.buy()
         self.assertEqual(self.trial.verify(), "confirmed")
 
+    def test_expired_code_stays_denied_after_clock_correction_and_restart(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+        for channel in ("web", "mini"):
+            with self.subTest(channel=channel):
+                login = (sessions.issue(ACCOUNT)[1] if channel == "web"
+                         else self.trial.auth.exchange(self.trial.launch()))
+                other = pair.exchange(pair.issue(sessions.issue(ACCOUNT)[1])["code"])
+                issued = pair.issue(login)
+                self.now = datetime.fromisoformat(issued["expires_at"])
+                with self.assertRaises(PermissionError):
+                    pair.exchange(issued["code"])
+                self.now -= timedelta(seconds=1)
+                reopened = FeedPairing(DeviceSessions(SQLiteLedger(self.path), self.trial.clock, 20))
+                with self.assertRaises(PermissionError):
+                    reopened.exchange(issued["code"])
+                self.assertEqual(reopened.resolve(other), WEB)
+                replacement = reopened.exchange(reopened.issue(login)["code"])
+                self.assertEqual(reopened.resolve(replacement), WEB)
+
+    def test_expired_grant_stays_denied_after_clock_correction_and_restart(self):
+        self.activate_pairing()
+        end = self.store.ledger.account_state(ACCOUNT).expires_at
+        self.now = end - timedelta(seconds=30)
+        pair = FeedPairing(self.trial.sessions)
+        logins = [self.trial.sessions.issue(ACCOUNT)[1],
+                  self.trial.auth.exchange(self.trial.launch())]
+        grants = [pair.exchange(pair.issue(login)["code"]) for login in logins]
+        self.now = end
+        for grant in grants:
+            self.assertIsNone(pair.resolve(grant))
+        self.buy(MINI, req="n"*20, revision=1)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.now -= timedelta(seconds=1)
+        reopened = FeedPairing(DeviceSessions(SQLiteLedger(self.path), self.trial.clock, 20))
+        for channel, login, grant in zip(("web", "mini"), logins, grants):
+            with self.subTest(channel=channel):
+                self.assertIsNone(reopened.resolve(grant))
+                self.assertEqual(reopened.resolve(reopened.exchange(reopened.issue(login)["code"])), WEB)
+        self.assertEqual(self.store.summary(WEB)["revision"], 2)
+
+    def test_observed_session_expiry_cannot_restore_an_old_issuer_after_clock_correction(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+        for channel in ("web", "mini", "device", "issue"):
+            with self.subTest(channel=channel):
+                login = (self.trial.auth.exchange(self.trial.launch()) if channel == "mini"
+                         else sessions.issue(ACCOUNT)[1])
+                grant = pair.exchange(pair.issue(login)["code"])
+                self.now += timedelta(minutes=15)
+                resolver = sessions.resolve if channel == "device" else self.trial.auth.resolve
+                if channel == "issue":
+                    with self.assertRaises(PermissionError):
+                        pair.issue(login)
+                else:
+                    self.assertIsNone(resolver(login))
+                self.now -= timedelta(seconds=1)
+                reopened = DeviceSessions(SQLiteLedger(self.path), self.trial.clock, 20)
+                self.assertIsNone(reopened.resolve(login))
+                self.assertIsNone(self.trial.auth.resolve(login))
+                self.assertIsNone(FeedPairing(reopened).resolve(grant))
+                with self.assertRaises(PermissionError):
+                    pair.issue(login)
+
+    def test_expiry_cleanup_failure_never_returns_access_or_account_data(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+
+        def request(path, login, payload=None):
+            env = {"REQUEST_METHOD": "GET", "PATH_INFO": path}
+            if payload is not None:
+                raw = json.dumps(payload).encode()
+                env.update(REQUEST_METHOD="POST", CONTENT_TYPE="application/json",
+                           CONTENT_LENGTH=str(len(raw)))
+                env["wsgi.input"] = BytesIO(raw)
+            if login:
+                env["HTTP_AUTHORIZATION"] = "Bearer " + login
+            api = self.trial.status if path == "/v1/me/subscription" else self.trial.api
+            result = []
+            body = b"".join(api(env, lambda status, h: result.append((int(status[:3]), dict(h)))))
+            status, headers = result[0]
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertNotIn("Subscription-Userinfo", headers)
+            self.assertTrue(json.loads(body) == {"error": {
+                503: "unavailable", 403: "access_denied", 401: "unauthorized"}[status]})
+            return status
+
+        for kind in ("code", "grant", "cabinet", "subscription"):
+            with self.subTest(kind=kind):
+                login = self.trial.auth.exchange(self.trial.launch())
+                code = pair.issue(login)["code"]
+                if kind == "code":
+                    args = ("/v1/device/exchange", None, {"code": code})
+                else:
+                    grant = pair.exchange(code)
+                    args = {"grant": ("/v1/me/feed", grant),
+                            "cabinet": ("/v1/me/store", login),
+                            "subscription": ("/v1/me/subscription", login)}[kind]
+                self.now += timedelta(minutes=1)
+                other = pair.exchange(pair.issue(sessions.issue(ACCOUNT)[1])["code"])
+                self.now += timedelta(minutes=1 if kind == "code" else 14)
+                statement = ("DELETE ON feed_pairing" if kind in ("code", "grant")
+                             else "UPDATE ON sessions_v1")
+                with self.store.ledger.transaction() as db:
+                    db.execute(f"""CREATE TRIGGER skip_retire BEFORE {statement}
+                                   BEGIN SELECT RAISE(IGNORE); END""")
+                try:
+                    self.assertEqual(request(*args), 503)
+                finally:
+                    with self.store.ledger.transaction() as db:
+                        db.execute("DROP TRIGGER skip_retire")
+                forbidden = 401 if kind == "subscription" else 403
+                self.assertEqual(request(*args), forbidden)
+                self.now -= timedelta(seconds=1)
+                self.assertEqual(request(*args), forbidden)
+                self.assertEqual(pair.resolve(other), WEB)
+
+    def test_invalid_session_format_does_not_wait_for_sqlite(self):
+        with patch.object(self.store.ledger, "transaction", side_effect=AssertionError):
+            for token in (None, "", "x"*44, "!"*43, 42):
+                self.assertIsNone(self.trial.auth.resolve(token))
+                self.assertIsNone(self.trial.sessions.resolve(token))
+
     def test_feed_rechecks_access_before_returning_slow_inventory(self):
         self.activate_pairing()
         sessions = self.trial.sessions

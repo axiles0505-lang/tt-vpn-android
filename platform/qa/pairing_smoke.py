@@ -47,6 +47,22 @@ def rejected(reason):
     tap("Закрыть")
 
 
+def expired_after_clock_correction(trial, issue, mode):
+    code = issue()
+    clock = trial.sessions.clock
+    issued = clock()
+    try:
+        # Only the isolated session service moves in time. Reuse this exact
+        # input before rotating it, while the login is still active.
+        for offset in (120, 1):
+            trial.sessions.clock = lambda seconds=offset: issued + timedelta(seconds=seconds)
+            enter(code)
+            rejected("Код недействителен")
+    finally:
+        trial.sessions.clock = clock
+    print(mode, "Android rejected expired code again after clock correction", flush=True)
+
+
 def web_failures(trial, issue, expanded):
     code = issue()
     enter(code)
@@ -55,15 +71,6 @@ def web_failures(trial, issue, expanded):
     enter(code)
     rejected("Код недействителен")
     print("Android cancelled preview and rejected replay", flush=True)
-
-    code = issue()
-    clock = trial.sessions.clock
-    try:
-        trial.sessions.clock = lambda: clock() + timedelta(minutes=2)
-        enter(code)
-        rejected("Код недействителен")
-    finally:
-        trial.sessions.clock = clock
 
     enter(issue())
     find_text("Проверка серверов")
@@ -101,6 +108,7 @@ def exercise(trial, mode, issue):
         # Distinct fixtures let us check additive persistence across both modes.
         trial.inventory = lambda: inventory()[:1] if mode == "web" else inventory()[1:]
         tap("Подписки")
+        expired_after_clock_correction(trial, issue, mode)
         if mode == "web":
             web_failures(trial, issue, inventory)
         enter(issue())

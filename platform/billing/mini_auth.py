@@ -1,6 +1,4 @@
 """One-time Mini App sign-in for previously linked independent accounts."""
-import re
-
 from pilot_identity import unique_object, verify_init_data
 from sqlite_ledger import utc
 from storefront import Buyer, telegram_user
@@ -43,11 +41,12 @@ class MiniAuth:
             return token
 
     def resolve(self, token):
-        if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", token):
+        if not self.sessions.valid_token(token):
             return None
         with self.ledger.transaction() as db:
-            row = db.execute("""SELECT s.account,m.tg_id FROM sessions_v1 s
-                LEFT JOIN mini_sessions m ON m.handle=s.handle
-                WHERE s.digest=? AND s.expires>?""",
-                (self.sessions._digest(token), utc(self.sessions.clock()).isoformat())).fetchone()
-            return Buyer(*row) if row else None
+            session = self.sessions.active_in_transaction(db, token, utc(self.sessions.clock()))
+            if not session:
+                return None
+            handle, account, _ = session
+            row = db.execute("SELECT tg_id FROM mini_sessions WHERE handle=?", (handle,)).fetchone()
+            return Buyer(account, row[0] if row else None)

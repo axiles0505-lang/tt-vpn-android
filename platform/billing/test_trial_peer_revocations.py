@@ -83,6 +83,59 @@ class TrialPeerTests(unittest.TestCase):
         self.recovery.redeem(self.recovery.issue_for_verified_account(account, lost.handle))
         return lost
 
+    def test_expired_login_keeps_only_the_pending_recovery_target(self):
+        lost, old = self.add_peer()
+        self.now += timedelta(minutes=14)
+        code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        self.now += timedelta(minutes=1)
+        self.assertIsNone(self.sessions.resolve(old))
+        self.now -= timedelta(seconds=1)
+        self.assertIsNone(self.sessions.resolve(old))
+        self.now += timedelta(minutes=9)
+        _, other = self.add_peer()
+        self.assertEqual(self.queue.pending(), [])
+        # One second remains on the challenge. Login cleanup by another
+        # device must not cancel recovery or remove the peer binding.
+        restarted = self.reopen_recovery()
+        _, fresh = restarted.redeem(code)
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertIsNone(self.sessions.resolve(old))
+        self.assertEqual(self.sessions.resolve(other), ACCOUNT)
+        self.assertEqual(self.sessions.resolve(fresh), ACCOUNT)
+        with self.assertRaises(PermissionError):
+            restarted.redeem(code)
+        self.assertEqual(self.queue.pending(), [lost])
+
+    def test_other_login_retires_device_without_cancelling_recovery_but_revoke_cancels(self):
+        lost, old = self.add_peer()
+        self.now += timedelta(minutes=14)
+        code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        self.now += timedelta(minutes=1)
+        # Another process, with no recovery worker and only one permitted login.
+        sessions = DeviceSessions(SQLiteLedger(self.sessions.ledger.path), lambda: self.now, 1)
+        _, other = sessions.issue(ACCOUNT)
+        self.now -= timedelta(seconds=1)
+        self.assertIsNone(sessions.resolve(old))
+        with sessions.ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM device_recovery_v1").fetchone()[0], 1)
+        sessions.revoke(ACCOUNT, lost.handle)
+        with self.assertRaises(PermissionError):
+            self.reopen_recovery().redeem(code)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(sessions.resolve(other), ACCOUNT)
+
+    def test_expired_recovery_cannot_queue_revocation_after_clock_correction(self):
+        lost, old = self.add_peer()
+        code = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        self.now += timedelta(minutes=10)
+        with self.assertRaises(PermissionError):
+            self.recovery.redeem(code)
+        self.now -= timedelta(seconds=1)
+        with self.assertRaises(PermissionError):
+            self.reopen_recovery().redeem(code)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+
     def reopen_recovery(self):
         sessions = DeviceSessions(SQLiteLedger(self.sessions.ledger.path),
                                   lambda: self.now, self.sessions.max_devices)

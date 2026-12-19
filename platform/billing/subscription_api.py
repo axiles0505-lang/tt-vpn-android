@@ -4,6 +4,7 @@ The caller supplies an authenticated session resolver. No routes accept payment
 confirmations, account IDs, or VPN keys from the client.
 """
 import json
+import sqlite3
 from datetime import datetime, timezone
 
 
@@ -31,12 +32,16 @@ def make_subscription_api(ledger, resolve_session, clock=None):
         if not auth.startswith("Bearer ") or not 1 <= len(auth[7:]) <= 4096:
             return reply("401 Unauthorized", {"error": "unauthorized"},
                          [("WWW-Authenticate", "Bearer")])
-        account_id = resolve_session(auth[7:])
+        try:
+            account_id = resolve_session(auth[7:])
+            if account_id:
+                now = clock()
+                current = ledger.account_state(account_id)
+        except (sqlite3.Error, OSError):
+            return reply("503 Service Unavailable", {"error": "unavailable"})
         if not account_id:
             return reply("401 Unauthorized", {"error": "unauthorized"},
                          [("WWW-Authenticate", "Bearer")])
-        now = clock()
-        current = ledger.account_state(account_id)
         return reply("200 OK", subscription_snapshot(current, now))
 
     return app

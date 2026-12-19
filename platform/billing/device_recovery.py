@@ -20,12 +20,6 @@ class DeviceRecovery:
         # A binding survives a process restart. Enqueuing is part of recovery
         # even when no gateway worker is running in this process.
         self.trial_peers = trial_peers if trial_peers is not None else TrialPeerRevocations(sessions)
-        with sessions.ledger.transaction() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS device_recovery_v1 (
-                account TEXT PRIMARY KEY NOT NULL,
-                lost_handle TEXT NOT NULL REFERENCES sessions_v1(handle) ON DELETE CASCADE,
-                digest BLOB NOT NULL UNIQUE,
-                expires TEXT NOT NULL)""")
 
     def issue_for_verified_account(self, account, lost_handle):
         """For a trusted identity verifier only; code delivered out of band."""
@@ -52,18 +46,24 @@ class DeviceRecovery:
         if not isinstance(code, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", code):
             raise PermissionError("Recovery unavailable")
         with self.sessions.ledger.transaction() as db:
-            row = db.execute("""SELECT account,lost_handle FROM device_recovery_v1
-                WHERE digest=? AND expires>?""",
-                (self.sessions._digest(code), utc(self.sessions.clock()).isoformat())).fetchone()
+            now = utc(self.sessions.clock()).isoformat()
+            digest = self.sessions._digest(code)
+            row = db.execute("""SELECT account,lost_handle,expires FROM device_recovery_v1
+                WHERE digest=?""", (digest,)).fetchone()
             if not row:
                 raise PermissionError("Recovery unavailable")
-            account, handle = row
-            self.trial_peers.queue_in_transaction(db, account, handle)
-            changed = db.execute("DELETE FROM sessions_v1 WHERE account=? AND handle=?",
-                                 (account, handle))
-            if changed.rowcount != 1:
-                raise PermissionError("Recovery unavailable")
-            # Cascades remove the recovery challenge, feed grant and old Mini
-            # session if present. Any failure to issue the new session rolls
-            # back the deletion, including all cascades.
-            return self.sessions.issue_in_transaction(db, account)
+            account, handle, expires = row
+            if expires <= now:
+                write_one(db, "DELETE FROM device_recovery_v1 WHERE digest=?", (digest,))
+            else:
+                self.trial_peers.queue_in_transaction(db, account, handle)
+                changed = db.execute("DELETE FROM sessions_v1 WHERE account=? AND handle=?",
+                                     (account, handle))
+                if changed.rowcount != 1:
+                    raise PermissionError("Recovery unavailable")
+                # Cascades remove the recovery challenge, feed grant and old Mini
+                # session if present. Any failure to issue the new session rolls
+                # back the deletion, including all cascades.
+                return self.sessions.issue_in_transaction(db, account)
+        # Commit expiry before reporting a denial. No peer was queued.
+        raise PermissionError("Recovery unavailable")
