@@ -1,0 +1,41 @@
+name: Prepare verified private pilot kit
+on:
+  push:
+    branches: ['qa/site-first-install']
+    paths: ['platform/first-install/**', '.github/workflows/site-first-install.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assemble pinned inputs and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev=c91fe69ef1a169548ce86d105b6907049cb47071
+          dir="$RUNNER_TEMP/kit"; mkdir "$dir"
+          cp platform/first-install/{first_start.py,FIRST-START.md} "$dir/"
+          python3 -B platform/billing/build_site_bundle.py "$rev" "$dir/tt-pilot-site-$rev.tar"
+          python3 -m pip download --only-binary=:all: --no-deps --require-hashes -d "$dir" -r platform/billing/requirements-pilot-wsgi.txt
+      - name: Boot the installed site via loopback; assert preconditions, no auto publication and no overwrite
+        run: bash platform/first-install/rehearse.sh "$RUNNER_TEMP/kit"
+      - name: Check final four-file manifest and hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/kit"
+          sha256sum -- * >> "$GITHUB_STEP_SUMMARY"
+          test "$(find . -mindepth 1 | wc -l)" = 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tt-first-install-site-only
+          path: ${{ runner.temp }}/kit/*
+          retention-days: 7
+          if-no-files-found: error
