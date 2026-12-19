@@ -61,19 +61,30 @@ def import_field(root):
 def close_pixel_launcher_anr(root):
     # Only the system-owned Close app button in the focused Pixel Launcher ANR.
     # Do not suppress Android fault dialogs globally or click on other apps.
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return False
     buttons = [node for node in root.iter("node")
                if node.get("package") == "android"
-               and node.get("resource-id") == "android:id/aerr_close"
-               and node.get("class") == "android.widget.Button"
-               and node.get("clickable") == node.get("enabled") == "true"]
-    if len(buttons) != 1 or os.environ.get("GITHUB_ACTIONS") != "true":
+               and node.get("resource-id") == "android:id/aerr_close"]
+    if len(buttons) != 1:
+        return False
+    button = buttons[0]
+    if button.get("clickable") != "true" or button.get("enabled") != "true":
+        return False
+    # Some system images expose this action as a clickable text label.
+    if button.get("class") != "android.widget.Button" and not (
+            button.get("class") == "android.widget.TextView" and button.get("text") == "Close app"):
         return False
     if adb("shell", "getprop", "ro.kernel.qemu") != "1":
         return False
-    focus = adb("shell", "dumpsys", "window", "windows")
-    if not PIXEL_LAUNCHER_ANR.search(focus):
+    # Focus can be in the display section, absent from the windows-only dump.
+    # Require exactly one focused window. Never print the dump.
+    windows = adb("shell", "dumpsys", "window")
+    focus = [line.strip() for line in windows.splitlines()
+             if line.lstrip().startswith("mCurrentFocus=")]
+    if len(focus) != 1 or not PIXEL_LAUNCHER_ANR.fullmatch(focus[0]):
         return False
-    x, y = node_center(buttons[0])
+    x, y = node_center(button)
     adb("shell", "input", "tap", str(x), str(y))
     print("Dismissed known Pixel Launcher ANR on the disposable emulator", flush=True)
     return True
@@ -211,7 +222,7 @@ def main():
     adb("logcat", "-c")
     launch_preview()
     wait_for(lambda root: matching_node(root, "Первое подключение"), "Первое подключение",
-             recover_launcher_anr=True)
+             timeout=90, recover_launcher_anr=True)
     find_text("VPN отключён")
     snapshot("home")
     tap("Подписки")

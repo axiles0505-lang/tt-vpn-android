@@ -90,7 +90,7 @@ class StartupRecoveryTests(unittest.TestCase):
         self.assertTrue(close_pixel_launcher_anr(root))
         adb.assert_has_calls([
             call("shell", "getprop", "ro.kernel.qemu"),
-            call("shell", "dumpsys", "window", "windows"),
+            call("shell", "dumpsys", "window"),
             call("shell", "input", "tap", "40", "40"),
         ])
 
@@ -112,6 +112,41 @@ class StartupRecoveryTests(unittest.TestCase):
             invalid[0].set(attr, value)
             self.assertFalse(close_pixel_launcher_anr(invalid))
             adb.assert_not_called()
+
+    @patch.dict("android_smoke.os.environ", {"GITHUB_ACTIONS": "true"})
+    @patch("android_smoke.adb")
+    def test_android15_system_text_action_and_focus_outside_windows_section(self, adb):
+        root = ET.fromstring(self.xml)
+        root[0].set("class", "android.widget.TextView")
+        root[0].set("text", "Close app")
+
+        def command(*args):
+            if args[:2] == ("shell", "getprop"):
+                return "1"
+            if args == ("shell", "dumpsys", "window"):
+                return "WINDOW MANAGER DISPLAY CONTENTS\n" + self.focus + "\nWINDOW MANAGER WINDOWS"
+            return ""
+
+        adb.side_effect = command
+        self.assertTrue(close_pixel_launcher_anr(root))
+        adb.assert_called_with("shell", "input", "tap", "40", "40")
+        for label in ("Wait", "Close app later", ""):
+            adb.reset_mock()
+            root[0].set("text", label)
+            self.assertFalse(close_pixel_launcher_anr(root))
+            adb.assert_not_called()
+
+    @patch.dict("android_smoke.os.environ", {"GITHUB_ACTIONS": "true"})
+    @patch("android_smoke.adb")
+    def test_multiple_focus_records_or_actions_never_authorize_dismissal(self, adb):
+        root = ET.fromstring(self.xml)
+        adb.side_effect = ["1", self.focus + "\n  mCurrentFocus=Window{f6a155 u0 " + APP + "}"]
+        self.assertFalse(close_pixel_launcher_anr(root))
+        self.assertEqual(adb.call_count, 2)
+        adb.reset_mock()
+        root.append(ET.fromstring(self.xml)[0])
+        self.assertFalse(close_pixel_launcher_anr(root))
+        adb.assert_not_called()
 
     @patch.dict("android_smoke.os.environ", {"GITHUB_ACTIONS": "false"})
     @patch("android_smoke.adb")

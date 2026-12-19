@@ -42,6 +42,8 @@ jobs:
       - run: flutter test --no-pub
       - name: Check subscription cancellation, truncation and retry over loopback HTTPS
         run: dart ../compatibility/subscription_https_check.dart
+      - name: Interrupt the second real loopback TLS read in Flutter and retry only the expired group
+        run: flutter test --no-pub ../compatibility/subscription_tls_flow_test.dart
       - name: Verify the one-time exchange and failure paths against the local store
         run: python3 -B ../billing/pairing_check.py
       - name: Reject stale imports and failed storage writes with a 0.14.3 library

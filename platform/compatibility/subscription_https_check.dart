@@ -4,6 +4,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'loopback_https.dart';
+
 import '../client/lib/subscription_import.dart';
 
 const _limit = Duration(seconds: 6);
@@ -170,46 +172,15 @@ Future<void> _exercise(
 }
 
 Future<void> main() async {
-  final temp = await Directory.systemTemp.createTemp('tt-subscription-');
+  final (listener, client) = await openLocalHttps();
+  final requests = StreamIterator(listener);
   try {
-    final cert = '${temp.path}/certificate.pem';
-    final key = '${temp.path}/key.pem';
-    final result = await Process.run('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '1',
-      '-subj',
-      '/CN=127.0.0.1',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1',
-      '-keyout',
-      key,
-      '-out',
-      cert,
-    ]);
-    _check(result.exitCode == 0, 'Could not create ephemeral TLS fixture');
-    final server = SecurityContext()
-      ..useCertificateChain(cert)
-      ..usePrivateKey(key);
-    final client = SecurityContext(withTrustedRoots: false)
-      ..setTrustedCertificates(cert);
-    // Keep the same endpoint across the interruption and the retry.
-    final listener = await HttpServer.bindSecure(_address, 0, server);
-    final requests = StreamIterator(listener);
-    try {
-      for (final scenario in _Case.values) {
-        await _exercise(scenario, listener.port, requests, client);
-        stdout.writeln('Loopback HTTPS passed ${scenario.name}');
-      }
-    } finally {
-      await requests.cancel();
-      await listener.close(force: true);
+    for (final scenario in _Case.values) {
+      await _exercise(scenario, listener.port, requests, client);
+      stdout.writeln('Loopback HTTPS passed ${scenario.name}');
     }
   } finally {
-    await temp.delete(recursive: true);
+    await requests.cancel();
+    await listener.close(force: true);
   }
 }
