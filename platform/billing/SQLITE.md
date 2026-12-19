@@ -29,6 +29,14 @@ The second check creates an isolated database, runs the read-only WSGI API on
 an ephemeral loopback port and verifies session, payment replay, activation,
 revocation and expiry. It deletes its temporary database on exit.
 
+Run `python3 -B -m unittest -v test_crash_recovery` to isolate the process
+failure checks. A disposable child exits without cleanup either just before
+SQLite commits or just after commit, before acknowledgement. The tests cover
+both storefronts, with synthetic renewal events and a simulated gateway read.
+They reopen the original database and an independent restored copy, check the
+90-second lease boundary, and replay the same event again at checkout expiry.
+Neither a host power loss nor failures of real payment providers are simulated.
+
 ActivationQueue stores unique bindings and uses a 90-second exclusive claim
 per paid revision. It stores a digest of the random lease credential and
 converts older in-flight rows on startup without extending the lease.
