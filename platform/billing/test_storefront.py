@@ -331,6 +331,92 @@ class Trials(unittest.TestCase):
         self.trial.sessions.revoke(ACCOUNT, handle)
         self.assertTrue(self.trial.auth.exchange(raw))
 
+    def test_skipped_mini_binding_never_confirms_account_setup(self):
+        with self.store.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_binding BEFORE INSERT ON mini_binding
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.trial.auth.bind_verified("other", USER + 1)
+        with self.assertRaises(ValueError):
+            self.trial.auth.exchange(self.trial.launch(USER + 1))
+
+    def test_interrupted_mini_login_never_falls_back_to_web_and_can_retry(self):
+        self.activate_pairing()
+        _, web = self.trial.sessions.issue(ACCOUNT)
+        pairing = FeedPairing(self.trial.sessions)
+        keep = pairing.exchange(pairing.issue(web)["code"])
+
+        def login(raw, expected):
+            data = json.dumps({"initData": raw}).encode()
+            env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/v1/mini/session",
+                   "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(data)),
+                   "wsgi.input": BytesIO(data)}
+            result = []
+            reply = json.loads(b"".join(self.trial.api(
+                env, lambda status, h: result.append((int(status[:3]), dict(h))))))
+            status, headers = result[0]
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(status, expected)
+            if status == 200:
+                return reply["token"]
+            self.assertTrue(reply == {"error": "unavailable" if status == 503 else "unauthorized"})
+
+        def counts():
+            with self.store.ledger.transaction() as db:
+                return tuple(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                             for table in ("mini_nonce", "sessions_v1", "mini_sessions"))
+
+        for table in ("mini_nonce", "sessions_v1", "mini_sessions"):
+            with self.subTest(table=table):
+                raw = self.trial.launch()
+                before = counts()
+                with self.store.ledger.transaction() as db:
+                    db.execute(f"""CREATE TRIGGER skip_login BEFORE INSERT ON {table}
+                                   BEGIN SELECT RAISE(IGNORE); END""")
+                try:
+                    login(raw, 503)
+                finally:
+                    with self.store.ledger.transaction() as db:
+                        db.execute("DROP TRIGGER skip_login")
+                self.assertEqual(counts(), before)
+                self.assertEqual(pairing.resolve(keep), WEB)
+                token = login(raw, 200)
+                login(raw, 401)
+                self.assertEqual(counts(), tuple(n + 1 for n in before))
+                reopened = SQLiteLedger(self.path)
+                auth = MiniAuth(reopened, DeviceSessions(reopened, self.trial.clock, 20),
+                                self.trial.secret)
+                self.assertEqual(auth.resolve(token), MINI)
+                self.assertEqual(auth.resolve(web), WEB)
+                self.assertEqual(self.store.summary(auth.resolve(token))["channel"], "mini")
+                self.assertEqual(pairing.resolve(pairing.exchange(pairing.issue(token)["code"])), WEB)
+                self.assertEqual(pairing.resolve(keep), WEB)
+
+    def test_concurrent_mini_launch_after_rollback_issues_one_mini_session(self):
+        raw = self.trial.launch()
+        with self.store.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_link BEFORE INSERT ON mini_sessions
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.trial.auth.exchange(raw)
+        with self.store.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_link")
+
+        def attempt(_):
+            try:
+                return self.trial.auth.exchange(raw)
+            except ValueError as exc:
+                self.assertEqual(str(exc), "Replayed launch")
+                return None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            issued = [token for token in pool.map(attempt, range(8)) if token]
+        self.assertEqual(len(issued), 1)
+        self.assertEqual(self.trial.auth.resolve(issued[0]), MINI)
+        with self.store.ledger.transaction() as db:
+            for table in ("mini_nonce", "sessions_v1", "mini_sessions"):
+                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 1)
+
     def test_no_stale_saturated_or_unhealthy_region(self):
         items = [Node("ams", 40, True, START), Node("fra", 22, True, START)]
         self.assertEqual([n["id"] for n in available(items, START)], ["fra", "ams"])

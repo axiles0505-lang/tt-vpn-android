@@ -1,6 +1,6 @@
 """One-time Mini App sign-in for previously linked independent accounts."""
 from pilot_identity import unique_object, verify_init_data
-from sqlite_ledger import utc
+from sqlite_ledger import utc, write_one
 from storefront import Buyer, telegram_user
 
 
@@ -22,7 +22,7 @@ class MiniAuth:
         """Trusted provisioning fixture only. No public linking or auto-merging."""
         buyer = Buyer(account, telegram_user(tg_id))
         with self.ledger.transaction() as db:
-            db.execute("INSERT INTO mini_binding VALUES (?,?)", (buyer.tg_id, buyer.account))
+            write_one(db, "INSERT INTO mini_binding VALUES (?,?)", (buyer.tg_id, buyer.account))
 
     def exchange(self, raw):
         with self.ledger.transaction() as db:
@@ -33,11 +33,15 @@ class MiniAuth:
                 raise ValueError("No verified binding")
             ts = int(now.timestamp())
             db.execute("DELETE FROM mini_nonce WHERE expires<=?", (ts,))
-            if not db.execute("INSERT OR IGNORE INTO mini_nonce VALUES (?,?)",
-                              (nonce, ts + 300)).rowcount:
+            # BEGIN IMMEDIATE serializes the replay check with all three
+            # writes. A skipped write is a storage error, not a replay.
+            if db.execute("SELECT 1 FROM mini_nonce WHERE digest=?", (nonce,)).fetchone():
                 raise ValueError("Replayed launch")
+            write_one(db, "INSERT INTO mini_nonce VALUES (?,?)", (nonce, ts + 300))
             handle, token = self.sessions.issue_in_transaction(db, match[0])
-            db.execute("INSERT INTO mini_sessions VALUES (?,?)", (handle, uid))
+            # resolve() treats sessions without this row as web sessions.
+            # Roll back the entire login instead of issuing the wrong channel.
+            write_one(db, "INSERT INTO mini_sessions VALUES (?,?)", (handle, uid))
             return token
 
     def resolve(self, token):
