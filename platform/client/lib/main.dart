@@ -1089,6 +1089,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final epoch = _foregroundEpoch;
     final confirmed = await showDialog<bool>(
       context: context, builder: (context) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         title: Text(tt('Экспорт данных доступа', 'Export access credentials')),
         content: Text(tt('JSON и ссылки могут содержать пароли и токены. Экспорт не шифруется. Передавайте только доверенным получателям, если поставщик разрешает экспорт.',
           'JSON and URLs may contain passwords and tokens. Exports are not encrypted. Share only with trusted recipients when your provider permits export.')),

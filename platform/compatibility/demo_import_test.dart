@@ -7,6 +7,7 @@ import 'dart:ui' show SemanticsAction;
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/main.dart';
@@ -84,6 +85,7 @@ void main() {
             : null;
         var saved = initial;
         int starts = 0, writes = 0, widgetConfigs = 0;
+        final exported = <bool>[];
         messenger.setMockMethodCallHandler(events, (_) async => null);
         messenger.setMockMethodCallHandler(native, (call) async {
           if (call.method == 'getVersion') return 'fixture';
@@ -94,6 +96,11 @@ void main() {
         });
         messenger.setMockMethodCallHandler(bridge, (call) async {
           if (call.method == 'loadProfiles') return saved;
+          if (call.method == 'exportJson') {
+            final args = call.arguments as Map;
+            exported.add(args['name'] == 'tt-vpn-servers.json' &&
+                args['data'] == utf8.decode(bytes).trim());
+          }
           if (call.method == 'selectProfile' && call.arguments != null) widgetConfigs++;
           if (call.method == 'saveProfiles') {
             if (++writes == 1) return false;
@@ -207,6 +214,52 @@ void main() {
           await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
           await tester.pumpAndSettle();
           expect(widgetConfigs, 0);
+          if (offline) {
+            final before = saved;
+            for (final step in ['cancel', 'interrupted', 'save']) {
+              await tester.pump(const Duration(seconds: 5));
+              await tester.pumpAndSettle();
+              tester.semantics.tap(find.semantics.byLabel('Действия с серверами'));
+              await tester.pumpAndSettle();
+              const item = 'Экспорт всех серверов';
+              await tester.ensureVisible(find.text(item));
+              await tester.pumpAndSettle();
+              tester.semantics.tap(find.semantics.byLabel(item));
+              await tester.pump();
+              await tester.pump(const Duration(milliseconds: 450));
+              await tester.pump();
+              expect(find.text('Экспорт данных доступа'), findsOneWidget);
+              final warning = find.textContaining('Экспорт не шифруется');
+              expect(warning, findsOneWidget);
+              final paragraph = tester.renderObject<RenderParagraph>(warning);
+              final length = paragraph.text.toPlainText().length;
+              final last = paragraph.getBoxesForSelection(
+                  TextSelection(baseOffset: length - 1, extentOffset: length));
+              expect(last.single.bottom, lessThanOrEqualTo(paragraph.size.height + 1),
+                  reason: 'The full warning must be readable before export');
+              if (accessible) {
+                await Scrollable.ensureVisible(tester.element(warning), alignment: 1);
+                await tester.pump();
+                final bottom = tester.getBottomLeft(warning).dy;
+                expect(bottom, greaterThan(0));
+                expect(bottom, lessThanOrEqualTo(tester.getTopLeft(find.text('Отмена')).dy));
+              }
+              expect(exported, isEmpty);
+              if (step == 'interrupted') {
+                tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+                await tester.pump();
+                tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+                await tester.pump();
+              }
+              final action = step == 'cancel' ? 'Отмена' : 'Продолжить';
+              await tester.ensureVisible(find.text(action));
+              await tester.pump(const Duration(milliseconds: 250));
+              tester.semantics.tap(find.semantics.byLabel(action));
+              await tester.pumpAndSettle();
+              expect(exported, step == 'save' ? [true] : isEmpty);
+              expect(saved == before, isTrue);
+            }
+          }
         }
         expect(starts, 0);
         expect(writes, 2);
