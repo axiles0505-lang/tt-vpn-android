@@ -16,6 +16,9 @@ if python3 -I -B "$x/tampered/first_start.py" prepare --approved-host "$h" --new
 [[ ! -e "$x/bad" ]]
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends nginx python3-venv
+# Hosted image makes /opt group-writable for tool caches; model a fresh Ubuntu
+# directory on this disposable CI VM, never weaken the installer's ownership rule.
+sudo chown root:root /opt; sudo chmod 0755 /opt
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin tt-vpn-pilot
 live=/etc/letsencrypt/live/$h
 sudo mkdir -p "$live"
