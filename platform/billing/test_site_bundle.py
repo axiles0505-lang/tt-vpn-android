@@ -21,6 +21,7 @@ class SiteBundle(unittest.TestCase):
                 dst = billing / name
                 dst.parent.mkdir(exist_ok=True)
                 dst.write_bytes((src / name).read_bytes())
+            (billing / "build_site_bundle.py").write_bytes((src / "build_site_bundle.py").read_bytes())
             def git(*args):
                 return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.PIPE)
             git("init")
@@ -33,7 +34,9 @@ class SiteBundle(unittest.TestCase):
             out = root / "release.tar"
             rev = build(repo, "HEAD", out)
             second = root / "second.tar"
-            build(repo, rev, second)
+            # Invoke the documented CLI with its script nested below the Git root.
+            subprocess.run([sys.executable, "-B", str(billing / "build_site_bundle.py"),
+                            rev, str(second)], cwd=root, stdout=subprocess.PIPE, check=True)
             self.assertEqual(out.read_bytes(), second.read_bytes())
             with self.assertRaises(FileExistsError):
                 build(repo, rev, out)

@@ -28,7 +28,7 @@ def build(repo, ref, output):
             tar.addfile(entry, io.BytesIO(data))
         for filename in FILES:
             path = PREFIX + filename
-            mode, kind, oid = git("ls-tree", rev, "--", path).split(b"\t")[0].split()
+            mode, kind, oid = git("ls-tree", "--full-tree", rev, "--", path).split(b"\t")[0].split()
             if mode != b"100644" or kind != b"blob":
                 raise ValueError(f"Expected regular file: {path}")
             data = git("cat-file", "blob", oid.decode())

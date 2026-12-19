@@ -31,6 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          (cd platform/billing && python3 -B -m unittest -v test_site_bundle)
           archive="$RUNNER_TEMP/tt-pilot-site-$GITHUB_SHA.tar"
           unpacked="$(mktemp -d "$RUNNER_TEMP/tt-site-test.XXXXXXXX")"
           python3 -B platform/billing/build_site_bundle.py "$GITHUB_SHA" "$archive"
