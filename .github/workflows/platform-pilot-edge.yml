@@ -1,7 +1,7 @@
 name: TT HTTPS pilot deployment preflight
 on:
   push:
-    branches: [tt-vpn-android-rc, 'qa/pilot-https-edge', 'qa/pilot-managed-wsgi', 'qa/pilot-site-only', 'qa/pilot-history-rehearsal']
+    branches: [tt-vpn-android-rc, 'qa/pilot-https-edge', 'qa/pilot-managed-wsgi', 'qa/pilot-site-only', 'qa/pilot-history-rehearsal', 'qa/pilot-site-artifact']
     paths:
       - 'platform/billing/**'
       - '.github/workflows/platform-pilot-edge.yml'
@@ -27,6 +27,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tt-pilot-wsgi"
           "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes --no-deps -r requirements-pilot-wsgi.txt
           "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -B pilot_edge_check.py --managed
-      - name: Verify site-only access and quarantined history recovery over HTTPS
-        working-directory: platform/billing
-        run: '"$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -B pilot_edge_check.py --site-only'
+      - name: Build and verify the site-only release archive on loopback HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/tt-pilot-site-$GITHUB_SHA.tar"
+          unpacked="$(mktemp -d "$RUNNER_TEMP/tt-site-test.XXXXXXXX")"
+          python3 -B platform/billing/build_site_bundle.py "$GITHUB_SHA" "$archive"
+          digest="$(sha256sum "$archive")"
+          tar --extract --file="$archive" --directory="$unpacked" --no-same-owner
+          cd "$unpacked"
+          test "$(cat SOURCE_COMMIT)" = "$GITHUB_SHA"
+          sha256sum --strict --check SHA256SUMS
+          unset PYTHONPATH
+          "$RUNNER_TEMP/tt-pilot-wsgi/bin/python" -E -s -B "$GITHUB_WORKSPACE/platform/billing/pilot_edge_check.py" --site-only --runtime-dir "$unpacked/platform/billing"
+          printf '%s\n' "$digest" | sha256sum --check
+          printf 'Tested source: `%s`\n\nInner TAR SHA-256: `%s`\n' "$GITHUB_SHA" "${digest%% *}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload only the tested site archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: tt-pilot-site-${{ github.sha }}
+          path: ${{ runner.temp }}/tt-pilot-site-${{ github.sha }}.tar
+          if-no-files-found: error
+          retention-days: 7

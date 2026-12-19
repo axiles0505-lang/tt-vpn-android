@@ -78,7 +78,7 @@ def health(proc, send, expected):
     raise RuntimeError("local test process not ready")
 
 
-def check(nginx, managed=False, site_only=False):
+def check(nginx, managed=False, site_only=False, runtime_dir=None):
     with TemporaryDirectory(prefix="tt-nginx-pilot-") as work, ExitStack() as stack:
         root = Path(work)
         state = root / "state"
@@ -89,7 +89,8 @@ def check(nginx, managed=False, site_only=False):
         require(len({backend_port, edge_port, bad_port}) == 3, "ports collided, retry")
         host = f"127.0.0.1:{edge_port}"
         origin = "https://" + host
-        script = Path(__file__).with_name("private_pilot.py")
+        runtime_dir = (runtime_dir or Path(__file__).parent).resolve(strict=True)
+        script = runtime_dir / "private_pilot.py"
         base = [sys.executable, "-B", str(script)]
         # Operator path: insecure directories are rejected and create no DB.
         wide = root / "wide"
@@ -162,7 +163,7 @@ def check(nginx, managed=False, site_only=False):
 
         upstream = start_upstream()
 
-        source = Path(__file__).with_name("pilot_nginx.conf").read_text()
+        source = (runtime_dir / "pilot_nginx.conf").read_text()
         def render(listen_port, upstream_ca):
             rendered = source.replace("listen 443 ssl;", f"listen 127.0.0.1:{listen_port} ssl;")
             rendered = rendered.replace("server_name pilot.example.invalid;", "server_name 127.0.0.1;")
@@ -232,7 +233,7 @@ def check(nginx, managed=False, site_only=False):
             # Rehearse the operator's logical archive CLI, never restore live SQLite.
             original_ticket = pilot.pending_requests()[0][0]
             pilot.decide(original_ticket, "approved")
-            archive_cli = [sys.executable, "-B", str(script.with_name("pilot_intake_archive.py"))]
+            archive_cli = [sys.executable, "-B", str(Path(__file__).with_name("pilot_intake_archive.py"))]
             archive = root / "synthetic-intake.json"
             checksum = subprocess.run([*archive_cli, "save", str(state), str(archive)],
                                       check=True, capture_output=True, text=True, timeout=10).stdout.strip()
@@ -307,5 +308,8 @@ if __name__ == "__main__":
     parser.add_argument("--nginx", default="nginx")
     parser.add_argument("--managed", action="store_true")
     parser.add_argument("--site-only", action="store_true", help="test the default managed site without a bot")
+    parser.add_argument("--runtime-dir", type=Path, help="test the unpacked site runtime with checkout-only operator fixtures")
     args = parser.parse_args()
-    check(args.nginx, args.managed or args.site_only, site_only=args.site_only)
+    if args.runtime_dir and not args.site_only:
+        parser.error("--runtime-dir is only used for the site-only preflight")
+    check(args.nginx, args.managed or args.site_only, site_only=args.site_only, runtime_dir=args.runtime_dir)
