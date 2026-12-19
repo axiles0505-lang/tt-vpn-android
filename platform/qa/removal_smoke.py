@@ -1,10 +1,10 @@
 """Exercise the disposable preview after pairing. Never tap a VPN action."""
 import re
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 from android_smoke import APP, adb, find_text, launch_preview, matching_node, tap, tap_node, wait_for
-from backup_smoke import check_device, pick_download
+from backup_smoke import check_device, pick_download, picker_tap, picker_target
 
 
 def expected_home(root, count):
@@ -131,6 +131,57 @@ def import_demo():
     print("Android document picker: cancelled then imported both demo profiles, VPN off")
 
 
+EXPORT_NAME = "tt-vpn-servers.json"
+EXPORT_PATH = "/sdcard/Download/" + EXPORT_NAME
+
+
+def export_approval(root):
+    if (matching_node(root, "Экспорт данных доступа") is None
+            or matching_node(root, "Экспорт не шифруется") is None):
+        return None
+    return exact_button(root, "Продолжить")
+
+
+def export_demo():
+    # Only the two offline fixtures just imported into a clean preview.
+    # No clipboard, share sheet, retained screenshots or document contents in logs.
+    check_device()
+    expected = (Path(__file__).resolve().parents[1] / "compatibility" /
+                "TT-VPN-Demo-Servers.json").read_bytes().strip()
+    for interrupted in (True, False):
+        wait_for(lambda root: expected_home(root, 2), "two imported demo servers with VPN off")
+        find_text("Демо без подключения")
+        if adb("shell", "ls", EXPORT_PATH, required=False) == EXPORT_PATH:
+            raise RuntimeError("Unexpected pre-existing export")
+        tap("Действия с серверами")
+        tap("Экспорт всех серверов")
+        button = wait_for(export_approval, "server export warning")
+        if interrupted:
+            # Switch away before approval. A fresh confirmation must be
+            # required even if Android resumes the same activity and dialog.
+            adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            sleep(1)
+            launch_preview()
+            button = wait_for(export_approval, "export warning after resume")
+        check_device()
+        tap_node(button)
+        if interrupted:
+            wait_for(lambda root: expected_home(root, 2), "stale export blocked without picker")
+            print("Android declined stale JSON export approval after resume", flush=True)
+            continue
+        picker_tap(wait_for(lambda root: picker_target(root, "save", EXPORT_NAME),
+                            "system save for exactly the requested demo file"))
+        deadline = monotonic() + 15
+        while monotonic() < deadline:
+            if adb("exec-out", "cat", EXPORT_PATH, raw=True, required=False) == expected:
+                break
+            sleep(0.5)
+        else:
+            raise RuntimeError("Server-only export did not match the two offline fixtures")
+        wait_for(lambda root: expected_home(root, 2), "same library after approved JSON export")
+        print("Android JSON export matched the two synthetic servers byte for byte", flush=True)
+
+
 def routing_save(root):
     if matching_node(root, "Ограничения по приложениям отключены") is None:
         return None
@@ -165,4 +216,5 @@ if __name__ == "__main__":
     exercise()
     built_in_preview()
     import_demo()
+    export_demo()
     exercise_routing()

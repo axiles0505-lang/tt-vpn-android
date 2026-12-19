@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.11 · TEST 47';
+const _version = '0.15.12 · TEST 48';
 
 void main() => runApp(const TTApp());
 
@@ -224,6 +224,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _autoRecovery = false;
   bool _foreground = true;
   Completer<void>? _permissionResume;
+  Completer<void>? _permissionCancel;
   Timer? _retryTimer;
   LocalProfile? _recoveryProfile;
   bool _checkingRetry = false;
@@ -302,8 +303,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _startAndReadStatus(String config) async {
+    final revision = _nativeStatusRevision;
     try {
-      await _vpn.start(config: config, name: 'TT VPN');
+      final started = _vpn.start(config: config, name: 'TT VPN');
+      await (_android ? started.timeout(const Duration(seconds: 12)) : started);
+    } on TimeoutException {
+      // A missed method-channel reply does not prove that the service failed.
+      // Keep any newer event. Otherwise block a second launch until _run
+      // obtains a fresh native snapshot, with no automatic retry.
+      if (!_android) rethrow;
+      if (!mounted || revision != _nativeStatusRevision) return;
+      _cancelRecovery();
+      setState(() {
+        _resumeStatusUnconfirmed = true;
+        _journal.add(DiagnosticKind.engineUnavailable);
+        _message = tt('Нет ответа на запуск. Сверьте статус VPN.',
+            'No start acknowledgement. Check VPN status.');
+      });
+      return;
     } on PlatformException catch (error) {
       // Only start_failed publishes a retryable service failure. In
       // particular, permission_required may arrive without a status event.
@@ -686,6 +703,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void _applyStatus(VpnStatus value) {
     if (!mounted) return;
     _nativeStatusRevision++;
+    _cancelPermissionRequest();
     // A stop can emit both disconnecting and disconnected before its Future
     // returns. Any other state supersedes that pending handoff.
     if (value.state != VpnConnectionState.disconnecting &&
@@ -778,7 +796,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _run(Future<void> Function() task, {bool recovering = false, bool metadataOnly = false}) async {
     if (_busy || !mounted) return;
-    if (!recovering && !metadataOnly) _cancelRecovery();
+    // Opening import, export or a subscription does not end an active
+    // session. Explicit stop and switch disarm it before the native stop.
+    if (!recovering && !metadataOnly && !_active) _cancelRecovery();
     setState(() { _busy = true; _message = ''; });
     try {
       await task();
@@ -823,6 +843,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted) setState(() {
         streamFailed = true;
         _nativeStatusRevision++;
+        _cancelPermissionRequest();
         _ready = false;
         _cancelRecovery();
         _protectionRequest++;
@@ -893,7 +914,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview47';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview48';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1063,16 +1084,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     await _importServerText(raw);
   }
 
-  Future<bool> _confirmExport() async => (await showDialog<bool>(
-    context: context, builder: (context) => AlertDialog(
-      title: Text(tt('Экспорт данных доступа', 'Export access credentials')),
-      content: Text(tt('JSON и ссылки могут содержать пароли и токены. Экспорт не шифруется. Передавайте только доверенным получателям, если поставщик разрешает экспорт.',
-        'JSON and URLs may contain passwords and tokens. Exports are not encrypted. Share only with trusted recipients when your provider permits export.')),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
-        FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Продолжить', 'Continue'))),
-      ],
-    ))) == true;
+  Future<bool> _confirmExport() async {
+    if (!_foreground) return false;
+    final epoch = _foregroundEpoch;
+    final confirmed = await showDialog<bool>(
+      context: context, builder: (context) => AlertDialog(
+        title: Text(tt('Экспорт данных доступа', 'Export access credentials')),
+        content: Text(tt('JSON и ссылки могут содержать пароли и токены. Экспорт не шифруется. Передавайте только доверенным получателям, если поставщик разрешает экспорт.',
+          'JSON and URLs may contain passwords and tokens. Exports are not encrypted. Share only with trusted recipients when your provider permits export.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Продолжить', 'Continue'))),
+        ],
+      ));
+    if (confirmed != true || !mounted || _storeFailed) return false;
+    if (!_foreground || _foregroundEpoch != epoch) {
+      _showNotice(tt('Экспорт отменён после выхода из приложения. Подтвердите заново.',
+          'Export cancelled after leaving the app. Please confirm again.'));
+      return false;
+    }
+    return true;
+  }
 
   Future<void> _copyExport(String value) async {
     if (!mounted || _storeFailed || !await _confirmExport() || !mounted) return;
@@ -2170,6 +2202,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _permissionResume = null;
   }
 
+  void _cancelPermissionRequest() {
+    final cancel = _permissionCancel;
+    if (cancel != null && !cancel.isCompleted) cancel.complete();
+  }
+
+  // Cancels the app's intent to start, never Android's system prompt.
+  // A late decision belongs only to its original request. A later tap must
+  // request its own permission even if the previous result is still pending.
+  Future<bool?> _requestPermission() async {
+    if (!_android) return _vpn.requestPermission();
+    final cancel = Completer<void>();
+    setState(() => _permissionCancel = cancel);
+    try {
+      final granted = await Future.any<bool?>([
+        _vpn.requestPermission(),
+        cancel.future.then<bool?>((_) => null),
+      ]).timeout(const Duration(minutes: 1));
+      return cancel.isCompleted ? null : granted;
+    } on TimeoutException {
+      if (mounted) setState(() => _message = tt(
+          'Время ожидания разрешения истекло. Нажмите подключение снова.',
+          'VPN permission timed out. Tap connect again.'));
+      return null;
+    } on PlatformException catch (error) {
+      if (error.code != 'permission_in_progress') rethrow;
+      if (mounted) setState(() => _message = tt(
+          'Завершите предыдущий запрос разрешения Android и нажмите подключение снова.',
+          'Finish the previous Android permission request, then tap connect again.'));
+      return null;
+    } finally {
+      if (mounted) setState(() => _permissionCancel = null);
+    }
+  }
+
   Future<void> _connect({bool switching = false}) async {
     if (_profile == null || _offlineSample || _storeFailed || _writeFailed || !_foreground) return;
     final epoch = _foregroundEpoch;
@@ -2188,7 +2254,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!current() || effective == null) return;
     await _vpn.checkConfig(effective).timeout(const Duration(seconds: 5));
     if (!current()) return;
-    if (!await _vpn.requestPermission()) {
+    final granted = await _requestPermission();
+    if (granted == null) return;
+    if (!granted) {
       if (mounted) setState(() => _message = tt('Разрешение VPN не предоставлено.', 'VPN permission was not granted.'));
       return;
     }
@@ -2221,6 +2289,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<bool> _disconnect() async {
+    _cancelRecovery();
     final revision = _nativeStatusRevision;
     final epoch = _foregroundEpoch;
     try {
@@ -2238,6 +2307,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _cancelPermissionRequest();
     _finishPermissionWait();
     _stopTraffic();
     _cancelRecovery();
@@ -2269,7 +2339,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final color = _ready && !_resumeStatusUnconfirmed && _connected
       ? (dark ? const Color(0xff35c780) : const Color(0xff08733f))
       : !_ready || _resumeStatusUnconfirmed || _active ? (dark ? Colors.orangeAccent : const Color(0xff9a5500)) : red;
-    final title = !_ready || _resumeStatusUnconfirmed ? tt('Статус VPN не подтверждён', 'VPN status unconfirmed') :
+    final title = _permissionCancel != null ? tt('Ожидание разрешения VPN', 'Waiting for VPN permission') :
+      !_ready || _resumeStatusUnconfirmed ? tt('Статус VPN не подтверждён', 'VPN status unconfirmed') :
       _connected ? tt('VPN подключён', 'VPN connected') :
       _status.state == VpnConnectionState.connecting ? tt('Подключение', 'Connecting') :
       _status.state == VpnConnectionState.error ? tt('Ошибка подключения', 'Connection error') :
@@ -2307,7 +2378,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ]),
         actions: [
           if (_tab == 0) PopupMenuButton<String>(
-            icon: const Icon(Icons.add, size: 30),
+            icon: Icon(Icons.add, size: 30, semanticLabel: tt('Действия с серверами', 'Server actions')),
             tooltip: tt('Импорт и экспорт', 'Import and export'),
             enabled: _ready && !_busy && !_storeFailed,
             onSelected: (action) {
@@ -2386,6 +2457,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 20),
             Center(child: Text(title.toUpperCase(),
               style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 1.1))),
+            if (_permissionCancel != null) Center(child: TextButton(
+              onPressed: _cancelPermissionRequest,
+              child: Text(tt('Отменить запуск', 'Cancel start')))),
             if (_retryTimer != null || _checkingRetry) Center(child: TextButton(
               onPressed: () => setState(_cancelRecovery),
               child: Text(_checkingRetry

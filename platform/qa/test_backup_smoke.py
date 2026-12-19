@@ -48,6 +48,20 @@ class BackupChecks(unittest.TestCase):
         tree[1].set("text", FILE)
         self.assertIs(picker_target(tree, "file"), tree[1])
 
+    def test_export_picker_requires_the_requested_filename_in_system_ui(self):
+        tree = ET.fromstring(f"""<hierarchy>
+            <node package="com.android.documentsui" text="SAVE" enabled="true" clickable="true"/>
+            <node package="com.android.documentsui" text="tt-vpn-servers.json"
+                  class="android.widget.EditText" enabled="true"/>
+        </hierarchy>""")
+        self.assertIsNone(picker_target(tree, "save"))
+        self.assertIs(tree[0], picker_target(tree, "save", "tt-vpn-servers.json"))
+        tree[1].set("package", "other")
+        self.assertIsNone(picker_target(tree, "save", "tt-vpn-servers.json"))
+        tree[1].set("package", "com.android.documentsui")
+        tree[1].set("text", FILE)
+        self.assertIsNone(picker_target(tree, "save", "tt-vpn-servers.json"))
+
     def test_envelope_checks(self):
         fixture = b"TTVPN01\n" + bytes(range(64))
         verify_envelope(fixture)

@@ -40,7 +40,8 @@ void main() {
   late int stops, writes;
   String? saved;
   Completer<bool>? permissionResult;
-  Completer<void>? stopResult;
+  Completer<void>? stopResult, startAck;
+  late int copies;
   Completer<Map<String, String>>? pending;
   String? failure;
 
@@ -77,7 +78,8 @@ void main() {
     pauseWidget = true;
     saved = null;
     permissionResult = null;
-    stopResult = null;
+    stopResult = startAck = null;
+    copies = 0;
     enabled = true;
     failure = null;
     pending = null;
@@ -100,6 +102,10 @@ void main() {
         case 'start':
           starts++;
           if (failure != null) throw PlatformException(code: failure!);
+          if (startAck != null) {
+            await startAck!.future;
+            return null;
+          }
           status = startResult;
           return null;
         case 'stop':
@@ -110,6 +116,7 @@ void main() {
       return null;
     });
     messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'copySensitive') copies++;
       if (call.method == 'loadProfiles') return saved ?? snapshot();
       if (call.method == 'selectProfile' && call.arguments == null) {
         return pauseWidget;
@@ -612,6 +619,194 @@ void main() {
       await tester.pumpAndSettle();
       expect(stops, 0);
       await finish(tester, 2);
+    });
+  }
+
+  Future<void> openMenuItem(WidgetTester tester, String item) async {
+    await tester.tap(find.byTooltip('Импорт и экспорт'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(item));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(item));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump();
+  }
+
+  for (final item in ['Копировать JSON', 'Добавить подписку']) {
+    testWidgets('cancelling $item does not disarm the active tunnel',
+        (tester) async {
+      startResult = connected;
+      await launch(tester);
+      await openMenuItem(tester, item);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(copies + stops + writes, 0);
+      expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+      await emit(tester, networkError);
+      expect(find.textContaining('Повторная попытка 1/3'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await finish(tester, 2);
+    });
+  }
+
+  for (final background in [true, false]) {
+    testWidgets('a JSON export confirmation is scoped to the current visit (left $background)',
+        (tester) async {
+      startResult = connected;
+      await launch(tester);
+      await openMenuItem(tester, 'Копировать JSON');
+      if (background) {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+      }
+      await tester.tap(find.text('Продолжить'));
+      await tester.pumpAndSettle();
+      expect(copies, background ? 0 : 1);
+      expect(stops + writes, 0);
+      expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+      await finish(tester, 1);
+    });
+  }
+
+  for (final interrupted in [networkError, revoked, disconnected]) {
+    testWidgets('export leaves recovery up to the latest VPN state: ${interrupted["message"] ?? "stop"}',
+        (tester) async {
+      startResult = connected;
+      await launch(tester);
+      await openMenuItem(tester, 'Копировать JSON');
+      await emit(tester, interrupted);
+      await tester.pump(const Duration(seconds: 5));
+      expect(starts, 1, reason: 'Do not restart behind an open export dialog');
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(copies + stops + writes, 0);
+      await tester.pump(const Duration(seconds: 3));
+      await finish(tester, interrupted == networkError ? 2 : 1);
+    });
+  }
+
+  for (final lateError in [false, true]) {
+    testWidgets('cancel outstanding permission and ignore late response (error $lateError)',
+        (tester) async {
+      final consent = permissionResult = Completer<bool>();
+      await launch(tester, awaitingConsent: true);
+      expect(find.text('ОЖИДАНИЕ РАЗРЕШЕНИЯ VPN'), findsOneWidget);
+      await tester.tap(find.text('Отменить запуск'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+      expect(find.text('Отменить запуск'), findsNothing);
+      if (lateError) {
+        consent.completeError(PlatformException(code: 'permission_failed'));
+      } else {
+        consent.complete(true);
+      }
+      await tester.pumpAndSettle();
+      expect(stops + writes, 0);
+      await finish(tester, 0);
+    });
+  }
+
+  testWidgets('an expired permission request cannot start after return from Android',
+      (tester) async {
+    final consent = permissionResult = Completer<bool>();
+    await launch(tester, awaitingConsent: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(const Duration(seconds: 61));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+    consent.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Время ожидания разрешения истекло'), findsOneWidget);
+    await finish(tester, 0);
+  });
+
+  testWidgets('late consent for a cancelled intent cannot authorize its replacement',
+      (tester) async {
+    final old = permissionResult = Completer<bool>();
+    await launch(tester, awaitingConsent: true);
+    await tester.tap(find.text('Отменить запуск'));
+    await tester.pumpAndSettle();
+    final next = permissionResult = Completer<bool>();
+    await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(permissions, 2);
+    old.complete(true);
+    await tester.pump();
+    expect(starts, 0);
+    expect(find.text('Отменить запуск'), findsOneWidget);
+    next.complete(false);
+    await tester.pumpAndSettle();
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('native revocation releases a pending consent prompt immediately',
+      (tester) async {
+    final consent = permissionResult = Completer<bool>();
+    await launch(tester, awaitingConsent: true);
+    await emit(tester, revoked);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+    expect(find.text('ОШИБКА ПОДКЛЮЧЕНИЯ'), findsOneWidget);
+    consent.complete(true);
+    await finish(tester, 0);
+  });
+
+  testWidgets('missing start acknowledgement with unknown status never invites a second start',
+      (tester) async {
+    final consent = permissionResult = Completer<bool>();
+    final ack = startAck = Completer<void>();
+    await launch(tester, awaitingConsent: true);
+    consent.complete(true);
+    await tester.pump();
+    expect(starts, 1);
+    final read = pending = Completer<Map<String, String>>();
+    await tester.pump(const Duration(seconds: 13));
+    await tester.pump();
+    expect(pending, isNull);
+    expect(find.text('СТАТУС VPN НЕ ПОДТВЕРЖДЁН'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+    await tester.pump();
+    expect(starts, 1);
+    await emit(tester, connected);
+    read.complete(disconnected);
+    ack.completeError(PlatformException(code: 'start_failed'));
+    await tester.pumpAndSettle();
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    await finish(tester, 1);
+  });
+
+  for (final event in [connected, revoked]) {
+    testWidgets('a lost start reply cannot mask a newer ${event["state"]} event',
+        (tester) async {
+      final consent = permissionResult = Completer<bool>();
+      final ack = startAck = Completer<void>();
+      await launch(tester, awaitingConsent: true);
+      consent.complete(true);
+      await tester.pump();
+      await emit(tester, event);
+      await tester.pump(const Duration(seconds: 13));
+      await tester.pump();
+      expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+      expect(find.text(event == connected ? 'VPN ПОДКЛЮЧЁН' : 'ОШИБКА ПОДКЛЮЧЕНИЯ'),
+          findsOneWidget);
+      if (event == connected) {
+        await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+        await tester.pumpAndSettle();
+        expect(stops, 1);
+      }
+      ack.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(event == connected ? 'VPN ОТКЛЮЧЁН' : 'ОШИБКА ПОДКЛЮЧЕНИЯ'),
+          findsOneWidget);
+      await finish(tester, 1);
     });
   }
 

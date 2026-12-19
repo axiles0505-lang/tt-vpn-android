@@ -3,7 +3,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from removal_smoke import (APP, built_in_preview, confirmation, exercise, exercise_routing, expected_home,
-                           import_demo, routing_save)
+                           export_approval, export_demo, import_demo, routing_save)
 from backup_smoke import picker_target
 
 
@@ -16,10 +16,28 @@ class RemovalGuards(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 import_demo()
             with self.assertRaises(RuntimeError):
+                export_demo()
+            with self.assertRaises(RuntimeError):
                 built_in_preview()
             with self.assertRaises(RuntimeError):
                 exercise_routing()
             wait.assert_not_called()
+
+    def test_export_requires_warning_and_one_explicit_action_in_the_preview(self):
+        tree = ET.fromstring(f"""<hierarchy>
+            <node package="{APP}" text="Экспорт данных доступа"/>
+            <node package="other" text="Экспорт не шифруется."/>
+            <node package="{APP}" content-desc="Продолжить" enabled="true" clickable="true"/>
+            <node package="other" text="Продолжить" enabled="true" clickable="true"/>
+        </hierarchy>""")
+        self.assertIsNone(export_approval(tree))
+        tree[1].set("package", APP)
+        self.assertIs(export_approval(tree), tree[2])
+        tree[3].set("package", APP)
+        self.assertIsNone(export_approval(tree))
+        tree[3].set("enabled", "false")
+        tree[2].set("content-desc", "Продолжить сейчас")
+        self.assertIsNone(export_approval(tree))
 
     def test_routing_needs_correct_mode_and_unique_enabled_save(self):
         root = ET.fromstring(f"""<hierarchy>

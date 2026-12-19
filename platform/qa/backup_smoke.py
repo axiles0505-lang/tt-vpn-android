@@ -19,7 +19,7 @@ FIXTURE = "sampleonly987654"
 
 def check_device():
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("TT_BACKUP_AVD") != "tt_smoke"
-            or APP != "com.ttvpn.platform.preview47"
+            or APP != "com.ttvpn.platform.preview48"
             or not re.fullmatch(r"emulator-[0-9]+", adb("get-serialno"))
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("emu", "avd", "name").splitlines()[:1] != ["tt_smoke"]):
@@ -57,7 +57,8 @@ def picker_target(root, action, filename=FILE):
               "downloads": {"downloads", "загрузки"}}[action]
     nodes = [n for n in root.iter("node") if n.get("package") in DOCUMENTS
              and n.get("enabled") == "true"]
-    if action == "save" and not any(n.get("text") == FILE for n in nodes):
+    if action == "save" and not any(n.get("text") == filename
+                                    and n.get("class") == "android.widget.EditText" for n in nodes):
         return None
     for node in nodes:
         if not any(node.get(a, "").strip().lower() in labels for a in ("text", "content-desc")):
