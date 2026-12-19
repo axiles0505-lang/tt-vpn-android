@@ -1,5 +1,6 @@
 """Cross-channel checkout tests with a synthetic bot, bank and gateway."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from io import BytesIO
@@ -10,8 +11,9 @@ import shutil
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlencode
 from wsgiref.simple_server import make_server
 
@@ -534,6 +536,90 @@ class Trials(unittest.TestCase):
         self.buy(req="z"*20, revision=1)
         self.assertEqual(self.trial.verify(), "confirmed")
         self.assertIsNone(pair.resolve(grant))
+
+    def test_pairing_deadlines_while_waiting_for_a_sqlite_writer(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+        transaction = sessions.ledger.transaction
+        session_lifetime = timedelta(minutes=15)
+        last_second = timedelta(seconds=1)
+
+        def at_deadline(operation, value):
+            # Keep a real second writer out until the synthetic clock crosses
+            # the boundary. Do not rely on sleep or trace any bound statements.
+            entered = Event()
+
+            @contextmanager
+            def waiting():
+                entered.set()
+                with transaction() as db:
+                    yield db
+
+            with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
+                    sessions.ledger, "transaction", waiting):
+                with transaction():
+                    result = pool.submit(operation, value)
+                    self.assertTrue(entered.wait(5))
+                    self.now += last_second
+                return result.result(timeout=5)
+
+        for channel in ("web", "mini"):
+            with self.subTest(channel=channel):
+                def login():
+                    if channel == "web":
+                        return sessions.issue(ACCOUNT)[1]
+                    return self.trial.auth.exchange(self.trial.launch())
+
+                original = login()
+                self.now += session_lifetime - last_second
+                with self.assertRaises(PermissionError):
+                    at_deadline(pair.issue, original)
+
+                current = login()
+                session_end = self.now + session_lifetime
+                issued = pair.issue(current)
+                self.now = datetime.fromisoformat(issued["expires_at"]) - last_second
+                with self.assertRaises(PermissionError):
+                    at_deadline(pair.exchange, issued["code"])
+                grant = pair.exchange(pair.issue(current)["code"])
+                self.now = session_end - last_second
+                self.assertEqual(pair.resolve(grant), WEB)
+                self.assertIsNone(at_deadline(pair.resolve, grant))
+
+    def test_lost_exchange_reply_then_reopen_and_rotate_only_the_issuing_session(self):
+        self.activate_pairing()
+        sessions = self.trial.sessions
+        pair = FeedPairing(sessions)
+        web = sessions.issue(ACCOUNT)[1]
+        mini = self.trial.auth.exchange(self.trial.launch())
+        for channel, login, other in (("web", web, mini), ("mini", mini, web)):
+            with self.subTest(channel=channel):
+                independent = pair.exchange(pair.issue(other)["code"])
+                code = pair.issue(login)["code"]
+                payload = json.dumps({"code": code}).encode()
+                statuses = []
+                reply = self.trial.api(
+                    {"PATH_INFO": "/v1/device/exchange", "REQUEST_METHOD": "POST",
+                     "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(payload)),
+                     "wsgi.input": BytesIO(payload)},
+                    lambda status, headers: statuses.append(int(status[:3])))
+                self.assertEqual(statuses, [200])
+                # Keep the old response only on the test side. Recovery uses
+                # neither that response nor any information from the app.
+                undelivered = json.loads(b"".join(reply))["token"]
+                reopened = FeedPairing(DeviceSessions(SQLiteLedger(self.path), self.trial.clock, 20))
+                with self.assertRaises(PermissionError):
+                    reopened.exchange(code)
+                self.assertEqual(reopened.resolve(undelivered), WEB)
+                fresh = reopened.issue(login)["code"]
+                self.assertIsNone(pair.resolve(undelivered))
+                self.assertEqual(pair.resolve(independent), WEB)
+                received = pair.exchange(fresh)
+                self.assertEqual(reopened.resolve(received), WEB)
+                self.assertIsNone(self.trial.auth.resolve(received))
+                with self.assertRaises(PermissionError):
+                    pair.exchange(fresh)
 
     def test_pairing_single_use_rotation_expiry_and_restore(self):
         self.activate_pairing()
