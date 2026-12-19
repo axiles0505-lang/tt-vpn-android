@@ -81,8 +81,25 @@ jobs:
           mkdir -p "$GRADLE_USER_HOME/init.d"
           cp tool/flutter-plugin-repositories.gradle "$GRADLE_USER_HOME/init.d/tt-flutter.gradle"
           echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
-          bash android/gradlew --no-daemon --console=plain -p "$FLUTTER_ROOT/packages/flutter_tools/gradle" help | tee "$RUNNER_TEMP/tt-classpath.log"
-          grep -F 'TT: configured Flutter plugin repositories' "$RUNNER_TEMP/tt-classpath.log"
+          log="$RUNNER_TEMP/tt-classpath.log"
+          marker='TT: configured Flutter plugin repositories'
+          probe=(bash android/gradlew --no-daemon --console=plain -p "$FLUTTER_ROOT/packages/flutter_tools/gradle" help)
+          if "${probe[@]}" 2>&1 | tee "$log"; then
+            grep -Fq "$marker" "$log"
+          else
+            status=$?
+            # One fresh lookup of the pinned plugin only. Do not retry
+            # integrity errors, change repositories or replay an APK build.
+            if ! grep -Fq "$marker" "$log" ||
+               ! grep -Fq "could not resolve plugin artifact 'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:6.4.2'" "$log" ||
+               grep -Eiq 'certificate|PKIX|SSLHandshake|checksum|verification failed|signature|permission denied|access denied|unauthorized|forbidden|HTTP (401|403)' "$log"; then
+              exit "$status"
+            fi
+            echo "Retrying the pinned Kotlin DSL lookup once in 10 seconds"
+            sleep 10
+            "${probe[@]}" --refresh-dependencies 2>&1 | tee "$log"
+            grep -Fq "$marker" "$log"
+          fi
       - name: Android native core
         if: matrix.platform == 'android'
         run: dart run sing_box_flutter build --target android --android-abis arm64-v8a,x86_64
@@ -106,7 +123,7 @@ jobs:
           print("Live VPN traffic counters unavailable on pinned native core")
           PY
       - name: Android optimized release-mode development APK
-        run: flutter build apk --no-pub --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview48
+        run: flutter build apk --no-pub --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview49
       - name: Verify APK contents and size
         shell: bash
         run: |
@@ -149,8 +166,8 @@ jobs:
           test -x "$apksigner"
           apk=build/app/outputs/flutter-apk/app-release.apk
           "$(dirname "$apksigner")/aapt" dump badging "$apk" > /tmp/tt-apk-badging.txt
-          grep -F "package: name='com.ttvpn.platform.preview48'" /tmp/tt-apk-badging.txt
-          grep -F "application-label:'TT VPN Test 48'" /tmp/tt-apk-badging.txt
+          grep -F "package: name='com.ttvpn.platform.preview49'" /tmp/tt-apk-badging.txt
+          grep -F "application-label:'TT VPN Test 49'" /tmp/tt-apk-badging.txt
           sha256sum "$apk" >> apk-size-report.txt
           "$apksigner" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
@@ -169,7 +186,7 @@ jobs:
           TT_CI_X64: '1'
         run: |
           set -euo pipefail
-          flutter build apk --no-pub --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview48
+          flutter build apk --no-pub --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview49
           apk=build/app/outputs/flutter-apk/app-release.apk
           sha256sum "$apk" > emulator.sha256
           python - <<'PY'

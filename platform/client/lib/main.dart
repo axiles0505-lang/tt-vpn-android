@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.12 · TEST 48';
+const _version = '0.15.13 · TEST 49';
 
 void main() => runApp(const TTApp());
 
@@ -340,6 +340,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!_foreground && wasForeground && mounted) {
       setState(() {
         _foregroundEpoch++;
+        _stopRefresh();
         _stopTraffic();
         _probeEpoch++;
         _probe = null;
@@ -838,10 +839,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
     var streamFailed = false;
     _events = _vpn.status.listen((value) {
+      // An unsolicited event supersedes the revision captured at download.
+      // The refresh's own final status read does not come through this listener.
+      _stopRefresh();
       _applyStatus(value);
     }, onError: (Object _) {
       if (mounted) setState(() {
         streamFailed = true;
+        _stopRefresh();
         _nativeStatusRevision++;
         _cancelPermissionRequest();
         _ready = false;
@@ -885,7 +890,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   // Persist the entire candidate before publishing any change to the library.
   Future<bool> _commitLibrary(ProfileLibrary staged, {SubscriptionCatalog? sources,
-      bool reset = false, bool Function()? allowed, _TunnelSettings? settings}) async {
+      bool reset = false, bool Function()? allowed, _TunnelSettings? settings,
+      VoidCallback? beforeWrite}) async {
     final revision = _nativeStatusRevision;
     final epoch = _foregroundEpoch;
     final save = _saveRevision;
@@ -910,11 +916,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!current()) return false;
     _applyStatus(status);
     if (!_idle || !_ready) return false;
+    beforeWrite?.call();
     await _saveProfiles(staged: staged, stagedSources: sources, reset: reset, settings: settings);
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview48';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview49';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1483,27 +1490,33 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     unawaited(_run(() => _refreshAll(due)));
   }
 
-  Future<void> _refreshSavedSubscription(SavedSubscription source) async {
+  Future<({int added, int skipped})?> _refreshSavedSubscription(SavedSubscription source) async {
     if (!mounted || !_subscriptions.isCurrent(source) || !_foreground || !_idle ||
-        !_ready || _storeFailed || _writeFailed || _resumeStatusUnconfirmed) return;
+        !_ready || _storeFailed || _writeFailed || _resumeStatusUnconfirmed) return null;
     final revision = _nativeStatusRevision;
     final epoch = _foregroundEpoch;
     final attempted = source.attempted(DateTime.now().toUtc());
-    if (!await _saveSource(source, attempted)) return;
+    if (!await _saveSource(source, attempted)) return null;
     final save = _saveRevision;
     bool current() => _canManageSubscriptions && _foreground && _idle &&
         epoch == _foregroundEpoch &&
         !_writeFailed && !_resumeStatusUnconfirmed && revision == _nativeStatusRevision &&
         save == _saveRevision && _subscriptions.isCurrent(attempted) &&
-        (_refreshProgress == null || !_cancelRefresh);
-    if (!current()) return;
+        !_cancelRefresh;
+    if (!current()) return null;
     try {
-      final batch = await fetchSubscriptionBatch(source.uri);
-      if (!current()) return;
+      final stop = _refreshRead = Completer<void>();
+      final SubscriptionBatch batch;
+      try {
+        batch = await fetchSubscriptionBatch(source.uri, cancelled: stop.future);
+      } finally {
+        _refreshRead = null;
+      }
+      if (!current()) return null;
       final accepted = <LocalProfile>[];
       var skipped = batch.skipped;
       for (final profile in batch.profiles) {
-        if (!current()) return;
+        if (!current()) return null;
         try {
           checkProfileSafety(profile.config);
           await _vpn.checkConfig(profile.config).timeout(const Duration(seconds: 5));
@@ -1513,7 +1526,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           rethrow;
         } catch (_) { skipped++; }
       }
-      if (!current()) return;
+      if (!current()) return null;
       if (accepted.isEmpty) throw StateError('No validated profiles');
       final staged = _profiles.fork();
       final added = staged.addBatch(accepted);
@@ -1522,19 +1535,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         attempted.succeeded(DateTime.now().toUtc(), usage: batch.usage),
         staged.items.where((p) => configs.contains(p.config)), complete: skipped == 0);
       try {
-        if (!await _commitLibrary(staged, sources: sources, allowed: current)) return;
+        if (!await _commitLibrary(staged, sources: sources, allowed: current,
+            beforeWrite: () => setState(() => _refreshSaving = true))) return null;
       } catch (_) {
-        if (_refreshProgress != null) _cancelRefresh = true;
+        _cancelRefresh = true;
         _showNotice(tt('Обновление не сохранено. Проверьте хранилище и состояние VPN.',
             'Refresh not saved. Check storage and VPN status.'));
-        return;
+        return null;
       }
-      if (mounted) setState(() => _message = tt(
-          'Обновлено: новых $added, пропущено $skipped. Старые серверы сохранены.',
-          'Refreshed: $added new, $skipped skipped. Existing servers retained.'));
+      return (added: added, skipped: skipped);
     } catch (_) {
-      if (mounted) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
+      if (current()) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
         'Subscription refresh failed. Existing servers retained; check source availability and library capacity.'));
+      return null;
     }
   }
 
@@ -1625,32 +1638,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   bool _cancelRefresh = false;
+  bool _refreshSaving = false;
   String? _refreshProgress;
+  Completer<void>? _refreshRead;
+
+  void _stopRefresh() {
+    if (_refreshProgress == null || _cancelRefresh) return;
+    _cancelRefresh = true;
+    _refreshRead?.complete();
+  }
 
   Future<void> _refreshAll(List<SavedSubscription> sources) async {
     _cancelRefresh = false;
-    var updated = 0;
-    var attempted = 0;
+    var updated = 0, partial = 0, added = 0, skipped = 0;
     try {
-      for (final source in sources) {
+      for (final (index, source) in sources.indexed) {
         if (!mounted || !_foreground || !_idle || !_ready || _storeFailed ||
             _writeFailed || _cancelRefresh || _resumeStatusUnconfirmed) break;
         if (!_subscriptions.isCurrent(source)) continue;
-        attempted++;
-        setState(() => _refreshProgress = tt('Обновление $attempted из ${sources.length}',
-            'Refreshing $attempted of ${sources.length}'));
-        await _refreshSavedSubscription(source);
+        setState(() {
+          _refreshSaving = false;
+          _refreshProgress = tt('Обновление ${index + 1} из ${sources.length}',
+              'Refreshing ${index + 1} of ${sources.length}');
+        });
+        final result = await _refreshSavedSubscription(source);
         if (!mounted) return;
-        final result = _subscriptions.get(source.uri);
-        if (result != null && result.lastSuccess != null &&
-            result.lastSuccess != source.lastSuccess && !_writeFailed) updated++;
+        if (result == null) continue;
+        updated++;
+        if (result.skipped > 0) partial++;
+        added += result.added;
+        skipped += result.skipped;
       }
     } finally {
       if (mounted) setState(() {
         _refreshProgress = null;
-        if (!_writeFailed) {
-          _message = tt('Обновлено $updated из ${sources.length}. Без обновления ${sources.length - updated}.',
-              'Updated $updated of ${sources.length}. Unchanged ${sources.length - updated}.');
+        _refreshSaving = false;
+        // Never replace a storage or engine error with a successful summary.
+        if (_writeFailed || !_ready || (_cancelRefresh && _message.isNotEmpty)) return;
+        if (_cancelRefresh && updated < sources.length) {
+          _message = tt('Обновление остановлено. Сохранено $updated из ${sources.length}.',
+              'Refresh stopped. Saved $updated of ${sources.length}.');
+        } else if (sources.length == 1) {
+          if (updated == 1) {
+            _message = partial == 0
+                ? tt('Обновлено. Новых серверов — $added. Старые серверы сохранены.',
+                    'Refreshed. New servers: $added. Existing servers retained.')
+                : tt('Обновлено частично. Новых серверов — $added, пропущено — $skipped. Прежние серверы остались в группе.',
+                    'Partially refreshed. Added $added, skipped $skipped. Previous group members retained.');
+          } else if (_message.isEmpty) {
+            _message = tt('Обновление не завершено. Прежние серверы сохранены.',
+                'Refresh incomplete. Existing servers retained.');
+          }
+        } else {
+          _message = tt('Полностью обновлено ${updated - partial} из ${sources.length}. Частично — $partial. Без обновления — ${sources.length - updated}.',
+              'Fully updated ${updated - partial} of ${sources.length}. Partial: $partial. Unchanged: ${sources.length - updated}.');
         }
       });
     }
@@ -1814,7 +1855,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           IconButton(icon: const Icon(Icons.speed), tooltip: tt('TCP-проверка серверов', 'Server TCP test'),
             onPressed: _ready && !_busy && _idle && members.isNotEmpty ? () => _openTcpTests(members) : null),
           IconButton(icon: const Icon(Icons.refresh), tooltip: tt('Обновить', 'Refresh'),
-            onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ? () => _run(() => _refreshSavedSubscription(source)) : null),
+            onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ? () => _run(() => _refreshAll([source])) : null),
           IconButton(icon: const Icon(Icons.edit_outlined), tooltip: tt('Редактировать', 'Edit'),
             onPressed: _busy || _storeFailed || _writeFailed || !_idle ? null : () => _run(() => _editSubscription(source))),
           IconButton(icon: const Icon(Icons.qr_code), tooltip: tt('QR подписки', 'Subscription QR'),
@@ -2309,6 +2350,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopRefresh();
     _cancelPermissionRequest();
     _finishPermissionWait();
     _stopTraffic();
@@ -2430,8 +2472,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           actions: [TextButton(onPressed: _busy ? null : () => _run(() => _saveProfiles()),
             child: Text(tt('Повторить', 'Retry')))]),
         if (_refreshProgress != null) ListTile(
-          title: Text(_refreshProgress!), trailing: TextButton(
-            onPressed: _cancelRefresh ? null : () => setState(() => _cancelRefresh = true),
+          title: Semantics(liveRegion: true, child: Text(_refreshSaving
+              ? tt('Сохранение серверов…', 'Saving servers…')
+              : _cancelRefresh ? tt('Остановка…', 'Stopping…') : _refreshProgress!)),
+          trailing: _refreshSaving ? null : TextButton(
+            onPressed: _cancelRefresh ? null : () => setState(_stopRefresh),
             child: Text(tt('Стоп', 'Stop')))),
         Expanded(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),

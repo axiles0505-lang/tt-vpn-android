@@ -10,10 +10,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/main.dart';
 import 'package:tt_vpn/subscription.dart';
 import 'package:tt_vpn/subscription_batch.dart';
+import 'package:tt_vpn/subscription_import.dart';
 import 'package:tt_vpn/subscription_usage.dart';
 
 class _Headers extends Fake implements HttpHeaders {
-  _Headers({this.expired = false});
+  _Headers({this.expired = false, this.metadata = const {}});
+  final Map<String, List<String>> metadata;
   final bool expired;
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {}
@@ -22,24 +24,31 @@ class _Headers extends Fake implements HttpHeaders {
   List<String>? operator [](String name) => name == 'subscription-userinfo'
       ? [expired ? 'upload=49; download=2; total=50; expire=1'
                  : 'upload=1; download=2; total=50']
-      : null;
+      : metadata[name];
 }
 
 class _Reply extends Stream<List<int>> implements HttpClientResponse {
-  _Reply(this.statusCode, this.body, {bool expired = false})
-      : headers = _Headers(expired: expired);
+  _Reply(this.statusCode, this.body,
+      {this.stream, bool expired = false, Map<String, List<String>> metadata = const {}})
+      : headers = _Headers(expired: expired, metadata: metadata);
   @override
   final int statusCode;
   final String body;
+  final Stream<List<int>>? stream;
   @override
   final _Headers headers;
+  @override
+  HttpClientResponseCompressionState get compressionState =>
+      headers['content-encoding']?.single == 'gzip'
+          ? HttpClientResponseCompressionState.decompressed
+          : HttpClientResponseCompressionState.notCompressed;
   @override
   StreamSubscription<List<int>> listen(
     void Function(List<int>)? onData, {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
-  }) => Stream.value(utf8.encode(body)).listen(
+  }) => (stream ?? Stream.value(utf8.encode(body))).listen(
     onData,
     onError: onError,
     onDone: onDone,
@@ -57,13 +66,18 @@ class _Request extends Fake implements HttpClientRequest {
   @override
   bool followRedirects = true;
   @override
-  Future<HttpClientResponse> close() => reply;
+  Future<HttpClientResponse> close() {
+    sent = true;
+    return reply;
+  }
+  bool sent = false;
 }
 
 class _Client extends Fake implements HttpClient {
   final requested = <Uri>[];
   final reply = Completer<HttpClientResponse>();
   late _Request request;
+  Completer<void>? resolving;
   @override
   Duration? connectionTimeout;
   @override
@@ -72,16 +86,30 @@ class _Client extends Fake implements HttpClient {
     if (url.host != 'unit.invalid' || requested.length != 1) {
       throw StateError('Unexpected HTTP request');
     }
+    if (resolving != null) await resolving!.future;
     return request = _Request(reply.future);
   }
 
   @override
-  void close({bool force = false}) {}
+  void close({bool force = false}) {
+    if (force) forcedCloses++;
+  }
+
+  int forcedCloses = 0;
 }
 
 enum _Refresh {
   complete,
   partial,
+  truncatedAtRecord,
+  rangedResponse,
+  decompressed,
+  manualStopRetry,
+  manualResume,
+  disposeDuringRefresh,
+  stopDuringSecond,
+  mixedResults,
+  pendingWrite,
   coreRejectsOne,
   coreTimeout,
   expiredAndExhausted,
@@ -140,16 +168,77 @@ void main() {
     expect(usage?.expiry, states[4].expiresAt);
   });
 
+  final endpoint = Uri.parse('https://unit.invalid/sub/0');
+  test('stop during connection setup never sends a late request', () async {
+    final client = _Client()..resolving = Completer<void>();
+    final stop = Completer<void>();
+    await HttpOverrides.runZoned(() async {
+      final result = fetchSubscriptionBatch(endpoint, cancelled: stop.future);
+      expect(client.requested, [endpoint]);
+      stop.complete();
+      await expectLater(result, throwsA(isA<HttpException>()));
+      expect(client.forcedCloses, 1);
+      client.resolving!.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(client.request.sent, isFalse);
+    }, createHttpClient: (_) => client);
+  });
+
+  test('cancelling a stalled body ignores late transport errors', () async {
+    final client = _Client();
+    final stop = Completer<void>();
+    final listening = Completer<void>();
+    final body = StreamController<List<int>>(onListen: listening.complete);
+    client.reply.complete(_Reply(200, '', stream: body.stream));
+    await HttpOverrides.runZoned(() async {
+      final result = fetchSubscriptionBatch(endpoint, cancelled: stop.future);
+      await listening.future;
+      body.add(utf8.encode(link));
+      stop.complete();
+      await expectLater(result, throwsA(isA<HttpException>()));
+      expect(client.forcedCloses, 1);
+      body.addError(const HttpException('synthetic disconnect'));
+      await body.close();
+    }, createHttpClient: (_) => client);
+  });
+
+  test('length is measured in bytes and ambiguous metadata cannot retire servers', () async {
+    const body = 'hy2://synthetic@delta.invalid:443#Пример';
+    final size = utf8.encode(body).length;
+    for (final lengths in [
+      ['$size'], ['$size', '$size'], ['${body.length}'], ['-1'], ['bad'], ['0']
+    ]) {
+      final client = _Client();
+      client.reply.complete(_Reply(200, body, metadata: {'content-length': lengths}));
+      await HttpOverrides.runZoned(() async {
+        final response = fetchSubscriptionBatch(endpoint);
+        if (lengths.length == 1 && lengths.single == '$size') {
+          expect((await response).profiles.single.label, 'Пример');
+        } else {
+          await expectLater(response, throwsA(isA<HttpException>()));
+        }
+        expect(client.forcedCloses, 1);
+      }, createHttpClient: (_) => client);
+    }
+  });
+
   for (final scenario in _Refresh.values) {
     testWidgets(
-      'first automatic subscription refresh after 0.14.3: ${scenario.name}',
+      'subscription refresh after 0.14.3: ${scenario.name}',
       (tester) async {
         final client = _Client();
+        final nextClient = _Client();
+        var clients = 0;
+        final manualFirst = scenario == _Refresh.manualStopRetry ||
+            scenario == _Refresh.manualResume;
         final original = jsonDecode(fixture);
         final groups = original['subscriptions'] as List;
-        groups.first['source']['autoRefresh'] = true;
+        final manualAfterDisconnect = scenario == _Refresh.manualResume;
+        final multiple = scenario == _Refresh.stopDuringSecond ||
+            scenario == _Refresh.mixedResults;
+        groups.first['source']['autoRefresh'] = !manualFirst || manualAfterDisconnect;
         groups.first['source']['lastAttempt'] = null;
-        if (scenario == _Refresh.stopBatch) {
+        if (scenario == _Refresh.stopBatch || multiple) {
           groups.last['source']['autoRefresh'] = true;
           groups.last['source']['lastAttempt'] = null;
         }
@@ -158,7 +247,8 @@ void main() {
         var checked = 0;
         final delayedCheck = Completer<void>();
         var starts = 0;
-        var state = 'disconnected';
+        var state = manualAfterDisconnect ? 'connected' : 'disconnected';
+        final delayedWrite = Completer<void>();
         Completer<Map<String, String>>? pendingStatus;
         Completer<Map<String, String>>? staleRead;
         Completer<void>? profileCleared;
@@ -191,6 +281,7 @@ void main() {
               return false;
             }
             if (attemptedWrites == 2) {
+              if (scenario == _Refresh.pendingWrite) await delayedWrite.future;
               if (scenario == _Refresh.storageRefused) return false;
               if (scenario == _Refresh.storageError) {
                 throw PlatformException(code: 'profile_storage');
@@ -248,22 +339,57 @@ void main() {
             await tester.pumpWidget(const SizedBox.shrink());
             return;
           }
+          if (manualFirst) {
+            await tester.pumpAndSettle();
+            expect(client.requested, isEmpty);
+            if (manualAfterDisconnect) {
+              // This source is overdue but opening with an active VPN
+              // suppresses the initial automatic refresh.
+              state = 'disconnected';
+              await messenger.handlePlatformMessage(
+                events.name,
+                events.codec.encodeSuccessEnvelope({'type': 'status', 'state': state}),
+                null,
+              );
+              await tester.pumpAndSettle();
+            }
+            await tester.tap(find.byIcon(Icons.layers_outlined).last);
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Source 0'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.byTooltip('Обновить'));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+          }
           expect(client.requested, [Uri.parse('https://unit.invalid/sub/0')]);
           expect(client.request.followRedirects, isFalse);
           expect(jsonDecode(stored)['library'], original['library']);
-          await tester.tap(find.byIcon(Icons.layers_outlined).last);
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 450));
+          if (scenario == _Refresh.disposeDuringRefresh) {
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            expect(client.forcedCloses, 1);
+            client.reply.complete(_Reply(200, link));
+            await tester.pump();
+            expect(checked, 0);
+            expect(attemptedWrites, 1);
+            expect(jsonDecode(stored)['library'], original['library']);
+            return;
+          }
+          if (!manualFirst) {
+            await tester.tap(find.byIcon(Icons.layers_outlined).last);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 450));
+            await tester.tap(find.text('Source 0'));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+          }
           final refresh = find.widgetWithText(TextButton, 'Обновить все');
           expect(refresh, findsNothing);
-          await tester.tap(find.text('Source 0'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 350));
           final manual = find.widgetWithIcon(IconButton, Icons.refresh);
           expect(tester.widget<IconButton>(manual).onPressed, isNull);
           await tester.tap(manual);
           await tester.pump();
-          if (scenario == _Refresh.stopBatch) {
+          if (scenario == _Refresh.stopBatch || scenario == _Refresh.manualStopRetry) {
             await tester.tap(find.text('Стоп'));
             await tester.pump();
           }
@@ -285,11 +411,53 @@ void main() {
             await tester.pumpAndSettle();
             expect(tester.widget<TextButton>(refresh).enabled, isTrue);
           }
-          if (scenario == _Refresh.backgroundRoundTrip) {
+          if (scenario == _Refresh.backgroundRoundTrip || scenario == _Refresh.manualResume) {
             tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
             await tester.pump();
             tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
             await tester.pump();
+          }
+          if (manualFirst || scenario == _Refresh.backgroundRoundTrip ||
+              scenario == _Refresh.stopBatch || scenario == _Refresh.vpnStarted) {
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+            expect(client.forcedCloses, 1, reason: 'release the request before any response');
+            expect(find.text('Стоп'), findsNothing);
+            expect(attemptedWrites, 1);
+            expect(checked, 0);
+            expect(clients, 1);
+          }
+          if (manualFirst) {
+            // Retry before the discarded response arrives. The first request
+            // must neither commit its result nor dismiss the new progress UI.
+            expect(tester.widget<IconButton>(manual).onPressed, isNotNull);
+            await tester.tap(manual);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+            expect(nextClient.requested, client.requested);
+            expect(attemptedWrites, 2);
+            client.reply.complete(_Reply(200, second));
+            await tester.pump();
+            expect(checked, 0);
+            expect(find.text('Стоп'), findsOneWidget);
+            expect(nextClient.forcedCloses, 0);
+            nextClient.reply.complete(_Reply(200, link));
+            await tester.pumpAndSettle();
+            expect(nextClient.forcedCloses, 1);
+            expect(checked, 1);
+            expect(attemptedWrites, 3);
+            expect(clients, 2);
+            expect(starts, 0);
+            final data = jsonDecode(stored);
+            final library = data['library'];
+            expect(library['selected'], original['library']['selected']);
+            expect(library['items'].take(3).toList(), original['library']['items']);
+            expect(library['items'], hasLength(4));
+            expect(library['items'].last['label'], 'Delta');
+            expect(data['subscriptions'].first['members'], [3]);
+            expect(data['subscriptions'].last, groups.last);
+            await tester.pumpWidget(const SizedBox.shrink());
+            return;
           }
           final waitForCommit = scenario == _Refresh.staleNativeStatus ||
               scenario == _Refresh.cancelAtCommit;
@@ -300,11 +468,68 @@ void main() {
           client.reply.complete(switch (scenario) {
             _Refresh.coreRejectsOne || _Refresh.coreTimeout => _Reply(200, '$link\n$second'),
             _Refresh.expiredAndExhausted => _Reply(200, link, expired: true),
-            _Refresh.partial => _Reply(200, '$link\ninvalid-record'),
+            _Refresh.partial || _Refresh.mixedResults => _Reply(200, '$link\ninvalid-record'),
+            _Refresh.truncatedAtRecord => _Reply(200, link, metadata: {
+              'content-length': ['${utf8.encode(link).length + 100}'],
+            }),
+            _Refresh.rangedResponse => _Reply(200, link, metadata: {
+              'content-range': ['bytes 0-19/120'],
+            }),
+            _Refresh.decompressed => _Reply(200, link, metadata: {
+              'content-encoding': ['gzip'],
+              'content-length': ['130'],
+            }),
             _Refresh.unavailable => _Reply(503, link),
             _Refresh.invalid => _Reply(200, 'not-a-subscription'),
             _ => _Reply(200, link),
           });
+          if (multiple || scenario == _Refresh.pendingWrite) {
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+            if (multiple) {
+              expect(clients, 2);
+              expect(nextClient.requested, [Uri.parse(groups.last['source']['url'])]);
+              expect(find.text('Обновление 2 из 2'), findsOneWidget);
+              if (scenario == _Refresh.stopDuringSecond) {
+                await tester.tap(find.text('Стоп'));
+                await tester.pump();
+                expect(nextClient.forcedCloses, 1);
+              }
+              nextClient.reply.complete(_Reply(200, second));
+            } else {
+              expect(find.text('Сохранение серверов…'), findsOneWidget);
+              expect(find.text('Стоп'), findsNothing);
+              expect(jsonDecode(stored)['library'], original['library']);
+              delayedWrite.complete();
+            }
+            await tester.pumpAndSettle();
+            final snapshot = jsonDecode(stored);
+            final library = snapshot['library'];
+            final groupsAfter = snapshot['subscriptions'];
+            expect(library['selected'], original['library']['selected']);
+            expect(library['items'].take(3).toList(), original['library']['items']);
+            if (scenario == _Refresh.mixedResults) {
+              expect(library['items'], hasLength(5));
+              expect(groupsAfter.first['members'], unorderedEquals([0, 1, 3]));
+              expect(groupsAfter.last['members'], [4]);
+              expect(find.textContaining('Полностью обновлено 1 из 2. Частично — 1.'), findsOneWidget);
+              expect(attemptedWrites, 4);
+            } else {
+              expect(library['items'], hasLength(4));
+              expect(groupsAfter.first['members'], [3]);
+              expect(groupsAfter.last['members'], groups.last['members']);
+              if (scenario == _Refresh.stopDuringSecond) {
+                expect(find.textContaining('Сохранено 1 из 2.'), findsOneWidget);
+                expect(attemptedWrites, 3);
+              } else {
+                expect(groupsAfter.last, groups.last);
+                expect(attemptedWrites, 2);
+              }
+            }
+            expect(starts, 0);
+            await tester.pumpWidget(const SizedBox.shrink());
+            return;
+          }
           if (scenario == _Refresh.coreTimeout) {
             await tester.pump();
             expect(checked, 2);
@@ -353,6 +578,13 @@ void main() {
           expect(after.first['source']['lastAttempt'], isNotNull);
           if (scenario == _Refresh.backgroundRoundTrip) expect(checked, 0);
           if (scenario == _Refresh.coreRejectsOne) expect(checked, 2);
+          if (scenario == _Refresh.partial || scenario == _Refresh.coreRejectsOne) {
+            expect(find.textContaining('Обновлено частично'), findsOneWidget);
+          }
+          if (scenario == _Refresh.truncatedAtRecord || scenario == _Refresh.rangedResponse) {
+            expect(checked, 0);
+            expect(attemptedWrites, 1);
+          }
           if (scenario == _Refresh.expiredAndExhausted) {
             expect(find.text('Срок подписки истёк'), findsOneWidget);
             expect(find.text('Лимит трафика исчерпан'), findsOneWidget);
@@ -372,6 +604,8 @@ void main() {
               scenario == _Refresh.backgroundRoundTrip ||
               failedWrite ||
               scenario == _Refresh.cancelAtCommit ||
+              scenario == _Refresh.truncatedAtRecord ||
+              scenario == _Refresh.rangedResponse ||
               scenario == _Refresh.unavailable ||
               scenario == _Refresh.invalid ||
               scenario == _Refresh.stopBatch ||
@@ -428,7 +662,7 @@ void main() {
             expect(starts, 0);
             await tester.pumpWidget(const SizedBox.shrink());
           }
-        }, createHttpClient: (_) => client);
+        }, createHttpClient: (_) => ++clients == 1 ? client : nextClient);
       },
     );
   }
