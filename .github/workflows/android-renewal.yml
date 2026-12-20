@@ -1,0 +1,101 @@
+name: TT Android filtered renewal on loopback HTTPS
+on:
+  push:
+    branches: [tt-vpn-android-rc]
+    paths:
+      - '.github/workflows/android-renewal.yml'
+      - 'platform/compatibility/android_renewal/**'
+      - 'platform/compatibility/profiles-0.14.3.json'
+      - 'platform/client/lib/main.dart'
+      - 'platform/client/lib/*subscription*.dart'
+      - 'platform/client/tool/android_widget.py'
+      - 'platform/client/tool/prepare_host.py'
+      - 'platform/client/pubspec.lock'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tt-android-renewal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  renewal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      TT_PREVIEW: '1'
+      TT_CI_X64: '1'
+      QA: ../compatibility/android_renewal
+    defaults:
+      run:
+        working-directory: platform/client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B "$QA/test_provider.py"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare the disposable x64 host with a separate application ID
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          python tool/install_build_sdk.py "$sdkmanager" "$ANDROID_HOME"
+          python tool/prepare_host.py android
+          python tool/fetch_packages.py
+          flutter test --no-pub "$QA/entry_test.dart"
+          python tool/patch_widget_runtime.py
+          python -B "$QA/prepare.py"
+          export GRADLE_USER_HOME="$RUNNER_TEMP/tt-gradle"
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          cp tool/flutter-plugin-repositories.gradle "$GRADLE_USER_HOME/init.d/tt-flutter.gradle"
+          echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+      - name: Build the native x64 engine
+        run: dart run sing_box_flutter build --target android --android-abis x86_64
+      - name: Compile QA entry with a one-use public certificate and verify package
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/renewal"
+          mkdir "$dir"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+            -addext 'subjectAltName=IP:127.0.0.1' -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+          printf '{"TT_QA_CERT":"%s"}' "$(base64 -w0 "$dir/cert.pem")" > "$dir/public.json"
+          flutter build apk --no-pub --release --target-platform android-x64 -t tool/renewal_qa.dart \
+            --dart-define=TT_APP_ID=com.ttvpn.platform.renewalqa --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false \
+            --dart-define-from-file="$dir/public.json"
+          apk="$dir/qa.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" > "$dir/metadata"
+          grep -F "package: name='com.ttvpn.platform.renewalqa' " "$dir/metadata"
+          grep -F "application-label:'TT Renewal QA'" "$dir/metadata"
+          grep -E "^native-code: 'x86_64'[[:space:]]*$" "$dir/metadata"
+          unzip -Z1 "$apk" > "$dir/entries"
+          for lib in libapp.so libbox.so libflutter.so; do grep -Fx "lib/x86_64/$lib" "$dir/entries"; done
+          bash android/gradlew --stop
+          flutter clean
+      - name: Install Android 15 and start a fresh emulator
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          bash ../qa/install_emulator_sdk.sh
+          if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          bash ../qa/start_avd.sh
+      - name: Interrupt the automatic read and the second visible source, then verify recovery
+        run: python -B "$QA/exercise.py" "$RUNNER_TEMP/renewal/qa.apk" "$RUNNER_TEMP/renewal"
+      - name: Discard the test device and temporary TLS material
+        if: always()
+        run: |
+          adb emu kill || true
+          rm -f "$RUNNER_TEMP/renewal/key.pem" "$RUNNER_TEMP/renewal/qa.apk"

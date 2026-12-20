@@ -1,0 +1,125 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/subscription_import.dart';
+
+import '../loopback_https.dart';
+import 'entry.dart' as qa;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'QA only connects to authenticated loopback at the approved origin',
+    () async {
+      final (server, trust) = await openLocalHttps();
+      addTearDown(() => server.close(force: true));
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        request.response.write(
+          '{"remarks":"Delta","outbounds":[{"protocol":"hysteria",'
+          '"settings":{"address":"delta.invalid","version":2,"port":443},'
+          '"streamSettings":{"network":"hysteria","security":"tls",'
+          '"hysteriaSettings":{"version":2,"auth":"synthetic"},'
+          '"tlsSettings":{"serverName":"delta.invalid","alpn":["h3"]}}}]}',
+        );
+        await request.response.close();
+      });
+      final url = Uri.https('127.0.0.1', '/first');
+      await HttpOverrides.runWithHttpOverrides(
+        () async {
+          await expectLater(
+            fetchSubscriptionBatch(url),
+            throwsA(isA<HandshakeException>()),
+          );
+        },
+        qa.LoopbackOnly(SecurityContext(withTrustedRoots: false), server.port),
+      );
+      await HttpOverrides.runWithHttpOverrides(() async {
+        for (final other in [
+          Uri.https('other.invalid', '/first'),
+          url.replace(query: 'bad'),
+        ]) {
+          await expectLater(
+            fetchSubscriptionBatch(other),
+            throwsA(isA<StateError>()),
+          );
+        }
+        final data = await fetchSubscriptionBatch(url);
+        expect(data.profiles.single.label, 'Delta');
+        expect(data.skipped, 0);
+      }, qa.LoopbackOnly(trust, server.port));
+      expect(requests, 1);
+    },
+  );
+
+  test(
+    'cold checks never re-seed, hide damage or accept an incomplete membership',
+    () async {
+      const bridge = MethodChannel('com.ttvpn.platform/widget');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      String? stored;
+      var writes = 0;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method == 'loadProfiles') return stored;
+        if (call.method == 'saveProfiles') {
+          writes++;
+          stored = call.arguments as String;
+          return true;
+        }
+        throw StateError('Unexpected bridge call');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      final seed = jsonDecode(
+        File('../compatibility/profiles-0.14.3.json').readAsStringSync(),
+      );
+      final groups = seed['subscriptions'] as List;
+      groups.add(jsonDecode(jsonEncode(groups.last)));
+      final test = {
+        'phase': 'empty',
+        'seed': seed,
+        'terms': [1, 2],
+      };
+      await qa.prepareStore(test);
+      await expectLater(qa.prepareStore(test), throwsStateError);
+      final state = jsonDecode(stored!);
+      final sources = state['subscriptions'];
+      final items = state['library']['items'];
+      test['phase'] = 'background';
+      await expectLater(qa.prepareStore(test), throwsStateError);
+      sources[1]['source']['lastAttempt'] = '2026-01-02T00:00:00.000Z';
+      stored = jsonEncode(state);
+      await qa.prepareStore(test);
+
+      for (final i in [0, 1]) {
+        test['phase'] = i == 0 ? 'stopped' : 'complete';
+        final source = sources[i]['source'];
+        source['lastAttempt'] = source['lastSuccess'] =
+            '2026-01-03T00:00:00.000Z';
+        source['usage']['expire'] = i + 1;
+        items.add({'label': i == 0 ? 'Delta' : 'Epsilon'});
+        stored = jsonEncode(state);
+        await expectLater(qa.prepareStore(test), throwsStateError);
+        sources[i]['members'] = [3 + i];
+        stored = jsonEncode(state);
+        await qa.prepareStore(test);
+      }
+      for (final mutate in <void Function(dynamic)>[
+        (s) => s['library']['selected'] = 0,
+        (s) => s['library']['items'][0]['favorite'] = false,
+        (s) => s['subscriptions'][2]['members'] = [],
+        (s) => s['subscriptions'][0]['source']['usage']['expire'] = 2,
+      ]) {
+        final dirty = jsonDecode(jsonEncode(state));
+        mutate(dirty);
+        stored = jsonEncode(dirty);
+        await expectLater(qa.prepareStore(test), throwsStateError);
+      }
+      expect(writes, 1);
+    },
+  );
+}

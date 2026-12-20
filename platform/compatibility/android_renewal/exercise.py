@@ -1,0 +1,106 @@
+"""Drive only the isolated QA package, using the existing Android UI helpers."""
+import os
+from pathlib import Path
+import re
+import sys
+from tempfile import TemporaryDirectory
+from time import sleep
+
+from provider import HERE, Scenario, serve
+
+sys.path.insert(0, str(HERE.parents[1] / "qa"))
+import android_smoke as phone
+
+APP = "com.ttvpn.platform.renewalqa"
+PORT = "tcp:38741"
+
+
+def check_device():
+    if (os.getenv("GITHUB_ACTIONS") != "true" or
+            not re.fullmatch(r"emulator-[0-9]+", phone.adb("get-serialno")) or
+            phone.adb("shell", "getprop", "ro.kernel.qemu") != "1" or
+            phone.adb("shell", "getprop", "ro.product.cpu.abi") != "x86_64" or
+            phone.adb("emu", "avd", "name").splitlines()[:1] != ["tt_smoke"] or
+            phone.adb("shell", "pm", "path", APP, required=False)):
+        raise RuntimeError("Only a fresh disposable x64 emulator is supported")
+
+
+def exercise(s):
+    def visible(label, button=False, timeout=35):
+        def select(root):
+            for stage in ("TLS", "storage", "identity"):
+                if phone.matching_node(root, "QA failed: " + stage) is not None:
+                    raise RuntimeError("Failed QA startup check: " + stage)
+            if s.failed.is_set():
+                raise RuntimeError("Unexpected provider activity")
+            return phone.matching_node(root, label, clickable=button)
+        return phone.wait_for(select, label, timeout=timeout, recover_launcher_anr=True)
+
+    def press(label):
+        phone.tap_node(visible(label, True))
+
+    def restart():
+        phone.adb("shell", "am", "force-stop", APP)
+        phone.launch_preview()
+        visible("VPN отключён")
+        visible("Demo beta")
+        press("Подписки")
+        visible("Подписки · 3")
+
+    def refresh(count):
+        press(f"Проверить срок · {count}")
+        press("Обновить показанные")
+
+    phone.launch_preview()
+    if not s.started["automatic"].wait(8):
+        visible("Обновление 1 из 1", timeout=8)
+        raise RuntimeError("Missing automatic read")
+    pid = phone.adb("shell", "pidof", APP)
+    phone.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    if not s.closed["automatic"].wait(12):
+        raise RuntimeError("Background did not close the automatic read")
+    phone.launch_preview()
+    visible("VPN отключён")
+    if not pid or phone.adb("shell", "pidof", APP) != pid or s.index != 2:
+        raise RuntimeError("Unexpected process change or automatic retry")
+    restart()
+    print("Android background interrupted automatic TLS read, same-process resume and cold storage passed", flush=True)
+
+    refresh(2)
+    if not s.started["manual"].wait(10):
+        raise RuntimeError("Missing second filtered read")
+    phone.tap_node(visible("Стоп", True, timeout=9))
+    if not s.closed["manual"].wait(6):
+        raise RuntimeError("Stop did not close the second TLS read")
+    visible("Сохранено 1 из 2")
+    restart()
+    print("Android saved the first renewal, stopped the second and retained the hidden group", flush=True)
+
+    refresh(1)
+    visible("Новых серверов — 1")
+    visible("Обновить все", True)
+    restart()
+    visible("Обновить все", True)
+    sleep(1)
+    s.verify()
+    print("Android retry fetched only the unfinished group, both deadlines, selection and favorites persisted", flush=True)
+
+
+def main(apk, tls):
+    check_device()
+    # Do not point any preview or production package at the test provider.
+    phone.APP = APP
+    with TemporaryDirectory() as tmp:
+        scenario = Scenario(Path(tmp))
+        with serve(scenario, tls / "cert.pem", tls / "key.pem") as port:
+            phone.adb("reverse", "--no-rebind", PORT, f"tcp:{port}")
+            try:
+                if "Success" not in phone.adb("install", "--abi", "x86_64", str(apk)):
+                    raise RuntimeError("QA install failed")
+                exercise(scenario)
+            finally:
+                phone.adb("reverse", "--remove", PORT, required=False)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))
