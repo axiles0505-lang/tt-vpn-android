@@ -7,6 +7,9 @@ import re
 import secrets
 import sqlite3
 
+# Last UTC second representable by the ledger's datetime format.
+MAX_EPOCH = 253402300799
+
 
 class TrialGatewayKeys:
     def __init__(self, path):
@@ -34,7 +37,8 @@ class TrialGatewayKeys:
         # No refresh/unrevoke/upsert here. A replacement needs its own immutable ID.
         if not isinstance(peer, str) or not re.fullmatch(r"trial-[A-Za-z0-9_-]{32}", peer):
             raise ValueError("Invalid fixture peer")
-        if type(expiry) is not int or type(now) is not int or now >= expiry:
+        if (type(expiry) is not int or type(now) is not int
+                or not 0 <= now < expiry <= MAX_EPOCH):
             raise ValueError("Invalid test subscription expiry")
         token = secrets.token_urlsafe(32)
         with self._db() as db:
@@ -57,13 +61,26 @@ class TrialGatewayKeys:
         return row[0] == 1
 
     def admit(self, token, now):
-        if (type(now) is not int or not isinstance(token, str)
+        if (type(now) is not int or not 0 <= now <= MAX_EPOCH or not isinstance(token, str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token)):
             return None
+        digest = hashlib.sha256(token.encode("ascii")).digest()
         try:
             with self._db() as db:
-                row = db.execute("SELECT peer FROM device_keys WHERE digest=? AND revoked=0 AND expiry>?",
-                                 (hashlib.sha256(token.encode("ascii")).digest(), now)).fetchone()
+                row = db.execute("SELECT peer,expiry FROM device_keys WHERE digest=? AND revoked=0",
+                                 (digest,)).fetchone()
+                if row is None or type(row[1]) is not int or not 0 < row[1] <= MAX_EPOCH:
+                    return None
+                peer, expiry = row
+                if now < expiry:
+                    return peer
+                # Only the presented key is retired. A clock correction or
+                # later account renewal cannot revive a committed expiry.
+                changed = db.execute("""UPDATE device_keys SET revoked=1
+                    WHERE peer=? AND digest=? AND expiry=? AND revoked=0""",
+                    (peer, digest, expiry))
+                if changed.rowcount != 1:
+                    raise sqlite3.IntegrityError("Trial expiry was not recorded")
+                return None
         except sqlite3.Error:
             return None  # Missing, locked, corrupt or incompatible store: no access.
-        return row[0] if row else None

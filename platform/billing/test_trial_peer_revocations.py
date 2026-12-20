@@ -128,6 +128,26 @@ class TrialPeerTests(unittest.TestCase):
         self.assertTrue(keys.admit(key, int(self.now.timestamp())) == peer.peer_id)
         self.assertIsNone(self.queue.admit_for_trial(keys, key))
 
+    def test_renewal_and_clock_correction_cannot_revive_an_expired_node_key(self):
+        self.pay("a", 0)
+        old, _ = self.add_peer()
+        kept, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        short = keys.issue(old.peer_id, now + 5, now)
+        other = keys.issue(kept.peer_id, now + 600, now)
+        self.assertTrue(self.queue.admit_for_trial(keys, short) == old.peer_id)
+        self.now += timedelta(seconds=5)
+        self.assertIsNone(self.queue.admit_for_trial(keys, short))
+        self.pay("b", 1)
+        renewed = self.sessions.ledger.account_state(ACCOUNT)
+        self.now -= timedelta(seconds=1)
+        cold = TrialGatewayKeys(self.key_path)
+        self.assertIsNone(self.queue.admit_for_trial(cold, short))
+        self.assertTrue(self.queue.admit_for_trial(cold, other) == kept.peer_id)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.sessions.ledger.account_state(ACCOUNT), renewed)
+
     def test_unavailable_or_incomplete_ledger_denies_without_recreation(self):
         self.pay("a", 0)
         peer, _ = self.add_peer()

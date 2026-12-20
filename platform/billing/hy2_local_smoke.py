@@ -177,6 +177,11 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         root = Path(tmp)
         trial = Trial(root / "trial.db", lambda: datetime.now(timezone.utc))
         queue = TrialPeerRevocations(trial.sessions)
+        # Only the admission callback observes the synthetic expiry boundary.
+        # Worker leases, ledger writes, processes and TLS use the real clock.
+        admission_time = None
+        access = TrialPeerRevocations(DeviceSessions(trial.sessions.ledger,
+            lambda: admission_time or trial.clock(), trial.sessions.max_devices))
         recovery = DeviceRecovery(trial.sessions, queue)
         ticket = trial.store.create(Buyer(ACCOUNT), "d30", "local-test-intent-only", 0)
         trial.begin(ticket)
@@ -191,7 +196,7 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         def start_auth(registry):
             resources = stack.enter_context(ExitStack())
             port = resources.enter_context(serve(ThreadingHTTPServer(
-                (HOST, 0), auth_handler(registry, queue, denied))))
+                (HOST, 0), auth_handler(registry, access, denied))))
             return resources, port
         auth_resources, auth = start_auth(keys)
         ports = {echo, auth}
@@ -459,6 +464,26 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         live = stats("/online")
         require(lost.peer_id not in live and live.get(kept.peer_id) == 1 and live.get(new.peer_id) == 1,
                 "final online identities do not match")
+        if expired_login:
+            # A separate, short-lived test key expires before the paid term.
+            # End its positive control connection ourselves: this check is
+            # about fresh admissions, not terminating an existing stream.
+            short_handle, _ = trial.sessions.issue(ACCOUNT)
+            short = queue.bind_for_trial(ACCOUNT, short_handle)
+            deadline = int(time.time()) + 300
+            short_token = keys.issue(short.peer_id, deadline, int(time.time()))
+            short_proc, short_stream = connect_token(short_token)
+            short_stream.close()
+            stop(short_proc)
+            admission_time = datetime.fromtimestamp(deadline, timezone.utc)
+            try:
+                assert_denied(short_token)
+                require(keys.revoked(short.peer_id), "key expiry was not recorded")
+            finally:
+                admission_time = None
+            probe(kept_stream)
+            probe(new_stream)
+            measurement["denied_at_key_expiry"] = True
         # No client, HTTP listener, or tunnel session survives this boundary. Only
         # the node-local private database, certificate, and fixture ledger persist.
         kept_stream.close()
@@ -489,6 +514,11 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
             saved.rename(ledgerfile)
         measurement["denied_during_ledger_outage"] = True
         assert_denied(token)
+        if expired_login:
+            require(keys.revoked(short.peer_id), "key expiry lost after restart")
+            assert_denied(short_token)
+            require(int(time.time()) < deadline, "clock correction was not exercised")
+            measurement["denied_after_clock_correction"] = True
         connect_token(kept_token)
         connect_token(new_token)
         require(stats("/online") == {kept.peer_id: 1, new.peer_id: 1},
