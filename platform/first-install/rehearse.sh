@@ -5,7 +5,7 @@ set -euo pipefail
 k=$(realpath "$1"); h=probe.tt-pilot-ci.net; x=$(mktemp -d)
 p=(/usr/bin/python3 -I -B "$k/first_start.py"); out="$x/layout"
 "${p[@]}" prepare --approved-host "$h" --new-dir "$out"
-[[ $(cat "$out/SOURCE_COMMIT") == c91fe69ef1a169548ce86d105b6907049cb47071 ]]
+[[ $(cat "$out/SOURCE_COMMIT") == a93c399365ced58c69b21adc60417a85969090f4 ]]
 (cd "$out" && sha256sum --strict -c SHA256SUMS)
 grep -Fq " --origin https://$h " "$out/tt-vpn-private-pilot.service"
 if "${p[@]}" prepare --approved-host "$h" --new-dir "$out"; then exit 1; fi
