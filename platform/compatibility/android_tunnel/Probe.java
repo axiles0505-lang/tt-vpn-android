@@ -1,0 +1,87 @@
+package com.ttvpn.tunnelprobe;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.InetAddresses;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
+import android.os.SystemClock;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.Arrays;
+
+import static android.net.NetworkCapabilities.*;
+
+/** Synthetic traffic generator. No configurable destinations, DNS or fallback sockets. */
+public final class Probe extends BroadcastReceiver {
+    @Override public void onReceive(Context context, Intent intent) {
+        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+        String action = intent.getAction();
+        PendingResult result = goAsync();
+        new Thread(() -> {
+            try {
+                result.setResultData(measure(cm, action));
+            } catch (IOException | RuntimeException error) {
+                result.setResultData("ERROR_" + error.getClass().getSimpleName());
+            } finally {
+                result.finish();
+            }
+        }).start();
+    }
+
+    private static String measure(ConnectivityManager cm, String action) throws IOException {
+        Network vpn = null;
+        NetworkCapabilities caps = null;
+        for (Network network : cm.getAllNetworks()) {
+            NetworkCapabilities info = cm.getNetworkCapabilities(network);
+            if (info == null || !info.hasTransport(TRANSPORT_VPN)) continue;
+            if (vpn != null) return "MULTIPLE";
+            vpn = network;
+            caps = info;
+        }
+        if (vpn == null) return "OFF";
+        boolean wifi = caps.hasTransport(TRANSPORT_WIFI);
+        boolean cell = caps.hasTransport(TRANSPORT_CELLULAR);
+        String path = wifi == cell ? "OTHER" : wifi ? "WIFI" : "CELL";
+        String status = path + "_" + vpn.getNetworkHandle();
+        if ("tt.STATE".equals(action)) return status;
+        int family = "tt.V4".equals(action) ? 4 : "tt.V6".equals(action) ? 6 : 0;
+        if (family == 0) return "INVALID";
+        InetAddress dest = InetAddresses.parseNumericAddress(family == 4 ? "192.0.2.77" : "2001:db8::77");
+        LinkProperties link = cm.getLinkProperties(vpn);
+        if (link == null) return "NO_LINK";
+        boolean explicit = false;
+        for (RouteInfo route : link.getRoutes()) {
+            if (route.getType() != RouteInfo.RTN_UNICAST) continue;
+            if (route.isDefaultRoute()) return "BROAD_ROUTE";
+            if (route.matches(dest) && route.getDestination().getPrefixLength() == dest.getAddress().length * 8)
+                explicit = true;
+        }
+        if (!explicit) return "NO_ROUTE";
+        long sequence = SystemClock.elapsedRealtimeNanos();
+        // Pin to this VPN handle. A missing or lost VPN cannot select another network.
+        try (Socket socket = vpn.getSocketFactory().createSocket()) {
+            socket.connect(new InetSocketAddress(dest, 3080), 3000);
+            socket.setSoTimeout(3000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.writeBytes("TT-PATH-");
+            out.writeByte(family);
+            out.writeLong(sequence);
+            out.flush();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            byte[] answer = new byte[9];
+            in.readFully(answer);
+            if (!Arrays.equals(answer, new byte[]{'T','T','-','R','E','P','L','Y','-'})
+                    || in.readUnsignedByte() != family || in.readLong() != sequence) return "MISMATCH";
+        }
+        return "OK_" + status;
+    }
+}

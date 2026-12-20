@@ -1,0 +1,120 @@
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+import exercise as ui
+import fixture as f
+
+
+class Fragments(io.BytesIO):
+    def recv(self, size):
+        return self.read(min(2, size))
+
+
+def query(family):
+    dest = (b"\x01\xc0\x00\x02\x4d" if family == 4 else
+            b"\x03\x20\x01\x0d\xb8" + bytes(11) + b"\x77")
+    return (b"\x00" + f.IDENTITY.bytes + b"\x00\x01\x0c\x08" + dest +
+            b"TT-PATH-" + bytes([family]) + b"12345678")
+
+
+class TunnelFixture(unittest.TestCase):
+    def test_only_one_application_two_host_routes_and_loopback(self):
+        items = json.loads(f.profile())["items"]
+        self.assertEqual(len(items), 1)
+        cfg = json.loads(items[0]["config"])
+        self.assertEqual(cfg["inbounds"][0]["include_package"], [f.PROBE])
+        self.assertEqual(cfg["inbounds"][0]["route_address"], ["192.0.2.77/32", "2001:db8::77/128"])
+        self.assertEqual(len(cfg["outbounds"]), 1)
+        self.assertEqual(cfg["outbounds"][0]["server"], "127.0.0.1")
+        self.assertEqual(cfg["outbounds"][0]["server_port"], f.PORT)
+        self.assertEqual([x["server"] for x in cfg["dns"]["servers"]], ["127.0.0.1"])
+        manifest = ET.parse(Path(__file__).with_name("AndroidManifest.xml"))
+        self.assertEqual(manifest.getroot().get("package"), f.PROBE)
+        self.assertIsNone(manifest.find(".//service"))
+        self.assertEqual(manifest.find("application").get(
+            "{http://schemas.android.com/apk/res/android}testOnly"), "true")
+
+    def test_fragmented_frames_and_wrong_headers(self):
+        for family in (4, 6):
+            data = query(family)
+            self.assertEqual(f.receive(Fragments(data)), (family, b"12345678"))
+            for length in range(len(data)):
+                with self.assertRaises(ValueError):
+                    f.receive(Fragments(data[:length]))
+            for index in range(len(data) - 8):
+                altered = bytearray(data)
+                altered[index] ^= 1
+                with self.assertRaises(ValueError):
+                    f.receive(Fragments(altered))
+
+    def test_local_reply_and_rejection(self):
+        with f.responder() as (port, receipts):
+            for family in (4, 6):
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+                    sock.sendall(query(family))
+                    self.assertEqual(f.read_exact(sock, 20),
+                                     b"\0\0TT-REPLY-" + bytes([family]) + b"12345678")
+                    self.assertEqual(receipts.get(timeout=2), family)
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+                sock.sendall(b"x" * 21)
+                self.assertEqual(sock.recv(1), b"")
+                self.assertEqual(receipts.get(timeout=2), 0)
+
+    def test_refuse_nonisolated_host_and_real_device(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "TT_TUNNEL_AVD": "tt_smoke"}), \
+                patch.object(ui.phone, "adb") as adb:
+            with patch.object(socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]):
+                with self.assertRaises(RuntimeError):
+                    ui.device()
+                adb.assert_not_called()
+            with patch.object(socket, "if_nameindex", return_value=[(1, "lo")]):
+                adb.return_value = "physical"
+                with self.assertRaises(RuntimeError):
+                    ui.device()
+                adb.assert_called_once_with("get-serialno")
+
+    def test_only_expected_system_prompt(self):
+        root = ET.Element("hierarchy")
+        label = ET.SubElement(root, "node", package=ui.DIALOG, text=ui.TEST_LABEL + " wants permission")
+        props = {"package": ui.DIALOG, "resource-id": "android:id/button1",
+                 "class": "android.widget.Button", "text": "OK", "enabled": "true", "clickable": "true"}
+        btn = ET.SubElement(root, "node", props)
+        self.assertIs(ui.consent_button(root, ui.TEST_LABEL, True), btn)
+        self.assertIsNone(ui.consent_button(root, ui.TEST_LABEL, False))
+        self.assertIsNone(ui.consent_button(root, ui.OTHER_LABEL, True))
+        label.set("text", ui.TEST_LABEL + "1")
+        self.assertIsNone(ui.consent_button(root, ui.TEST_LABEL, True))
+        label.set("text", ui.TEST_LABEL)
+        for key, wrong in (("text", "Allow all"), ("enabled", "false"), ("package", ui.phone.APP),
+                           ("clickable", "false"), ("resource-id", "android:id/button2")):
+            btn.set(key, wrong)
+            self.assertIsNone(ui.consent_button(root, ui.TEST_LABEL, True))
+            btn.set(key, props[key])
+        ET.SubElement(root, "node", props)
+        self.assertIsNone(ui.consent_button(root, ui.TEST_LABEL, True))
+
+    def test_lost_tunnel_does_not_send_probe(self):
+        with patch.object(ui, "measure", return_value="OFF") as measure, \
+                patch.object(ui, "monotonic", side_effect=[0, 60]):
+            with self.assertRaisesRegex(RuntimeError, "observed OFF"):
+                ui.verify_path("WIFI", None)
+            measure.assert_called_once_with("STATE")
+
+    def test_recreated_or_wrong_underlay_cannot_pass_handoff(self):
+        with patch.object(ui, "measure", return_value="CELL_2") as measure:
+            with self.assertRaisesRegex(RuntimeError, "recreated"):
+                ui.verify_path("CELL", None, "1")
+            measure.assert_called_once_with("STATE")
+        with patch.object(ui, "measure", return_value="WIFI_1"):
+            with self.assertRaisesRegex(RuntimeError, "Expected CELL"):
+                ui.wait_state("CELL", timeout=0)
+
+
+if __name__ == "__main__":
+    unittest.main()

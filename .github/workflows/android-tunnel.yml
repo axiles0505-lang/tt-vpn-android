@@ -1,0 +1,66 @@
+name: TT Android isolated VPN handoff
+on:
+  push:
+    branches: [tt-vpn-android-rc]
+    paths:
+      - '.github/workflows/android-tunnel.yml'
+      - '.github/workflows/android-smart-routing.yml'
+      - 'platform/compatibility/android_tunnel/**'
+      - 'platform/client/**'
+      - 'platform/qa/android_smoke.py'
+      - 'platform/qa/start_avd.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: tt-android-tunnel-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tunnel:
+    if: github.ref == 'refs/heads/tt-vpn-android-rc'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: platform/compatibility/android_tunnel
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test fixture scope, protocol and consent controls
+        run: python3 -B -m unittest -v
+      - name: Prepare disposable probe and SDK
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          bash build_probe.sh
+      - name: Verify the matching x64 preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash fetch.sh
+      - name: Prepare Android 15 emulator
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          bash ../../qa/install_emulator_sdk.sh
+          if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Exercise VpnService and a synthetic TCP peer with no host uplink
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          sudo systemd-run --quiet --collect --wait --pipe --service-type=exec \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            -p PrivateNetwork=true -p PrivateTmp=true -p NoNewPrivileges=true \
+            -p UMask=0077 -p RuntimeMaxSec=660 \
+            --setenv=GITHUB_ACTIONS=true --setenv=TT_TUNNEL_AVD=tt_smoke \
+            --setenv="HOME=$HOME" --setenv="RUNNER_TEMP=$RUNNER_TEMP" \
+            --setenv="ANDROID_HOME=$ANDROID_HOME" --setenv="JAVA_HOME=$JAVA_HOME" \
+            /bin/bash isolated.sh

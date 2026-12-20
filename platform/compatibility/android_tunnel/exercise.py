@@ -1,0 +1,218 @@
+"""Real Android VpnService lifecycle, only on the network-isolated CI emulator."""
+import os
+from pathlib import Path
+import re
+import socket
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+
+from fixture import LABEL, PORT, PROBE, profile, responder
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa"))
+import android_smoke as phone
+from backup_smoke import pick_download
+from removal_smoke import exact_button
+
+DIALOG = "com.android.vpndialogs"
+TEST_LABEL = "TT VPN Test " + phone.APP.removeprefix("com.ttvpn.platform.preview")
+OTHER_LABEL = "TT Loopback Probe"
+
+
+def isolated():
+    if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("TT_TUNNEL_AVD") != "tt_smoke"
+            or [name for _, name in socket.if_nameindex()] != ["lo"]
+            or not re.fullmatch(r"com\.ttvpn\.platform\.preview[0-9]+", phone.APP)):
+        raise RuntimeError("Requires a private network namespace on CI")
+
+
+def device():
+    isolated()
+    if (not re.fullmatch(r"emulator-[0-9]+", phone.adb("get-serialno"))
+            or phone.adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or phone.adb("shell", "getprop", "ro.build.version.sdk") != "35"
+            or phone.adb("shell", "getprop", "ro.product.cpu.abi") != "x86_64"
+            or phone.adb("emu", "avd", "name").splitlines()[:1] != ["tt_smoke"]):
+        raise RuntimeError("Requires fresh Android 15 x86_64 emulator")
+
+
+def consent_button(root, title, accept):
+    if title not in (TEST_LABEL, OTHER_LABEL):
+        return None
+    nodes = [n for n in root.iter("node") if n.get("package") == DIALOG]
+    if not any(re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", n.get("text", ""))
+               for n in nodes):
+        return None
+    button = "android:id/button1" if accept else "android:id/button2"
+    answers = {"ok", "разрешить", "ок"} if accept else {"cancel", "отмена"}
+    choices = [n for n in nodes if n.get("resource-id") == button
+               and n.get("text", "").strip().lower() in answers
+               and n.get("class") == "android.widget.Button"
+               and n.get("enabled") == n.get("clickable") == "true"]
+    return choices[0] if len(choices) == 1 else None
+
+
+def consent(title, accept):
+    device()
+    node = phone.wait_for(lambda r: consent_button(r, title, accept),
+                          "system VPN dialog for the expected test application", timeout=24)
+    focus = [line for line in phone.adb("shell", "dumpsys", "window").splitlines()
+             if line.lstrip().startswith("mCurrentFocus=")]
+    if len(focus) != 1 or not re.search(
+            r"\bu0 com\.android\.vpndialogs/(?:com\.android\.vpndialogs)?\.ConfirmDialog\}", focus[0]):
+        raise RuntimeError("Wrong system dialog focus")
+    x, y = phone.node_center(node)
+    phone.adb("shell", "input", "tap", str(x), str(y))
+    sleep(1)
+
+
+def measure(action):
+    out = phone.adb("shell", "am", "broadcast", "--include-stopped-packages",
+                    "-a", "tt." + action, "-n", PROBE + "/.Probe")
+    match = re.search(r'Broadcast completed: result=0, data="([A-Za-z0-9_]+)"', out)
+    if not match:
+        raise RuntimeError("Missing probe result")
+    return match[1]
+
+
+def wait_state(want, timeout=40):
+    until = monotonic() + timeout
+    while True:
+        state = measure("STATE")
+        if state == want == "OFF" or re.fullmatch(want + "_[0-9]+", state):
+            return state
+        if monotonic() >= until:
+            raise RuntimeError("Expected " + want + ", observed " + state)
+        sleep(1)
+
+
+def verify_path(want, receipts, handle=None):
+    state = wait_state(want)
+    if handle is not None and state.split("_")[1] != handle:
+        raise RuntimeError("The Android VPN network was recreated")
+    for family in (4, 6):
+        result = measure("V" + str(family))
+        if result != "OK_" + state:
+            raise RuntimeError(f"IPv{family} did not reach the stub on {want}: {result}")
+        if receipts.get(timeout=3) != family:
+            raise RuntimeError("Unexpected local peer receipt")
+        print(f"Android {want} IPv{family} round trip on the requested VPN network passed", flush=True)
+    return state.split("_")[1]
+
+
+def import_one():
+    phone.launch_preview()
+    phone.wait_for(lambda root: phone.matching_node(root, "Первое подключение"),
+                   "empty preview", recover_launcher_anr=True)
+    name = "TT-Local.json"
+    target = "/sdcard/Download/" + name
+    if phone.adb("shell", "ls", target, required=False) == target:
+        raise RuntimeError("Not a clean test device")
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / name
+        path.write_bytes(profile())
+        phone.adb("push", str(path), target)
+        try:
+            if phone.adb("exec-out", "cat", target, raw=True) != profile():
+                raise RuntimeError("Profile mismatch")
+            phone.adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                      "-d", "file://" + target)
+            phone.tap("Из файла")
+            pick_download(name)
+            phone.find_text("Импорт серверов")
+            phone.find_text(LABEL)
+            phone.tap_node(phone.wait_for(lambda r: exact_button(r, "Добавить"), "one local profile"))
+        finally:
+            phone.adb("shell", "rm", "-f", target)
+    phone.find_text("Все серверы · 1")
+    phone.find_text(LABEL)
+    phone.find_text("VPN отключён")
+    print("Imported one fixed profile with a single allowed application", flush=True)
+
+
+def connected():
+    def check(root):
+        if phone.matching_node(root, "Ошибка подключения") is not None:
+            raise RuntimeError("Android reported a VPN start failure")
+        if phone.matching_node(root, "Запуск отменён") is not None:
+            raise RuntimeError("Application cancelled the start")
+        return phone.matching_node(root, "VPN подключён")
+    phone.wait_for(check, "connected preview", timeout=28)
+
+
+def run(receipts):
+    import_one()
+    wait_state("OFF")
+    phone.tap("Подключиться")
+    consent(TEST_LABEL, False)
+    phone.find_text("VPN отключён")
+    wait_state("OFF")
+    print("Declined Android consent left the VPN off", flush=True)
+    phone.tap("Подключиться")
+    consent(TEST_LABEL, True)
+    connected()
+    handle = verify_path("WIFI", receipts)
+    pid = phone.adb("shell", "pidof", phone.APP)
+    phone.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    phone.adb("shell", "svc", "wifi", "disable")
+    verify_path("CELL", receipts, handle)
+    phone.adb("shell", "svc", "wifi", "enable")
+    verify_path("WIFI", receipts, handle)
+    phone.launch_preview()
+    connected()
+    if not pid or phone.adb("shell", "pidof", phone.APP) != pid:
+        raise RuntimeError("Preview restarted in background")
+    print("Android background handoff preserved VPN handle and process", flush=True)
+    phone.tap("Отключиться")
+    phone.find_text("VPN отключён")
+    wait_state("OFF")
+    phone.tap("Подключиться")
+    connected()
+    if verify_path("WIFI", receipts) == handle:
+        raise RuntimeError("Unexpected reuse of stopped network")
+    print("Manual stop removed the VPN, restart created a new working network", flush=True)
+    # Request a change of VPN owner through the system dialog, never via appops.
+    phone.adb("shell", "am", "start", "-n", PROBE + "/.Takeover")
+    consent(OTHER_LABEL, True)
+    wait_state("OFF")
+    phone.launch_preview()
+    phone.wait_for(lambda r: any(phone.matching_node(r, text) is not None
+                                 for text in ("VPN отключён", "Ошибка подключения")),
+                   "revoked status")
+    phone.find_text(LABEL)
+    sleep(5)
+    wait_state("OFF", timeout=0)
+    phone.adb("shell", "am", "force-stop", phone.APP)
+    phone.launch_preview()
+    phone.find_text("VPN отключён")
+    phone.find_text("Все серверы · 1")
+    phone.find_text(LABEL)
+    wait_state("OFF", timeout=0)
+    if not receipts.empty():
+        raise RuntimeError("Unexpected extra traffic at the local peer")
+    print("Android revoked VPN ownership, no restart observed and profile survived cold start", flush=True)
+
+
+def main(companion, helper):
+    device()
+    for package in (phone.APP, PROBE):
+        if phone.adb("shell", "pm", "path", package, required=False):
+            raise RuntimeError("Expected uninstalled fixture")
+    phone.adb("shell", "settings", "put", "global", "captive_portal_mode", "0")
+    phone.adb("shell", "svc", "data", "enable")
+    phone.adb("shell", "svc", "wifi", "enable")
+    if "Success" not in phone.adb("install", "-t", helper):
+        raise RuntimeError("Probe installation failed")
+    phone.install_preview(companion, "x86_64")
+    with responder() as (port, receipts):
+        reverse = f"tcp:{PORT}"
+        phone.adb("reverse", "--no-rebind", reverse, f"tcp:{port}")
+        try:
+            run(receipts)
+        finally:
+            phone.adb("shell", "am", "force-stop", phone.APP, required=False)
+            phone.adb("reverse", "--remove", reverse, required=False)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
