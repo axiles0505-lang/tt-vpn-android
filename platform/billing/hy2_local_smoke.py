@@ -433,7 +433,8 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
 
             # Advance only the replacement worker's synthetic clock past
             # its lease. Do not fast-forward the transport or reuse old evidence.
-            sessions = DeviceSessions(ledger, lambda: trial.clock() + timedelta(seconds=31),
+            worker_time = trial.clock() + timedelta(seconds=31)
+            sessions = DeviceSessions(ledger, lambda: worker_time,
                                       trial.sessions.max_devices)
             restarted_worker = TrialPeerRevocations(sessions)
 
@@ -443,8 +444,29 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
                         "gateway did not confirm the same revoked installation")
                 return PeerObservation(peer, False, 0)
 
-            require(restarted_worker.process_next(disable, read_back) == "confirmed",
+            def clock_corrected(peer):
+                nonlocal worker_time
+                observation = read_back(peer)
+                worker_time -= timedelta(seconds=3)
+                return observation
+
+            def premature(_):
+                raise RuntimeError("gateway contacted during retry delay")
+
+            # Even a complete observation cannot close the second attempt
+            # when the worker's UTC has moved behind its own claim.
+            require(restarted_worker.process_next(disable, clock_corrected) == "pending"
+                    and restarted_worker.pending() == [lost], "accepted a backdated observation")
+            assert_denied(token)
+            probe(kept_stream)
+            worker_time += timedelta(seconds=9)
+            require(restarted_worker.process_next(premature, premature) == "pending",
+                    "lost delayed retry after clock correction")
+            worker_time += timedelta(seconds=1)
+            require(restarted_worker.process_next(disable, read_back) == "confirmed"
+                    and not restarted_worker.pending(),
                     "restarted worker did not confirm revocation")
+            measurement["fresh_read_after_clock_correction"] = True
             measurement["confirmed_after_rollback"] = True
         else:
             require(queue.process_next(disable, observe) == "confirmed", "queue not confirmed")

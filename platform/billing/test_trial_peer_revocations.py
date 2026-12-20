@@ -7,6 +7,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
+from unittest.mock import patch
 
 from device_recovery import DeviceRecovery
 from device_sessions import DeviceSessions
@@ -705,6 +706,58 @@ class TrialPeerTests(unittest.TestCase):
         self.assertEqual(self.queue.process_next(self.gateway.disable, delayed), "pending")
         self.assertEqual(self.queue.pending(), [lost])
         self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+
+    def test_clock_rollback_requires_new_readback_and_cannot_predate_request(self):
+        lost = self.replace_one()
+        stream, _ = self.gateway.connect(lost.peer_id)
+        requested = self.now
+        self.now += timedelta(minutes=1)
+
+        def backward(peer):
+            self.now -= timedelta(minutes=2)
+            return self.gateway.observe(peer)
+
+        self.assertEqual(self.queue.process_next(self.gateway.disable, backward), "pending")
+        self.assertEqual(stream.recv(1), b"")
+        self.assertEqual(self.queue.pending(), [lost])
+        cold = TrialPeerRevocations(self.sessions)
+        self.now += timedelta(seconds=5)
+        # A second, on-time answer still cannot be recorded before the request.
+        self.assertEqual(cold.process_next(self.gateway.disable, self.gateway.observe), "pending")
+        self.assertEqual(cold.pending(), [lost])
+        self.now = requested + timedelta(minutes=1)
+        self.assertEqual(cold.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(cold.pending(), [])
+        with self.sessions.ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT confirmed>=requested FROM trial_peer_revoke_outbox")
+                             .fetchall(), [(1,)])
+
+    def test_clock_before_claim_even_after_request_invalidates_the_reply(self):
+        lost = self.replace_one()
+        self.now += timedelta(seconds=20)
+
+        def backward(peer):
+            self.now -= timedelta(seconds=5)
+            return self.gateway.observe(peer)
+
+        self.assertEqual(self.queue.process_next(self.gateway.disable, backward), "pending")
+        self.assertEqual(self.queue.pending(), [lost])
+        self.now += timedelta(seconds=5)
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+
+    def test_frozen_utc_cannot_extend_the_worker_lease(self):
+        lost = self.replace_one()
+        # Advance only elapsed time, exactly to the boundary. No sleep.
+        with patch("trial_peer_revocations.monotonic_ns", side_effect=[100, 30_000_000_100]):
+            self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "pending")
+        self.assertEqual(self.queue.pending(), [lost])
+        self.now += timedelta(seconds=4)
+        self.assertEqual(self.queue.process_next(lambda _: self.fail("Early retry"),
+                                                self.gateway.observe), "pending")
+        self.now += timedelta(seconds=1)
+        with patch("trial_peer_revocations.monotonic_ns", side_effect=[100, 30_000_000_099]):
+            self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(self.queue.pending(), [])
 
     def test_database_failure_after_disable_requires_readback_on_retry(self):
         lost = self.replace_one()

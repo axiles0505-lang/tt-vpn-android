@@ -11,8 +11,11 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+from time import monotonic_ns
 
 from sqlite_ledger import utc, write_one
+
+_LEASE_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -187,23 +190,24 @@ class TrialPeerRevocations:
         fixture again must be safe. Never accept a reply from an expired attempt.
         """
         with self.sessions.ledger.transaction() as db:
-            now = utc(self.sessions.clock())
+            started_ns = monotonic_ns()
+            started = utc(self.sessions.clock())
             # A clock correction must not postpone the first attempt.
             # Only an actual lease or retry delay can make a job unavailable.
-            row = db.execute("""SELECT q.peer, COALESCE(a.attempt,0)+1,
+            row = db.execute("""SELECT q.peer, COALESCE(a.attempt,0)+1, q.requested,
                     COALESCE(a.available,min(q.requested,?)) AS due
                 FROM trial_peer_revoke_outbox q LEFT JOIN trial_peer_attempts a ON a.peer=q.peer
                 WHERE q.confirmed IS NULL ORDER BY due,q.requested,q.peer LIMIT 1""",
-                (now.isoformat(),)).fetchone()
+                (started.isoformat(),)).fetchone()
             if row is None:
                 return "idle"
-            peer, attempt, due = row
-            if due > now.isoformat():
+            peer, attempt, requested, due = row
+            if due > started.isoformat():
                 return "pending"
             write_one(db, """INSERT INTO trial_peer_attempts VALUES (?,?,?,1)
                 ON CONFLICT(peer) DO UPDATE SET attempt=excluded.attempt,
                 available=excluded.available, leased=1""",
-                      (peer, attempt, (now + timedelta(seconds=30)).isoformat()))
+                      (peer, attempt, (started + timedelta(seconds=_LEASE_SECONDS)).isoformat()))
         try:
             disable_fixture(peer)
             seen = observe_fixture(peer)
@@ -215,7 +219,13 @@ class TrialPeerRevocations:
                     WHERE peer=? AND attempt=? AND leased=1 AND available>?""",
                     (peer, attempt, now.isoformat())).fetchone():
                 return "pending"
-            if (not isinstance(seen, PeerObservation) or seen.peer_id != peer
+            # UTC coordinates workers across restarts. A local elapsed-time
+            # bound also covers a frozen clock and waiting to reacquire SQLite.
+            # Never backdate a confirmation or release another worker's claim.
+            elapsed_ns = monotonic_ns() - started_ns
+            if (not 0 <= elapsed_ns < _LEASE_SECONDS * 1_000_000_000
+                    or now < started or now.isoformat() < requested
+                    or not isinstance(seen, PeerObservation) or seen.peer_id != peer
                     or seen.enabled is not False or type(seen.active_connections) is not int
                     or seen.active_connections != 0):
                 delay = min(60, 5 * 2 ** min(attempt - 1, 4))
