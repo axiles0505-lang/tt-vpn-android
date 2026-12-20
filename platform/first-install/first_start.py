@@ -3,9 +3,9 @@
 import argparse, grp, hashlib, io, os, pwd, re, stat, subprocess, sys, tarfile
 from pathlib import Path
 
-REV = "c91fe69ef1a169548ce86d105b6907049cb47071"
+REV = "a93c399365ced58c69b21adc60417a85969090f4"
 TAR = "tt-pilot-site-" + REV + ".tar"
-TAR_SUM = "dc4cc9ceb7e346be5cf9b8b48f5f84da9264f5e72dc277062ef29e952bd94516"
+TAR_SUM = "2ddf5fbfc0afbf2b6d8e8603d8426600588a05954191c053a9e9a7dc9b605e18"
 WHEEL = "gunicorn-27.0.1-py3-none-any.whl"
 WHEEL_SUM = "378b26b9a38adcf4592f28828233c1716acc55e833ea06bf48719782efaa0d10"
 B = "platform/billing/"
