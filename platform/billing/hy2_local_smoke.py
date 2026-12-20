@@ -71,6 +71,7 @@ class Echo(socketserver.BaseRequestHandler):
             while data := self.request.recv(4096):
                 with self.server.tally_lock:
                     self.server.app_bytes += len(data)
+                    self.server.last_source = self.request
                 self.request.sendall(data)
         except ConnectionError:
             pass
@@ -82,11 +83,20 @@ class EchoServer(socketserver.ThreadingTCPServer):
     def __init__(self, *args):
         self.tally_lock = Lock()
         self.app_bytes = 0
+        self.last_source = None
         super().__init__(*args)
 
     def bytes_seen(self):
         with self.tally_lock:
             return self.app_bytes
+
+    def source_after_echo(self):
+        # The clients send their initial probes one at a time. Capture the
+        # exact TCP endpoint before the next probe and verify it by pushing
+        # back a different payload without any client write.
+        with self.tally_lock:
+            require(self.last_source is not None, "no destination for the probe")
+            return self.last_source
 
 
 def auth_handler(keys, denied):
@@ -126,18 +136,40 @@ def stop(process):
             process.wait()
 
 
-def probe(stream):
+def transfer(sender, receiver):
     data = secrets.token_bytes(29)
-    stream.sendall(data)
+    sender.sendall(data)
     returned = b""
     while len(returned) < len(data):
-        chunk = stream.recv(len(data) - len(returned))
+        chunk = receiver.recv(len(data) - len(returned))
         require(chunk, "premature end of forwarded stream")
         returned += chunk
     require(returned == data, "payload did not traverse the gateway")
 
 
-def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False):
+def probe(stream):
+    transfer(stream, stream)
+
+
+def check_revoked_stream(sender, receiver):
+    """Require EOF/reset at the client even if the sender already closed."""
+    sent = False
+    try:
+        if sender.fileno() >= 0:
+            sender.sendall(secrets.token_bytes(29))
+            sent = True
+    except (ConnectionResetError, BrokenPipeError):
+        pass
+    try:
+        require(receiver.recv(1) == b"", "old stream still carried application data")
+    except ConnectionResetError:
+        pass
+    return sent
+
+
+def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False,
+          server_first=False):
+    require(not server_first or idle_seconds is not None, "server-first requires an idle window")
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == DIGEST,
                 "expected the pinned upstream Linux amd64 executable (see guide)")
@@ -245,8 +277,15 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
             issuer = DeviceSessions(trial.sessions.ledger, lambda: earlier, 1)
         lost_handle, _ = issuer.issue(ACCOUNT)
         lost, token, old_process, old_stream = device(lost_handle, TrialPeerRevocations(issuer))
+        if server_first:
+            old_source = echo_server.source_after_echo()
+            transfer(old_source, old_stream)
         kept_handle, _ = trial.sessions.issue(ACCOUNT)
         kept, kept_token, kept_proc, kept_stream = device(kept_handle, queue)
+        if server_first:
+            kept_source = echo_server.source_after_echo()
+            require(kept_source is not old_source, "control shares the old destination")
+            transfer(kept_source, kept_stream)
         live = stats("/online")
         require(live.get(lost.peer_id) == 1 and live.get(kept.peer_id) == 1,
                 "expected two distinct authenticated gateway sessions")
@@ -312,15 +351,14 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
                 require(echo_server.bytes_seen() == baseline, "fixture carried data during idle window")
                 measurement["idle_observed_ms"] = round((time.monotonic() - kicked_at) * 1000)
 
-            # Exercise the *same* socket. Timeout is inconclusive, not success.
+            # Never write from the revoked client during the server-first
+            # trial. A timeout is inconclusive and cannot confirm the job.
             first_attempt_at = time.monotonic()
-            try:
-                old_stream.sendall(secrets.token_bytes(29))
-                require(old_stream.recv(1) == b"", "old stream still carried application data")
-            except (ConnectionResetError, BrokenPipeError):
-                pass
+            sent = check_revoked_stream(old_source if server_first else old_stream, old_stream)
             if idle_seconds is not None:
                 after_write = time.monotonic()
+                measurement["server_first"] = server_first
+                measurement["first_write_accepted_locally"] = sent
                 measurement["first_write_started_ms"] = round((first_attempt_at - kicked_at) * 1000)
                 measurement["first_write_closed_ms"] = round((after_write - first_attempt_at) * 1000)
             until(lambda: peer not in stats("/online"), "old gateway session still online")
@@ -332,11 +370,15 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
                         "first post-revocation payload reached the destination")
                 require(old_process.poll() is None, "old client exited before post-revocation verification")
                 # The destination counter is sampled before this live control write.
+                if server_first:
+                    transfer(kept_source, kept_stream)
+                    measurement["server_control_delivered"] = True
                 probe(kept_stream)
                 require(tcp_open(kept.peer_id), "control TCP stream closed")
                 measurement["old_client_alive"] = True
                 measurement["control_delivered"] = True
-                measurement["old_payload_delivered"] = False
+                metric = "server_payload_delivered" if server_first else "old_payload_delivered"
+                measurement[metric] = False if sent else None
             return PeerObservation(peer, not keys.revoked(peer), 0)
 
         if retry_cleanup:
@@ -451,11 +493,16 @@ if __name__ == "__main__":
                         help="simulate lost queue completion and repeat after the worker lease")
     parser.add_argument("--expired-login", action="store_true",
                         help="report a lost gateway profile after account login cleanup")
+    parser.add_argument("--server-first", action="store_true",
+                        help="send from the echo service first after the idle window")
     args = parser.parse_args()
+    if args.server_first and args.idle_seconds is None:
+        parser.error("--server-first requires --idle-seconds")
     if args.require_isolation:
         require_isolation()
     measured = smoke(args.binary.resolve(strict=True), args.idle_seconds,
-                     retry_cleanup=args.retry_cleanup, expired_login=args.expired_login)
+                     retry_cleanup=args.retry_cleanup, expired_login=args.expired_login,
+                     server_first=args.server_first)
     if args.idle_seconds is not None:
         print(json.dumps(measured, sort_keys=True))
     if args.expired_login:
