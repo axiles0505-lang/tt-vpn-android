@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[[ "$(grep -Ec '^Cap(Inh|Prm|Eff|Amb):[[:space:]]+0+$' /proc/self/status)" == 4 ]]
+[[ -z "$(ip -4 route show default)" && -z "$(ip -6 route show default)" ]]
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$JAVA_HOME/bin:$PATH"
-python3 -B -c 'from exercise import isolated; isolated()'
+python3 -B -c 'from exercise import modem_loopback; modem_loopback()'
 trap 'adb emu kill >/dev/null 2>&1 || true; adb kill-server || true' EXIT
 # Use the same disposable emulator home as start_avd.sh. Request the
 # virtual modem even when it is off in the image's guest feature defaults.

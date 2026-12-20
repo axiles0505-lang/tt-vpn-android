@@ -59,8 +59,9 @@ jobs:
           sudo systemd-run --quiet --collect --wait --pipe --service-type=exec \
             --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
             -p PrivateNetwork=true -p PrivateTmp=true -p NoNewPrivileges=true \
+            -p CapabilityBoundingSet=CAP_NET_ADMIN -p AmbientCapabilities=CAP_NET_ADMIN \
             -p UMask=0077 -p RuntimeMaxSec=660 \
             --setenv=GITHUB_ACTIONS=true --setenv=TT_TUNNEL_AVD=tt_smoke \
             --setenv="HOME=$HOME" --setenv="RUNNER_TEMP=$RUNNER_TEMP" \
             --setenv="ANDROID_HOME=$ANDROID_HOME" --setenv="JAVA_HOME=$JAVA_HOME" \
-            /bin/bash isolated.sh
+            /bin/bash prepare_loopback.sh

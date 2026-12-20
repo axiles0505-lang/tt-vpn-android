@@ -93,6 +93,25 @@ class TunnelFixture(unittest.TestCase):
                     ui.device()
                 adb.assert_called_once_with("get-serialno")
 
+    def test_modem_requires_both_literal_loopbacks_in_a_private_namespace(self):
+        with patch.object(ui, "isolated", side_effect=RuntimeError), patch.object(socket, "getaddrinfo") as get:
+            with self.assertRaises(RuntimeError):
+                ui.modem_loopback()
+            get.assert_not_called()
+        def result(address):
+            return [(None, None, None, None, (address, 0))]
+        for ipv6 in ([], result("2001:db8::1"), result("::1")):
+            with patch.object(ui, "isolated"), patch("builtins.print"), \
+                    patch.object(socket, "getaddrinfo", side_effect=[result("127.0.0.1"), ipv6]) as get:
+                if ipv6 == result("::1"):
+                    ui.modem_loopback()
+                else:
+                    with self.assertRaises(RuntimeError):
+                        ui.modem_loopback()
+                self.assertEqual([c.args[0] for c in get.call_args_list], ["127.0.0.1", "::1"])
+                for c in get.call_args_list:
+                    self.assertEqual(c.args[-1], socket.AI_ADDRCONFIG | socket.AI_NUMERICHOST)
+
     def test_only_expected_system_prompt(self):
         root = ET.Element("hierarchy")
         label = ET.SubElement(root, "node", package=ui.DIALOG, text=ui.TEST_LABEL + " wants permission")

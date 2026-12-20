@@ -26,6 +26,16 @@ def isolated():
         raise RuntimeError("Requires a private network namespace on CI")
 
 
+def modem_loopback():
+    isolated()
+    for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        info = socket.getaddrinfo(address, 0, family, socket.SOCK_STREAM, 0,
+                                  socket.AI_ADDRCONFIG | socket.AI_NUMERICHOST)
+        if not info or any(item[4][0] != address for item in info):
+            raise RuntimeError("Virtual modem cannot resolve its own loopback")
+    print("Emulated modem IPv4 and IPv6 loopback available, no uplink", flush=True)
+
+
 def device():
     isolated()
     if (not re.fullmatch(r"emulator-[0-9]+", phone.adb("get-serialno"))
