@@ -2,6 +2,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/connectivity_probe.dart';
 
 void main() {
+  test('only a completed failure warns while the tunnel is connected', () {
+    const success = ProbeResult('203.0.113.1', Duration(milliseconds: 250));
+    expect(hasFailedConnectedProbe(connected: true, probing: false,
+      probe: null, hasFailure: true), isTrue);
+    expect(hasFailedConnectedProbe(connected: true, probing: true,
+      probe: null, hasFailure: true), isFalse);
+    expect(hasFailedConnectedProbe(connected: false, probing: false,
+      probe: null, hasFailure: true), isFalse);
+    expect(hasFailedConnectedProbe(connected: true, probing: false,
+      probe: null, hasFailure: false), isFalse);
+    expect(hasFailedConnectedProbe(connected: true, probing: false,
+      probe: success, hasFailure: true), isFalse);
+  });
   test('probe evidence expires at one minute and cannot be unknown or negative', () {
     expect(isFreshProbe(null), isFalse);
     expect(isFreshProbe(const Duration(milliseconds: -1)), isFalse);
