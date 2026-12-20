@@ -78,8 +78,13 @@ class TrialGatewayKeys:
                 "SELECT peer FROM device_keys WHERE revoked=1"))
 
     def admit(self, token, now):
-        if (type(now) is not int or not 0 <= now <= MAX_EPOCH or not isinstance(token, str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token)):
+        if type(now) is not int or not 0 <= now <= MAX_EPOCH:
+            return None
+        return self.admit_current(token, lambda: now)
+
+    def admit_current(self, token, clock):
+        """Sample the decision time after any wait for the node database."""
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return None
         digest = hashlib.sha256(token.encode("ascii")).digest()
         try:
@@ -89,6 +94,9 @@ class TrialGatewayKeys:
                 if row is None or type(row[1]) is not int or not 0 < row[1] <= MAX_EPOCH:
                     return None
                 peer, expiry = row
+                now = clock()
+                if type(now) is not int or not 0 <= now <= MAX_EPOCH:
+                    return None
                 if now < expiry:
                     return peer
                 # Only the presented key is retired. A clock correction or

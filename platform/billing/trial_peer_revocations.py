@@ -72,21 +72,41 @@ class TrialPeerRevocations:
         if not isinstance(peer, str) or not re.fullmatch(r"trial-[A-Za-z0-9_-]{32}", peer):
             return None
         uri = Path(self.sessions.ledger.path).absolute().as_uri() + "?mode=ro"
+        checked_at = None
+
+        def decision_time():
+            nonlocal checked_at
+            checked_at = utc(self.sessions.clock())
+            return int(checked_at.timestamp())
+
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
-                row = db.execute("""SELECT a.expiry FROM trial_peer_bindings b
-                    JOIN accounts a ON a.id=b.account
-                    WHERE b.peer=? AND a.pending=0 AND NOT EXISTS (
-                        SELECT 1 FROM trial_peer_revoke_outbox q WHERE q.peer=b.peer)""",
-                    (peer,)).fetchone()
-            if not row or not isinstance(row[0], str):
-                return None
-            expiry = utc(datetime.fromisoformat(row[0]))
-            if expiry.isoformat() != row[0] or expiry <= utc(self.sessions.clock()):
-                return None
+                # A ledger read can outlast the key. Conversely a loss report
+                # can commit while the second key read waits. Compare versions
+                # on this same connection and retry once without holding locks
+                # across the two stores. Continuous change means no admission.
+                for _ in range(2):
+                    before = db.execute("PRAGMA data_version").fetchone()
+                    row = db.execute("""SELECT a.expiry FROM trial_peer_bindings b
+                        JOIN accounts a ON a.id=b.account
+                        WHERE b.peer=? AND a.pending=0 AND NOT EXISTS (
+                            SELECT 1 FROM trial_peer_revoke_outbox q WHERE q.peer=b.peer)""",
+                        (peer,)).fetchone()
+                    if not before or not row or not isinstance(row[0], str):
+                        return None
+                    expiry = utc(datetime.fromisoformat(row[0]))
+                    if expiry.isoformat() != row[0]:
+                        return None
+                    checked_at = None
+                    if keys.admit_current(token, decision_time) != peer:
+                        return None
+                    if checked_at is None or expiry <= checked_at:
+                        return None
+                    if db.execute("PRAGMA data_version").fetchone() == before:
+                        return peer
         except (sqlite3.Error, ValueError, OverflowError):
             return None
-        return peer
+        return None
 
     def queue_in_transaction(self, db, account, handle):
         # Keep the binding after session deletion; never reassign it to a new device.

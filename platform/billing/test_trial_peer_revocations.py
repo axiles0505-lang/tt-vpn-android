@@ -260,6 +260,103 @@ class TrialPeerTests(unittest.TestCase):
             db.execute("DROP TABLE trial_peer_revoke_outbox")
         self.assertIsNone(self.queue.admit_for_trial(keys, key))
 
+    def test_key_expiring_during_admission_stays_retired_after_clock_correction(self):
+        self.pay("a", 0)
+        old, cabinet = self.add_peer()
+        kept, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        short = keys.issue(old.peer_id, now + 1, now)
+        other = keys.issue(kept.peer_id, now + 30, now)
+        # The node lookup starts before expiry. The decision falls exactly
+        # on the boundary even though the paid subscription is still active.
+        boundary = self.now + timedelta(seconds=1)
+        times = iter((self.now, boundary))
+        sessions = DeviceSessions(self.sessions.ledger, lambda: next(times, boundary),
+                                  self.sessions.max_devices)
+        delayed = TrialPeerRevocations(sessions)
+        self.assertIsNone(delayed.admit_for_trial(keys, short))
+        cold = TrialGatewayKeys(self.key_path)
+        self.assertTrue(cold.revoked(old.peer_id))
+        self.assertIsNone(self.queue.admit_for_trial(cold, short))
+        self.assertTrue(self.queue.admit_for_trial(cold, other) == kept.peer_id)
+        self.assertEqual(self.queue.sweep_expired_keys(cold), 1)
+        self.assertEqual(self.queue.pending(), [old])
+        self.assertEqual(self.sessions.resolve(cabinet), ACCOUNT)
+
+    def test_retirement_between_initial_lookup_and_decision_denies_only_that_device(self):
+        self.pay("a", 0)
+        old, _ = self.add_peer()
+        kept, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        first = keys.issue(old.peer_id, now + 60, now)
+        other = keys.issue(kept.peer_id, now + 60, now)
+
+        class Interleaved(TrialGatewayKeys):
+            def admit(self, token, now):
+                result = super().admit(token, now)
+                keys.revoke(old.peer_id)
+                return result
+
+        self.assertIsNone(self.queue.admit_for_trial(Interleaved(self.key_path), first))
+        self.assertTrue(self.queue.admit_for_trial(keys, other) == kept.peer_id)
+        self.assertEqual(self.queue.pending(), [])
+
+    def test_ledger_changes_during_final_key_read_require_fresh_eligibility(self):
+        self.pay("a", 0)
+        old, _ = self.add_peer()
+        kept, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        first = keys.issue(old.peer_id, now + 60, now)
+        other = keys.issue(kept.peer_id, now + 60, now)
+        queue = self.queue
+
+        class DuringCheck(TrialGatewayKeys):
+            def admit(self, token, now):
+                return keys.admit(token, now)
+
+            def admit_current(self, token, clock):
+                result = keys.admit_current(token, clock)
+                queue.revoke_for_verified_account(ACCOUNT, old.handle)
+                return result
+
+        self.assertIsNone(queue.admit_for_trial(DuringCheck(self.key_path), first))
+        self.assertTrue(queue.admit_for_trial(keys, other) == kept.peer_id)
+        self.assertEqual(queue.pending(), [old])
+
+    def test_one_unrelated_commit_retries_but_continuous_changes_deny_without_a_loop(self):
+        self.pay("a", 0)
+        peer, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        key = keys.issue(peer.peer_id, now + 60, now)
+        ledger = self.sessions.ledger
+        with ledger.transaction() as db:
+            db.execute("CREATE TABLE unrelated_events (n INTEGER)")
+
+        class Busy(TrialGatewayKeys):
+            reads = 0
+
+            def admit(self, token, now):
+                return keys.admit(token, now)
+
+            def admit_current(self, token, clock):
+                self.reads += 1
+                if self.reads <= changes:
+                    with ledger.transaction() as db:
+                        db.execute("INSERT INTO unrelated_events VALUES (?)", (self.reads,))
+                return keys.admit_current(token, clock)
+
+        for changes in (1, 2):
+            reader = Busy(self.key_path)
+            result = self.queue.admit_for_trial(reader, key)
+            self.assertTrue(result == (peer.peer_id if changes == 1 else None))
+            self.assertEqual(reader.reads, 2)
+        self.assertFalse(keys.revoked(peer.peer_id))
+        self.assertTrue(self.queue.admit_for_trial(keys, key) == peer.peer_id)
+
     def test_ledger_check_follows_local_key_validation(self):
         self.pay("a", 0)
         lost, _ = self.add_peer()
