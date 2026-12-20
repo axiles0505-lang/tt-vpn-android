@@ -526,7 +526,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Completer<void>? _pendingLibraryWrite;
   int _widgetRevision = 0;
   bool get _android => defaultTargetPlatform == TargetPlatform.android;
-  bool get _verified => _ready && !_resumeStatusUnconfirmed && _connected && _probeFresh;
+  bool get _verified => _ready && !_resumeStatusUnconfirmed &&
+      _permissionCancel == null && _connected && _probeFresh;
 
   Future<void> _restoreProfiles({bool retry = false}) async {
     if (!_android || (retry ? !_storeFailed : _storeLoaded)) return;
@@ -2450,14 +2451,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final sources = _storeFailed ? const <SavedSubscription>[] : _subscriptions.sources;
     final urgent = sources.where((s) => expiryWarning(s, now) != null).toList();
     final red = dark ? const Color(0xffe53935) : const Color(0xffb3261e);
-    // The power indicator is native tunnel state, not the result of an HTTPS probe.
-    // Probe freshness and failure are displayed separately below it.
-    final color = _ready && !_resumeStatusUnconfirmed && _connected
-      ? (dark ? const Color(0xff35c780) : const Color(0xff08733f))
-      : !_ready || _resumeStatusUnconfirmed || _active ? (dark ? Colors.orangeAccent : const Color(0xff9a5500)) : red;
+    // A failed HTTPS check is a warning, not a native disconnect.
+    final reachabilityWarning = hasFailedConnectedProbe(
+      connected: _connected, probing: _probing,
+      probe: _probe, hasFailure: _probeMessage.isNotEmpty,
+    );
+    final amber = dark ? Colors.orangeAccent : const Color(0xff9a5500);
+    final color = _permissionCancel != null || !_ready ||
+      _resumeStatusUnconfirmed || reachabilityWarning ? amber :
+      _verified ? (dark ? const Color(0xff35c780) : const Color(0xff08733f)) :
+      _connected ? ttMuted(context) : _active ? amber : red;
     final title = _permissionCancel != null ? tt('Ожидание разрешения VPN', 'Waiting for VPN permission') :
       !_ready || _resumeStatusUnconfirmed ? tt('Статус VPN не подтверждён', 'VPN status unconfirmed') :
-      _connected ? tt('VPN подключён', 'VPN connected') :
+      _verified ? tt('VPN подключён', 'VPN connected') :
+      _connected ? tt('Туннель включён', 'Tunnel is on') :
       _status.state == VpnConnectionState.connecting ? tt('Подключение', 'Connecting') :
       _status.state == VpnConnectionState.error ? tt('Ошибка подключения', 'Connection error') :
       _idle ? tt('VPN отключён', 'VPN disconnected') : tt('Изменение состояния', 'Changing state');
@@ -2596,13 +2603,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             Center(child: FittedBox(fit: BoxFit.scaleDown, child: Text(_duration,
               style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w300,
                 letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()])))),
-            if (_connected && !_resumeStatusUnconfirmed) Text(_verified
+            if (_connected && !_resumeStatusUnconfirmed && _permissionCancel == null) Text(_verified
               ? tt('HTTPS: ${_probe!.responseTime.inMilliseconds} мс · IP: ${_probe!.address}', 'HTTPS: ${_probe!.responseTime.inMilliseconds} ms · IP: ${_probe!.address}')
               : _probing ? tt('Проверка интернета (не переподключение)…', 'Checking internet (not reconnecting)…')
               : _probe != null ? tt('Последняя проверка устарела', 'Last check is stale')
-               : _probeMessage.isNotEmpty ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
+               : reachabilityWarning ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
               textAlign: TextAlign.center, style: TextStyle(color: ttMuted(context), fontSize: 12)),
-            if (_connected && !_verified && !_probing && !_resumeStatusUnconfirmed)
+            if (_connected && !_verified && !_probing && !_resumeStatusUnconfirmed && _permissionCancel == null)
               Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
                 child: Text(tt('Проверить интернет', 'Check internet')))),
             const SizedBox(height: 20),
