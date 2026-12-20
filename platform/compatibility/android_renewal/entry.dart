@@ -67,7 +67,7 @@ Future<void> prepareStore(Map fixture) async {
   }
   final updated = switch (phase) {
     'background' => 0,
-    'stopped' => 1,
+    'stopped' || 'offline' => 1,
     'complete' => 2,
     _ => throw StateError('Unknown QA phase'),
   };
@@ -82,6 +82,7 @@ Future<void> prepareStore(Map fixture) async {
         _same(items.take(3).toList(), seed['library']['items']),
   );
   _check(groups.length == 3 && _same(groups[2], original[2]));
+  if (updated == 0) _check(_same(groups[0], original[0]));
   for (var i = 0; i < 2; i++) {
     final source = groups[i]['source'];
     final previous = original[i]['source'];

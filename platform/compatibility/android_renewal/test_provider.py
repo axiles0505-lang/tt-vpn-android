@@ -1,6 +1,7 @@
 from http.client import HTTPSConnection
 from pathlib import Path
 import json
+import socket
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
@@ -18,18 +19,34 @@ class TestProvider(unittest.TestCase):
         self.root = Path(tmp.name)
         self.s = Scenario(self.root)
 
-    def test_trial_and_ordered_https_reads(self):
+    def certificates(self):
         cert, key = self.root / "cert.pem", self.root / "key.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
                         "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
-        ctx = ssl.create_default_context(cafile=str(cert))
+        return cert, key, ssl.create_default_context(cafile=str(cert))
+
+    def test_unfinished_handshake_does_not_block_the_next_client(self):
+        cert, key, ctx = self.certificates()
+        with serve(self.s, cert, key) as port:
+            with socket.create_connection(("127.0.0.1", port), timeout=3):
+                conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
+                try:
+                    conn.request("GET", "/fixture", headers={"Host": "127.0.0.1"})
+                    with conn.getresponse() as res:
+                        self.assertEqual(res.status, 200)
+                        self.assertEqual(json.loads(res.read())["phase"], "empty")
+                finally:
+                    conn.close()
+
+    def test_trial_and_ordered_https_reads(self):
+        cert, key, ctx = self.certificates()
         with serve(self.s, cert, key) as port:
             for path, step in self.s.steps:
                 conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
                 conn.request("GET", path, headers={"Host": "127.0.0.1"})
                 res = conn.getresponse()
-                self.assertEqual(res.status, 200)
+                self.assertEqual(res.status, 503 if step == "unavailable" else 200)
                 if step in self.s.started:
                     self.assertTrue(self.s.started[step].wait(2))
                     self.assertTrue(res.read(1))

@@ -93,6 +93,7 @@ jobs:
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           bash ../qa/start_avd.sh
       - name: Interrupt the automatic read and the second visible source, then verify recovery
+        timeout-minutes: 7
         run: python -B "$QA/exercise.py" "$RUNNER_TEMP/renewal/qa.apk" "$RUNNER_TEMP/renewal"
       - name: Discard the test device and temporary TLS material
         if: always()

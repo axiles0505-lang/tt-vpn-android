@@ -77,6 +77,11 @@ def exercise(s):
     print("Android saved the first renewal, stopped the second and retained the hidden group", flush=True)
 
     refresh(1)
+    visible("Не удалось обновить подписку. Прежние серверы сохранены")
+    restart()
+    print("Android ignored a valid profile and renewed deadline in HTTP 503 across restart", flush=True)
+
+    refresh(1)
     visible("Новых серверов — 1")
     visible("Обновить все", True)
     restart()

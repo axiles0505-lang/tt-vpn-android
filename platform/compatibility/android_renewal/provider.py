@@ -45,7 +45,8 @@ def profile(name):
 class Scenario:
     steps = (("/fixture", "empty"), ("/second", "automatic"),
              ("/fixture", "background"), ("/first", "Delta"), ("/second", "manual"),
-             ("/fixture", "stopped"), ("/second", "Epsilon"), ("/fixture", "complete"))
+             ("/fixture", "stopped"), ("/second", "unavailable"),
+             ("/fixture", "offline"), ("/second", "Epsilon"), ("/fixture", "complete"))
 
     def __init__(self, directory):
         self.lock = Lock()
@@ -91,6 +92,7 @@ class Provider(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 8
 
     def log_message(self, *args):
         pass
@@ -103,7 +105,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         step = s.next_step(self.path)
         stall = step in s.started
-        self.send_response(200)
+        # A failed provider may still return valid-looking data and a new
+        # expiry. Neither is authoritative without a successful response.
+        self.send_response(503 if step == "unavailable" else 200)
         if self.path == "/fixture":
             body = json.dumps(dict(phase=step, seed=s.seed, terms=s.terms)).encode()
         else:
@@ -137,7 +141,10 @@ def serve(scenario, cert, key):
     ctx.load_cert_chain(cert, key)
     with Provider(("127.0.0.1", 0), Handler) as server:
         server.scenario = scenario
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        # A cancelled connection can arrive before ClientHello. Handshake
+        # on first read in the bounded worker, never in the accept loop.
+        server.socket = ctx.wrap_socket(server.socket, server_side=True,
+                                        do_handshake_on_connect=False)
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         worker.start()
         try:

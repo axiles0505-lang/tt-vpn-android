@@ -107,6 +107,14 @@ void main() {
         sources[i]['members'] = [3 + i];
         stored = jsonEncode(state);
         await qa.prepareStore(test);
+        if (i == 0) {
+          test['phase'] = 'offline';
+          await qa.prepareStore(test);
+          final wrongTerm = jsonDecode(stored!);
+          wrongTerm['subscriptions'][1]['source']['usage']['expire'] = 2;
+          stored = jsonEncode(wrongTerm);
+          await expectLater(qa.prepareStore(test), throwsStateError);
+        }
       }
       for (final mutate in <void Function(dynamic)>[
         (s) => s['library']['selected'] = 0,
