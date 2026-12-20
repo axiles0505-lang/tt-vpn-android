@@ -17,8 +17,10 @@ void main() {
       final (server, trust) = await openLocalHttps();
       addTearDown(() => server.close(force: true));
       var requests = 0;
+      final events = <String>[];
       server.listen((request) async {
         requests++;
+        events.add('request');
         request.response.write(
           '{"remarks":"Delta","outbounds":[{"protocol":"hysteria",'
           '"settings":{"address":"delta.invalid","version":2,"port":443},'
@@ -38,23 +40,86 @@ void main() {
         },
         qa.LoopbackOnly(SecurityContext(withTrustedRoots: false), server.port),
       );
-      await HttpOverrides.runWithHttpOverrides(() async {
-        for (final other in [
-          Uri.https('other.invalid', '/first'),
-          url.replace(query: 'bad'),
-        ]) {
-          await expectLater(
-            fetchSubscriptionBatch(other),
-            throwsA(isA<StateError>()),
-          );
-        }
-        final data = await fetchSubscriptionBatch(url);
-        expect(data.profiles.single.label, 'Delta');
-        expect(data.skipped, 0);
-      }, qa.LoopbackOnly(trust, server.port));
+      await HttpOverrides.runWithHttpOverrides(
+        () async {
+          for (final other in [
+            Uri.https('other.invalid', '/first'),
+            url.replace(query: 'bad'),
+          ]) {
+            await expectLater(
+              fetchSubscriptionBatch(other),
+              throwsA(isA<StateError>()),
+            );
+          }
+          final data = await fetchSubscriptionBatch(url);
+          expect(data.profiles.single.label, 'Delta');
+          expect(data.skipped, 0);
+        },
+        qa.LoopbackOnly(
+          trust,
+          server.port,
+          beforeFirstSource: () async {
+            await Future<void>.delayed(Duration.zero);
+            events.add('other writer');
+          },
+        ),
+      );
       expect(requests, 1);
+      expect(events, ['other writer', 'request']);
     },
   );
+
+  test('only an acknowledged newer favorite can survive into retry', () async {
+    const bridge = MethodChannel('com.ttvpn.platform/widget');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final seed = File('../compatibility/profiles-0.14.3.json')
+        .readAsStringSync();
+    final race = qa.RenewalConflict(jsonDecode(seed) as Map);
+    String stored = seed;
+    var acknowledge = false, commit = false, writes = 0;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'qaLoad') return stored;
+      if (call.method != 'qaSave') throw StateError('Unexpected reader');
+      writes++;
+      if (commit) stored = call.arguments as String;
+      return acknowledge;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    // Neither an attempt still pending nor a failed second write qualifies.
+    await expectLater(race.beforeFirstSource(), throwsStateError);
+    expect(writes, 0);
+    final state = jsonDecode(seed);
+    state['subscriptions'][0]['source']['lastAttempt'] = '2026-01-02T00:00:00Z';
+    stored = jsonEncode(state);
+    await expectLater(race.beforeFirstSource(), throwsStateError);
+    acknowledge = true;
+    await expectLater(race.beforeFirstSource(), throwsStateError);
+    commit = true;
+    await race.beforeFirstSource();
+    final winner = stored;
+    expect(jsonDecode(winner)['library']['items'][1]['favorite'], true);
+    await expectLater(race.beforeFirstSource(), throwsStateError);
+    for (final mutate in <void Function(dynamic)>[
+      (s) => s['library']['items'][1].remove('favorite'),
+      (s) => s['subscriptions'][1]['source']['lastAttempt'] =
+          '2026-01-02T00:00:00Z',
+      (s) => s['subscriptions'][0]['source']['usage']['expire'] = 1,
+      (s) => s['library']['items'].add({'label': 'Obsolete'}),
+    ]) {
+      final damaged = jsonDecode(winner);
+      damaged['subscriptions'][0]['source']['lastAttempt'] =
+          '2026-01-03T00:00:00Z';
+      mutate(damaged);
+      stored = jsonEncode(damaged);
+      await expectLater(race.beforeFirstSource(), throwsStateError);
+    }
+    final retry = jsonDecode(winner);
+    retry['subscriptions'][0]['source']['lastAttempt'] = '2026-01-03T00:00:00Z';
+    stored = jsonEncode(retry);
+    await race.beforeFirstSource();
+    expect(writes, 3);
+  });
 
   test(
     'cold checks never re-seed, hide damage or accept an incomplete membership',
@@ -94,6 +159,7 @@ void main() {
       sources[1]['source']['lastAttempt'] = '2026-01-02T00:00:00.000Z';
       stored = jsonEncode(state);
       await qa.prepareStore(test);
+      items[1]['favorite'] = true;
 
       for (final i in [0, 1]) {
         test['phase'] = i == 0 ? 'stopped' : 'complete';
@@ -119,6 +185,7 @@ void main() {
       for (final mutate in <void Function(dynamic)>[
         (s) => s['library']['selected'] = 0,
         (s) => s['library']['items'][0]['favorite'] = false,
+        (s) => s['library']['items'][1].remove('favorite'),
         (s) => s['subscriptions'][2]['members'] = [],
         (s) => s['subscriptions'][0]['source']['usage']['expire'] = 2,
       ]) {

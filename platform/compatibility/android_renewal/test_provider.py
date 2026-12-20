@@ -43,6 +43,8 @@ class TestProvider(unittest.TestCase):
         cert, key, ctx = self.certificates()
         with serve(self.s, cert, key) as port:
             for path, step in self.s.steps:
+                if step == "Delta":
+                    self.s.retry_ready.set()
                 conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
                 conn.request("GET", path, headers={"Host": "127.0.0.1"})
                 res = conn.getresponse()
@@ -66,6 +68,17 @@ class TestProvider(unittest.TestCase):
                                   res.getheader("Subscription-Userinfo"))
                 conn.close()
             self.s.verify()
+
+    def test_conflict_requires_an_explicit_retry_before_either_source(self):
+        for path in ("/first", "/second"):
+            with self.subTest(path=path), TemporaryDirectory() as tmp:
+                scenario = Scenario(Path(tmp))
+                for given in ("/fixture", "/second", "/fixture", "/first"):
+                    step = scenario.next_step(given)
+                self.assertEqual(step, "Obsolete")
+                with self.assertRaises(ValueError):
+                    scenario.next_step(path)
+                self.assertTrue(scenario.failed.is_set())
 
     def test_hidden_source_or_extra_attempt_is_not_ignored(self):
         for path in ("/hidden", "/first", "/second?unexpected=1"):

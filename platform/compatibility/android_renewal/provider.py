@@ -44,7 +44,8 @@ def profile(name):
 
 class Scenario:
     steps = (("/fixture", "empty"), ("/second", "automatic"),
-             ("/fixture", "background"), ("/first", "Delta"), ("/second", "manual"),
+             ("/fixture", "background"), ("/first", "Obsolete"),
+             ("/first", "Delta"), ("/second", "manual"),
              ("/fixture", "stopped"), ("/second", "unavailable"),
              ("/fixture", "offline"), ("/second", "Epsilon"), ("/fixture", "complete"))
 
@@ -52,6 +53,7 @@ class Scenario:
         self.lock = Lock()
         self.index = 0
         self.failed = Event()
+        self.retry_ready = Event()
         self.started = {k: Event() for k in ("automatic", "manual")}
         self.closed = {k: Event() for k in self.started}
         self.seed = json.loads((HERE.parent / "profiles-0.14.3.json").read_text())
@@ -76,6 +78,9 @@ class Scenario:
                 self.failed.set()
                 raise ValueError("Unexpected provider request")
             step = self.steps[self.index][1]
+            if step == "Delta" and not self.retry_ready.is_set():
+                self.failed.set()
+                raise ValueError("Unexpected retry before user confirmation")
             self.index += 1
             return step
 

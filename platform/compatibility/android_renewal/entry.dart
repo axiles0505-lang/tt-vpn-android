@@ -10,15 +10,16 @@ const qaPackage = 'com.ttvpn.platform.renewalqa';
 const _bridge = MethodChannel('com.ttvpn.platform/widget');
 
 class LoopbackOnly extends HttpOverrides {
-  LoopbackOnly(this.trust, this.port);
+  LoopbackOnly(this.trust, this.port, {this.beforeFirstSource});
   final SecurityContext trust;
   final int port;
+  final Future<void> Function()? beforeFirstSource;
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final client = super.createHttpClient(trust);
     client.findProxy = (_) => 'DIRECT';
-    client.connectionFactory = (uri, proxy, proxyPort) {
+    client.connectionFactory = (uri, proxy, proxyPort) async {
       // Preserve HTTPS validation and the client's 443-only URL policy.
       // Route the actual socket through one private adb reverse mapping.
       if (proxy != null ||
@@ -26,6 +27,7 @@ class LoopbackOnly extends HttpOverrides {
           uri != Uri.https('127.0.0.1', uri.path)) {
         throw StateError('Unexpected QA destination');
       }
+      if (uri.path == '/first') await beforeFirstSource?.call();
       return SecureSocket.startConnect(
         InternetAddress.loopbackIPv4,
         port,
@@ -53,7 +55,38 @@ bool _same(dynamic a, dynamic b) {
   return a == b;
 }
 
-Future<void> prepareStore(Map fixture) async {
+// The app has persisted the attempt, but cannot yet receive the response.
+// Change one favorite through the other native reader. On the explicit retry,
+// the app must have reloaded that exact snapshot, advancing only lastAttempt.
+class RenewalConflict {
+  RenewalConflict(Map initial) : _initial = jsonEncode(initial);
+  final String _initial;
+  String? _committed;
+
+  Future<void> beforeFirstSource() async {
+    final raw = await _bridge.invokeMethod<String>('qaLoad');
+    final current = jsonDecode(raw!);
+    final previous = jsonDecode(_committed ?? _initial);
+    final source = previous['subscriptions'][0]['source'];
+    final attempt = current['subscriptions'][0]['source']['lastAttempt'];
+    _check(
+      DateTime.parse(attempt).isAfter(DateTime.parse(source['lastAttempt'])),
+    );
+    source['lastAttempt'] = attempt;
+    _check(_same(previous, current));
+    if (_committed != null) return;
+
+    final library = current['library'];
+    _check(library['selected'] == 1 && library['items'][1]['favorite'] != true);
+    library['items'][1]['favorite'] = true;
+    final encoded = jsonEncode(current);
+    _check(await _bridge.invokeMethod<bool>('qaSave', encoded) == true);
+    _check(await _bridge.invokeMethod<String>('qaLoad') == encoded);
+    _committed = encoded;
+  }
+}
+
+Future<Map?> prepareStore(Map fixture) async {
   final seed = fixture['seed'];
   final phase = fixture['phase'];
   final raw = await _bridge.invokeMethod<String>('loadProfiles');
@@ -63,7 +96,7 @@ Future<void> prepareStore(Map fixture) async {
     final encoded = jsonEncode(seed);
     _check(await _bridge.invokeMethod<bool>('saveProfiles', encoded) == true);
     _check(await _bridge.invokeMethod<String>('loadProfiles') == encoded);
-    return;
+    return null;
   }
   final updated = switch (phase) {
     'background' => 0,
@@ -77,9 +110,12 @@ Future<void> prepareStore(Map fixture) async {
   final groups = saved['subscriptions'] as List;
   final original = seed['subscriptions'];
   _check(library['selected'] == seed['library']['selected']);
+  final expected = List.of(seed['library']['items'] as List);
+  if (phase != 'background') {
+    expected[1] = {...expected[1] as Map, 'favorite': true};
+  }
   _check(
-    items.length == 3 + updated &&
-        _same(items.take(3).toList(), seed['library']['items']),
+    items.length == 3 + updated && _same(items.take(3).toList(), expected),
   );
   _check(groups.length == 3 && _same(groups[2], original[2]));
   if (updated == 0) _check(_same(groups[0], original[0]));
@@ -113,6 +149,7 @@ Future<void> prepareStore(Map fixture) async {
       );
     }
   }
+  return saved as Map;
 }
 
 // Run only on a fresh synthetic fixture before the first normal app start.
@@ -173,10 +210,16 @@ Future<void> main() async {
     HttpOverrides.global = LoopbackOnly(trust, 38741);
     final fixture = await _fixture().timeout(const Duration(seconds: 10));
     stage = 'storage';
-    await prepareStore(fixture);
+    final saved = await prepareStore(fixture);
     if (fixture['phase'] == 'empty') {
       stage = 'profile conflict';
       await verifyReaders(fixture['seed'] as Map);
+    } else if (fixture['phase'] == 'background') {
+      HttpOverrides.global = LoopbackOnly(
+        trust,
+        38741,
+        beforeFirstSource: RenewalConflict(saved!).beforeFirstSource,
+      );
     }
     app.main();
   } catch (_) {

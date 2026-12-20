@@ -28,22 +28,27 @@ def check_device():
 def exercise(s):
     def visible(label, button=False, timeout=35):
         def select(root):
-            for stage in ("TLS", "storage", "identity"):
+            for stage in ("TLS", "storage", "identity", "profile conflict"):
                 if phone.matching_node(root, "QA failed: " + stage) is not None:
                     raise RuntimeError("Failed QA startup check: " + stage)
             if s.failed.is_set():
                 raise RuntimeError("Unexpected provider activity")
+            if phone.matching_node(root, "Запись не подтверждена") is not None and any(
+                    phone.matching_node(root, control) is not None
+                    for control in ("Подписки · 3", "Обновить показанные", "Повторить запись")):
+                raise RuntimeError("Stale subscriptions still exposed after conflict")
             return phone.matching_node(root, label, clickable=button)
         return phone.wait_for(select, label, timeout=timeout, recover_launcher_anr=True)
 
     def press(label):
         phone.tap_node(visible(label, True))
 
-    def restart():
+    def restart(*, favorite=True):
         phone.adb("shell", "am", "force-stop", APP)
         phone.launch_preview()
         visible("VPN отключён")
         visible("Demo beta")
+        visible("Убрать из избранного" if favorite else "В избранное", True)
         press("Подписки")
         visible("Подписки · 3")
 
@@ -63,10 +68,20 @@ def exercise(s):
     visible("VPN отключён")
     if not pid or phone.adb("shell", "pidof", APP) != pid or s.index != 2:
         raise RuntimeError("Unexpected process change or automatic retry")
-    restart()
+    restart(favorite=False)
     print("Android background interrupted automatic TLS read, same-process resume and cold storage passed", flush=True)
 
+    renewal_pid = phone.adb("shell", "pidof", APP)
     refresh(2)
+    visible("Запись не подтверждена")
+    press("Прочитать снова")
+    visible("Подписки · 3")
+    visible("Проверить срок · 2")
+    retry = visible("Обновить показанные", True)
+    if not renewal_pid or phone.adb("shell", "pidof", APP) != renewal_pid:
+        raise RuntimeError("Unexpected restart during conflict recovery")
+    s.retry_ready.set()
+    phone.tap_node(retry)
     if not s.started["manual"].wait(10):
         raise RuntimeError("Missing second filtered read")
     phone.tap_node(visible("Стоп", True, timeout=9))
@@ -74,6 +89,7 @@ def exercise(s):
         raise RuntimeError("Stop did not close the second TLS read")
     visible("Сохранено 1 из 2")
     restart()
+    print("Android rejected stale renewal, reloaded the new favorite and retried in the same process", flush=True)
     print("Android saved the first renewal, stopped the second and retained the hidden group", flush=True)
 
     refresh(1)
