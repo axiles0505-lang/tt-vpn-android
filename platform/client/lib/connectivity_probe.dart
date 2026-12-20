@@ -13,6 +13,14 @@ const probeFreshnessWindow = Duration(minutes: 1);
 bool isFreshProbe(Duration? age) =>
     age != null && !age.isNegative && age < probeFreshnessWindow;
 
+/// UI-only distinction: do not infer a native disconnect from a failed probe.
+bool hasFailedConnectedProbe({
+  required bool connected,
+  required bool probing,
+  required ProbeResult? probe,
+  required bool hasFailure,
+}) => connected && !probing && probe == null && hasFailure;
+
 String parsePublicAddress(String body) {
   final decoded = jsonDecode(body);
   final value = decoded is Map<String, dynamic> ? decoded['ip'] : null;
