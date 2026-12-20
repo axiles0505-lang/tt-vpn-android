@@ -148,6 +148,98 @@ class TrialPeerTests(unittest.TestCase):
         self.assertEqual(self.queue.pending(), [])
         self.assertEqual(self.sessions.ledger.account_state(ACCOUNT), renewed)
 
+    def test_sweep_disconnects_only_due_streams_without_login_or_account_changes(self):
+        self.pay("a", 0)
+        old, cabinet = self.add_peer()
+        kept, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        short = keys.issue(old.peer_id, now + 5, now)
+        other = keys.issue(kept.peer_id, now + 60, now)
+        # A local key without an immutable ledger binding is never a job target.
+        keys.issue("trial-" + "x" * 32, now + 5, now)
+        client, _ = self.gateway.connect(old.peer_id)
+        control, server = self.gateway.connect(kept.peer_id)
+        self.now += timedelta(seconds=4)
+        self.assertEqual(self.queue.sweep_expired_keys(keys), 0)
+        self.assertFalse(keys.revoked(old.peer_id))
+        self.now += timedelta(seconds=1)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            added = list(pool.map(lambda _: self.queue.sweep_expired_keys(keys), range(8)))
+        self.assertEqual(sum(added), 1)
+        self.assertEqual(self.queue.pending(), [old])
+        self.assertTrue(keys.revoked(old.peer_id))
+        self.assertEqual(self.gateway.observe(old.peer_id).active_connections, 1)
+        self.pay("b", 1)
+        renewed = self.sessions.ledger.account_state(ACCOUNT)
+        # First attempt still runs after a clock correction. A disabled key
+        # with an open connection cannot be marked confirmed.
+        self.now -= timedelta(seconds=1)
+        worker = TrialPeerRevocations(self.sessions)
+        self.assertEqual(worker.process_next(lambda _: None, lambda p: PeerObservation(
+            p, not keys.revoked(p), self.gateway.observe(p).active_connections)), "pending")
+        self.assertEqual(worker.sweep_expired_keys(keys), 0)
+        self.now += timedelta(seconds=4)
+        self.assertEqual(worker.process_next(self.gateway.disable, self.gateway.observe), "pending")
+        self.assertEqual(self.gateway.observe(old.peer_id).active_connections, 1)
+        self.now += timedelta(seconds=1)
+        self.assertEqual(worker.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        self.assertEqual(client.recv(1), b"")
+        self.assertEqual(worker.sweep_expired_keys(keys), 0)
+        self.assertEqual(worker.pending(), [])
+        self.assertIsNone(worker.admit_for_trial(keys, short))
+        self.assertTrue(worker.admit_for_trial(keys, other) == kept.peer_id)
+        control.sendall(b"ok")
+        self.assertEqual(server.recv(2), b"ok")
+        self.assertEqual(self.sessions.resolve(cabinet), ACCOUNT)
+        self.assertEqual(self.sessions.ledger.account_state(ACCOUNT), renewed)
+
+    def test_sweep_repairs_missing_ledger_handoff_after_restart_and_clock_correction(self):
+        peer, login = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        key = keys.issue(peer.peer_id, now + 5, now)
+        self.now += timedelta(seconds=5)
+        path = Path(self.sessions.ledger.path)
+        saved = path.rename(path.with_suffix(".parked"))
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.queue.sweep_expired_keys(keys)
+            self.assertFalse(path.exists())
+            self.assertTrue(keys.revoked(peer.peer_id))
+        finally:
+            saved.replace(path)
+        self.now -= timedelta(seconds=2)
+        cold = TrialGatewayKeys(self.key_path)
+        restarted = TrialPeerRevocations(self.sessions)
+        self.assertIsNone(cold.admit(key, int(self.now.timestamp())))
+        self.assertEqual(restarted.sweep_expired_keys(cold), 1)
+        self.assertEqual(restarted.pending(), [peer])
+        self.assertEqual(self.sessions.resolve(login), ACCOUNT)
+
+    def test_sweep_reconciles_login_expiry_and_retries_a_skipped_queue_insert(self):
+        first, _ = self.add_peer()
+        second, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        key = keys.issue(first.peer_id, now + 1, now)
+        keys.issue(second.peer_id, now + 2, now)
+        self.assertIsNone(keys.admit(key, now + 1))
+        self.now += timedelta(seconds=2)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER skip_second BEFORE INSERT ON trial_peer_revoke_outbox
+                          WHEN EXISTS (SELECT 1 FROM trial_peer_revoke_outbox)
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaisesRegex(RuntimeError, "not recorded"):
+            self.queue.sweep_expired_keys(keys)
+        self.assertEqual(self.queue.pending(), [])
+        with self.sessions.ledger.transaction() as db:
+            db.execute("DROP TRIGGER skip_second")
+        self.now -= timedelta(seconds=2)
+        self.assertEqual(self.queue.sweep_expired_keys(keys), 2)
+        self.assertCountEqual(self.queue.pending(), [first, second])
+        self.assertEqual(self.queue.sweep_expired_keys(keys), 0)
+
     def test_unavailable_or_incomplete_ledger_denies_without_recreation(self):
         self.pay("a", 0)
         peer, _ = self.add_peer()

@@ -60,6 +60,23 @@ class TrialGatewayKeys:
             raise KeyError("Unknown fixture peer")
         return row[0] == 1
 
+    def retire_due(self, now):
+        """Retire expired credentials without waiting for another login.
+
+        For this small fixture the revoked rows are also the retry record.
+        Return peer IDs only, including earlier retirements, in case the
+        worker died before it could enqueue them in the separate ledger.
+        """
+        if type(now) is not int or not 0 <= now <= MAX_EPOCH:
+            raise ValueError("Invalid trial clock")
+        due = "revoked=0 AND typeof(expiry)='integer' AND expiry BETWEEN 1 AND ?"
+        with self._db() as db:
+            db.execute("UPDATE device_keys SET revoked=1 WHERE " + due, (now,))
+            if db.execute("SELECT 1 FROM device_keys WHERE " + due + " LIMIT 1", (now,)).fetchone():
+                raise sqlite3.IntegrityError("Incomplete trial key expiry")
+            return frozenset(peer for peer, in db.execute(
+                "SELECT peer FROM device_keys WHERE revoked=1"))
+
     def admit(self, token, now):
         if (type(now) is not int or not 0 <= now <= MAX_EPOCH or not isinstance(token, str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token)):

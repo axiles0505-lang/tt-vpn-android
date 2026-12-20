@@ -78,6 +78,36 @@ class TestColdGateway(unittest.TestCase):
         self.assertIsNone(self.keys.admit(self.token, 24))
         self.assertTrue(TrialGatewayKeys(self.path).revoked(self.peer))
 
+    def test_expiry_scan_rolls_back_a_partially_skipped_batch_and_replays_retirements(self):
+        other = "trial-" + secrets.token_urlsafe(24)
+        later = "trial-" + secrets.token_urlsafe(24)
+        self.keys.issue(other, 21, 10)
+        valid = self.keys.issue(later, 23, 10)
+        with sqlite3.connect(self.path) as db:
+            db.execute("""CREATE TRIGGER skip_one BEFORE UPDATE ON device_keys
+                          WHEN OLD.expiry=21 BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.keys.retire_due(22)
+        self.assertFalse(self.keys.revoked(self.peer))
+        self.assertFalse(self.keys.revoked(other))
+        with sqlite3.connect(self.path) as db:
+            db.execute("DROP TRIGGER skip_one")
+        self.assertTrue(self.keys.retire_due(22) == {self.peer, other})
+        cold = TrialGatewayKeys(self.path)
+        self.assertTrue(cold.retire_due(10) == {self.peer, other})
+        self.assertIsNone(cold.admit(self.token, 10))
+        self.assertTrue(cold.admit(valid, 22) == later)
+
+    def test_expiry_scan_rejects_invalid_time_and_never_recreates_a_missing_store(self):
+        for value in (None, True, 23.0, -1, 253402300800, 2**65):
+            with self.assertRaises(ValueError):
+                self.keys.retire_due(value)
+        self.assertFalse(self.keys.revoked(self.peer))
+        self.path.unlink()
+        with self.assertRaises(sqlite3.OperationalError):
+            self.keys.retire_due(22)
+        self.assertFalse(self.path.exists())
+
     def test_invalid_clock_or_unknown_key_cannot_retire_a_valid_credential(self):
         for value in (None, True, 23.0, -1, 253402300800, 2**65):
             self.assertIsNone(self.keys.admit(self.token, value))

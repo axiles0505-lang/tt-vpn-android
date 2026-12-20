@@ -168,8 +168,9 @@ def check_revoked_stream(sender, receiver):
 
 
 def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False,
-          server_first=False):
+          server_first=False, sweep_first=False):
     require(not server_first or idle_seconds is not None, "server-first requires an idle window")
+    require(not sweep_first or expired_login, "sweep-first requires the expired-login trial")
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == DIGEST,
                 "expected the pinned upstream Linux amd64 executable (see guide)")
@@ -177,8 +178,8 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         root = Path(tmp)
         trial = Trial(root / "trial.db", lambda: datetime.now(timezone.utc))
         queue = TrialPeerRevocations(trial.sessions)
-        # Only the admission callback observes the synthetic expiry boundary.
-        # Worker leases, ledger writes, processes and TLS use the real clock.
+        # Admission and the expiry worker share a synthetic clock. The
+        # transport, TLS and cabinet sessions always use the real clock.
         admission_time = None
         access = TrialPeerRevocations(DeviceSessions(trial.sessions.ledger,
             lambda: admission_time or trial.clock(), trial.sessions.max_devices))
@@ -466,21 +467,64 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
                 "final online identities do not match")
         if expired_login:
             # A separate, short-lived test key expires before the paid term.
-            # End its positive control connection ourselves: this check is
-            # about fresh admissions, not terminating an existing stream.
-            short_handle, _ = trial.sessions.issue(ACCOUNT)
+            # Keep this client and its original stream alive across expiry.
+            short_handle, short_login = trial.sessions.issue(ACCOUNT)
             short = queue.bind_for_trial(ACCOUNT, short_handle)
             deadline = int(time.time()) + 300
             short_token = keys.issue(short.peer_id, deadline, int(time.time()))
             short_proc, short_stream = connect_token(short_token)
-            short_stream.close()
-            stop(short_proc)
-            admission_time = datetime.fromtimestamp(deadline, timezone.utc)
+            short_source = echo_server.source_after_echo() if server_first else short_stream
+            transfer(short_source, short_stream)
+
+            def disable_expired(peer):
+                require(peer == short.peer_id and keys.revoked(peer), "unexpected expiry target")
+                stats("/kick", [peer])
+
+            def observe_expired(peer):
+                online = peer in stats("/online")
+                established = tcp_open(peer)
+                return PeerObservation(peer, not keys.revoked(peer), int(online or established))
+
+            admission_time = datetime.fromtimestamp(deadline - 1, timezone.utc)
             try:
+                require(access.sweep_expired_keys(keys) == 0 and not keys.revoked(short.peer_id),
+                        "key retired before its deadline")
+                probe(short_stream)
+                until(lambda: tcp_open(short.peer_id), "short-lived connection was not established")
+                before = echo_server.bytes_seen()
+                admission_time += timedelta(seconds=1)
+                if not sweep_first:
+                    assert_denied(short_token)
+                    require(keys.revoked(short.peer_id), "login did not record expiry")
+                require(access.sweep_expired_keys(keys) == 1 and access.pending() == [short]
+                        and keys.revoked(short.peer_id), "missing expiry job")
+                require(tcp_open(short.peer_id), "connection closed before the expiry worker ran")
+                status = access.process_next(disable_expired, observe_expired)
+                measurement["expiry_pending_after_kick"] = status == "pending"
+                if status == "pending":
+                    require(access.pending() == [short], "lost expiry retry")
+
+                # The worker does not send application bytes or close either
+                # endpoint. Exercise the original stream before any reconnect.
+                check_revoked_stream(short_source, short_stream)
+                until(lambda: short.peer_id not in stats("/online") and not tcp_open(short.peer_id),
+                      "expired session remained at the gateway")
+                time.sleep(0.25)
+                require(short_proc.poll() is None and echo_server.bytes_seen() == before,
+                        "expired client exited or its payload reached the echo service")
                 assert_denied(short_token)
-                require(keys.revoked(short.peer_id), "key expiry was not recorded")
+                if status == "pending":
+                    admission_time += timedelta(seconds=5)
+                    status = access.process_next(disable_expired, observe_expired)
+                require(status == "confirmed" and access.sweep_expired_keys(keys) == 0
+                        and not access.pending(), "expiry was not confirmed exactly once")
+                require(trial.sessions.resolve(short_login) == ACCOUNT, "expiry removed cabinet access")
+                measurement["expiry_sweep_first"] = sweep_first
+                measurement["expired_stream_closed"] = True
             finally:
                 admission_time = None
+            short_stream.close()
+            stop(short_proc)
             probe(kept_stream)
             probe(new_stream)
             measurement["denied_at_key_expiry"] = True
@@ -546,16 +590,20 @@ if __name__ == "__main__":
                         help="simulate lost queue completion and repeat after the worker lease")
     parser.add_argument("--expired-login", action="store_true",
                         help="report a lost gateway profile after account login cleanup")
+    parser.add_argument("--sweep-first", action="store_true",
+                        help="retire the short-lived key without a new login in --expired-login")
     parser.add_argument("--server-first", action="store_true",
                         help="send from the echo service first after the idle window")
     args = parser.parse_args()
     if args.server_first and args.idle_seconds is None:
         parser.error("--server-first requires --idle-seconds")
+    if args.sweep_first and not args.expired_login:
+        parser.error("--sweep-first requires --expired-login")
     if args.require_isolation:
         require_isolation()
     measured = smoke(args.binary.resolve(strict=True), args.idle_seconds,
                      retry_cleanup=args.retry_cleanup, expired_login=args.expired_login,
-                     server_first=args.server_first)
+                     server_first=args.server_first, sweep_first=args.sweep_first)
     if args.idle_seconds is not None:
         print(json.dumps(measured, sort_keys=True))
     if args.expired_login:

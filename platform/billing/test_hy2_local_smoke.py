@@ -40,6 +40,10 @@ class TestGatewayIsolation(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "idle window"):
             trial.smoke(None, server_first=True)
 
+    def test_sweep_first_requires_the_short_lived_key_scenario(self):
+        with self.assertRaisesRegex(RuntimeError, "expired-login"):
+            trial.smoke(None, sweep_first=True)
+
 
 class TestServerFirst(unittest.TestCase):
     def test_two_destinations_can_push_to_their_own_client_without_an_echo(self):

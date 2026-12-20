@@ -1,8 +1,8 @@
 """Device-scoped revocation contract for the isolated TT VPN trial.
 
-There is no network transport and no live panel adapter. Only an internal,
-verified loss report or device replacement may enqueue a binding. Confirmation means a
-fixture read-back observed the exact peer disabled with no active sessions.
+There is no network transport and no live panel adapter. A verified loss,
+device replacement or retirement at the test node can enqueue a binding.
+Confirmation requires observing that peer disabled with no active sessions.
 """
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -97,6 +97,9 @@ class TrialPeerRevocations:
         peer, owner = binding
         if owner != account:
             raise PermissionError("Recovery unavailable")
+        return self._request(db, peer)
+
+    def _request(self, db, peer):
         db.execute("""INSERT INTO trial_peer_revoke_outbox (peer,requested) VALUES (?,?)
                       ON CONFLICT(peer) DO NOTHING""",
                    (peer, utc(self.sessions.clock()).isoformat()))
@@ -105,6 +108,25 @@ class TrialPeerRevocations:
         if row is None:
             raise RuntimeError("Device revocation was not recorded")
         return "pending" if row[0] is None else "confirmed"
+
+    def sweep_expired_keys(self, keys):
+        """One local poll. Do not sign the device out of its cabinet.
+
+        Commit at the node first. A later sweep can repair a missed handoff
+        even after clock correction. Match immutable bindings only and leave
+        retries, in-flight leases and completed revocations untouched.
+        """
+        retired = keys.retire_due(int(utc(self.sessions.clock()).timestamp()))
+        if not retired:
+            return 0
+        with self.sessions.ledger.transaction() as db:
+            unqueued = db.execute("""SELECT b.peer FROM trial_peer_bindings b
+                WHERE NOT EXISTS (SELECT 1 FROM trial_peer_revoke_outbox q
+                                  WHERE q.peer=b.peer)""").fetchall()
+            targets = [peer for peer, in unqueued if peer in retired]
+            for peer in targets:
+                self._request(db, peer)
+            return len(targets)
 
     def revoke_for_verified_account(self, account, handle):
         """Internal loss report after independent owner and device verification.
@@ -146,10 +168,13 @@ class TrialPeerRevocations:
         """
         with self.sessions.ledger.transaction() as db:
             now = utc(self.sessions.clock())
+            # A clock correction must not postpone the first attempt.
+            # Only an actual lease or retry delay can make a job unavailable.
             row = db.execute("""SELECT q.peer, COALESCE(a.attempt,0)+1,
-                    COALESCE(a.available,q.requested) AS due
+                    COALESCE(a.available,min(q.requested,?)) AS due
                 FROM trial_peer_revoke_outbox q LEFT JOIN trial_peer_attempts a ON a.peer=q.peer
-                WHERE q.confirmed IS NULL ORDER BY due,q.requested,q.peer LIMIT 1""").fetchone()
+                WHERE q.confirmed IS NULL ORDER BY due,q.requested,q.peer LIMIT 1""",
+                (now.isoformat(),)).fetchone()
             if row is None:
                 return "idle"
             peer, attempt, due = row

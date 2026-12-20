@@ -7,6 +7,7 @@ serialized gateway writes. The read-only queue lives in activation_queue.py.
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from renewal import Renewal, validate_order, validate_receipt
 
 
@@ -27,7 +28,7 @@ class SQLiteLedger:
         self.path = str(path)
         if self.path == ":memory:":
             raise ValueError("Use a persistent file")
-        with self.transaction() as db:
+        with self.transaction(create=True) as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS orders (
               id TEXT PRIMARY KEY, account TEXT NOT NULL, days INTEGER NOT NULL,
@@ -44,8 +45,11 @@ class SQLiteLedger:
             """)
 
     @contextmanager
-    def transaction(self):
-        db = sqlite3.connect(self.path, timeout=10)
+    def transaction(self, *, create=False):
+        # A running worker must not recreate a lost ledger as an empty file.
+        mode = "rwc" if create else "rw"
+        uri = Path(self.path).absolute().as_uri() + "?mode=" + mode
+        db = sqlite3.connect(uri, uri=True, timeout=10)
         try:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
