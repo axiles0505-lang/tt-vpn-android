@@ -11,11 +11,12 @@ import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.SystemClock;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 import static android.net.NetworkCapabilities.*;
@@ -38,6 +39,16 @@ public final class Probe extends BroadcastReceiver {
     }
 
     private static String measure(ConnectivityManager cm, String action) throws IOException {
+        // Check the emulator -> adb reverse -> host leg separately, before consent.
+        // Never use this socket as a fallback for either routed measurement.
+        if ("tt.CONTROL".equals(action)) {
+            try (Socket local = new Socket()) {
+                local.connect(new InetSocketAddress(InetAddresses.parseNumericAddress("127.0.0.1"), 38746), 3000);
+                local.setSoTimeout(3000);
+                local.getOutputStream().write(new byte[]{'T','T','-','L','O','C','A','L'});
+                return local.getInputStream().read() == 'Y' ? "LOCAL" : "INVALID";
+            }
+        }
         Network vpn = null;
         NetworkCapabilities caps = null;
         for (Network network : cm.getAllNetworks()) {
@@ -69,18 +80,23 @@ public final class Probe extends BroadcastReceiver {
         long sequence = SystemClock.elapsedRealtimeNanos();
         // Pin to this VPN handle. A missing or lost VPN cannot select another network.
         try (Socket socket = vpn.getSocketFactory().createSocket()) {
-            socket.connect(new InetSocketAddress(dest, 3080), 3000);
-            socket.setSoTimeout(3000);
-            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-            out.writeBytes("TT-PATH-");
-            out.writeByte(family);
-            out.writeLong(sequence);
-            out.flush();
+            try {
+                socket.connect(new InetSocketAddress(dest, 3080), 6000);
+            } catch (SocketTimeoutException e) {
+                return "CONNECT_TIMEOUT";
+            }
+            socket.setSoTimeout(6000);
+            byte[] request = ByteBuffer.allocate(17)
+                .put(new byte[]{'T','T','-','P','A','T','H','-'})
+                .put((byte)family).putLong(sequence).array();
+            socket.getOutputStream().write(request);
             DataInputStream in = new DataInputStream(socket.getInputStream());
             byte[] answer = new byte[9];
             in.readFully(answer);
             if (!Arrays.equals(answer, new byte[]{'T','T','-','R','E','P','L','Y','-'})
                     || in.readUnsignedByte() != family || in.readLong() != sequence) return "MISMATCH";
+        } catch (SocketTimeoutException e) {
+            return "READ_TIMEOUT";
         }
         return "OK_" + status;
     }

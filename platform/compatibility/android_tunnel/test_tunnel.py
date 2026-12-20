@@ -54,7 +54,13 @@ class TunnelFixture(unittest.TestCase):
                     f.receive(Fragments(altered))
 
     def test_local_reply_and_rejection(self):
-        with f.responder() as (port, receipts):
+        with f.responder(control=True) as peer:
+            port = peer.server_address[1]
+            receipts = peer.receipts
+            with socket.create_connection(peer.server_address, timeout=3) as sock:
+                sock.sendall(b"TT-LOCAL")
+                self.assertEqual(sock.recv(1), b"Y")
+                self.assertEqual(receipts.get(timeout=2), "local")
             for family in (4, 6):
                 with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
                     sock.sendall(query(family))
@@ -65,6 +71,14 @@ class TunnelFixture(unittest.TestCase):
                 sock.sendall(b"x" * 21)
                 self.assertEqual(sock.recv(1), b"")
                 self.assertEqual(receipts.get(timeout=2), 0)
+
+    def test_control_cannot_replace_a_routed_response(self):
+        with f.responder() as peer:
+            with socket.create_connection(peer.server_address, timeout=3) as sock:
+                sock.sendall(b"TT-LOCAL")
+                sock.shutdown(socket.SHUT_WR)
+                self.assertEqual(sock.recv(1), b"")
+                self.assertEqual(peer.receipts.get(timeout=2), 0)
 
     def test_refuse_nonisolated_host_and_real_device(self):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "TT_TUNNEL_AVD": "tt_smoke"}), \

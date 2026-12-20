@@ -21,7 +21,7 @@ def profile():
         "dns": {"servers": [{"type": "udp", "tag": "local", "server": "127.0.0.1",
                              "server_port": 38744}], "final": "local"},
         "inbounds": [{"type": "tun", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
-                      "auto_route": True, "include_package": [PROBE],
+                      "auto_route": True, "stack": "gvisor", "include_package": [PROBE],
                       "route_address": ["192.0.2.77/32", "2001:db8::77/128"]}],
         "outbounds": [{"type": "vless", "tag": "fixture", "server": "127.0.0.1",
                        "server_port": PORT, "uuid": str(IDENTITY)}],
@@ -57,23 +57,38 @@ def receive(stream):
 
 class Reply(BaseRequestHandler):
     def handle(self):
+        self.server.phase = "accepted"
         try:
-            self.request.settimeout(4)
-            family, sequence = receive(self.request)
-            self.request.sendall(b"\0\0TT-REPLY-" + bytes([family]) + sequence)
+            self.request.settimeout(8)
+            if self.server.control:
+                self.server.control = False
+                if read_exact(self.request, 8) != b"TT-LOCAL":
+                    raise ValueError("Invalid control")
+                family = "local"
+                self.request.sendall(b"Y")
+            else:
+                family, sequence = receive(self.request)
+                self.request.sendall(b"\0\0TT-REPLY-" + bytes([family]) + sequence)
+            self.server.phase = "sent"
             self.server.receipts.put(family)
-        except (ValueError, OSError):
+            # Keep the reverse stream alive until the reader closes its side.
+            if self.request.recv(1):
+                raise ValueError("Extra payload")
+        except (ValueError, OSError) as exc:
+            self.server.phase = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
             self.server.receipts.put(0)
 
 
 @contextmanager
-def responder():
+def responder(*, control=False):
     with TCPServer(("127.0.0.1", 0), Reply) as server:
+        server.phase = "idle"
+        server.control = control
         server.receipts = Queue()
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield server.server_address[1], server.receipts
+            yield server
         finally:
             server.shutdown()
             thread.join()

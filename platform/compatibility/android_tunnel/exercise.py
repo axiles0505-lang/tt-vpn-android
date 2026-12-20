@@ -100,15 +100,16 @@ def wait_state(want, timeout=40):
         sleep(1)
 
 
-def verify_path(want, receipts, handle=None):
+def verify_path(want, peer, handle=None):
     state = wait_state(want)
     if handle is not None and state.split("_")[1] != handle:
         raise RuntimeError("The Android VPN network was recreated")
     for family in (4, 6):
+        peer.phase = "no local accept"
         result = measure("V" + str(family))
         if result != "OK_" + state:
-            raise RuntimeError(f"IPv{family} did not reach the stub on {want}: {result}")
-        if receipts.get(timeout=3) != family:
+            raise RuntimeError(f"IPv{family} on {want}: {result}, peer: {peer.phase}")
+        if peer.receipts.get(timeout=3) != family:
             raise RuntimeError("Unexpected local peer receipt")
         print(f"Android {want} IPv{family} round trip on the requested VPN network passed", flush=True)
     return state.split("_")[1]
@@ -156,7 +157,10 @@ def connected():
     phone.wait_for(check, "connected preview", timeout=28)
 
 
-def run(receipts):
+def run(peer):
+    if measure("CONTROL") != "LOCAL" or peer.receipts.get(timeout=3) != "local":
+        raise RuntimeError("Missing local reverse control")
+    print("Android local reverse control passed before import", flush=True)
     import_one()
     wait_state("OFF")
     phone.tap("Подключиться")
@@ -167,13 +171,13 @@ def run(receipts):
     phone.tap("Подключиться")
     consent(TEST_LABEL, True)
     connected()
-    handle = verify_path("WIFI", receipts)
+    handle = verify_path("WIFI", peer)
     pid = phone.adb("shell", "pidof", phone.APP)
     phone.adb("shell", "input", "keyevent", "KEYCODE_HOME")
     phone.adb("shell", "svc", "wifi", "disable")
-    verify_path("CELL", receipts, handle)
+    verify_path("CELL", peer, handle)
     phone.adb("shell", "svc", "wifi", "enable")
-    verify_path("WIFI", receipts, handle)
+    verify_path("WIFI", peer, handle)
     phone.launch_preview()
     connected()
     if not pid or phone.adb("shell", "pidof", phone.APP) != pid:
@@ -184,7 +188,7 @@ def run(receipts):
     wait_state("OFF")
     phone.tap("Подключиться")
     connected()
-    if verify_path("WIFI", receipts) == handle:
+    if verify_path("WIFI", peer) == handle:
         raise RuntimeError("Unexpected reuse of stopped network")
     print("Manual stop removed the VPN, restart created a new working network", flush=True)
     # Request a change of VPN owner through the system dialog, never via appops.
@@ -204,7 +208,7 @@ def run(receipts):
     phone.find_text("Все серверы · 1")
     phone.find_text(LABEL)
     wait_state("OFF", timeout=0)
-    if not receipts.empty():
+    if not peer.receipts.empty():
         raise RuntimeError("Unexpected extra traffic at the local peer")
     print("Android revoked VPN ownership, no restart observed and profile survived cold start", flush=True)
 
@@ -220,11 +224,11 @@ def main(companion, helper):
     if "Success" not in phone.adb("install", "-t", helper):
         raise RuntimeError("Probe installation failed")
     phone.install_preview(companion, "x86_64")
-    with responder() as (port, receipts):
+    with responder(control=True) as peer:
         reverse = f"tcp:{PORT}"
-        phone.adb("reverse", "--no-rebind", reverse, f"tcp:{port}")
+        phone.adb("reverse", "--no-rebind", reverse, f"tcp:{peer.server_address[1]}")
         try:
-            run(receipts)
+            run(peer)
         finally:
             phone.adb("shell", "am", "force-stop", phone.APP, required=False)
             phone.adb("reverse", "--remove", reverse, required=False)
