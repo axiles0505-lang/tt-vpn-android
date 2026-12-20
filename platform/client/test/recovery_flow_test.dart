@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,6 +26,25 @@ const revoked = {
   'message': 'Android revoked VPN permission.'
 };
 
+// Hold connection establishment open even after close(), like a platform
+// lookup which reports its result after the app has switched sessions.
+class _PendingProbe extends Fake implements HttpClient {
+  final ready = Completer<HttpClientRequest>();
+  int forced = 0;
+  @override
+  Duration? connectionTimeout;
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) {
+    expect(url, Uri.https('api64.ipify.org', '/', {'format': 'json'}));
+    return ready.future;
+  }
+
+  @override
+  void close({bool force = false}) {
+    if (force) forced++;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const native = MethodChannel('dev.idy.sing_box_flutter/methods');
@@ -38,6 +58,9 @@ void main() {
   late bool enabled;
   late bool alternate, rejectWrite, pauseWidget;
   late int stops, writes;
+  late bool autoProbe;
+  final probes = <_PendingProbe>[];
+  int? closesAtStop;
   String? saved;
   Completer<bool>? permissionResult;
   Completer<void>? stopResult, startAck;
@@ -62,7 +85,8 @@ void main() {
       ..put(SavedSubscription(Uri.parse('https://unit.invalid/sub')),
           members: [selected]);
     return jsonEncode({
-      'autoProbe': false,
+      'autoProbe': autoProbe,
+      'autoProbePolicy': 3,
       'autoRecovery': enabled,
       'library': library.snapshot(),
       'subscriptions': sources.snapshot(library),
@@ -74,6 +98,9 @@ void main() {
     startResult = startupError;
     starts = permissions = 0;
     stops = writes = 0;
+    autoProbe = false;
+    probes.clear();
+    closesAtStop = null;
     alternate = rejectWrite = false;
     pauseWidget = true;
     saved = null;
@@ -109,6 +136,7 @@ void main() {
           status = startResult;
           return null;
         case 'stop':
+          closesAtStop = probes.isEmpty ? null : probes.last.forced;
           stops++;
           if (stopResult != null) await stopResult!.future;
           status = disconnected;
@@ -191,6 +219,112 @@ void main() {
     await tester.tap(find.text('Переподключиться'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 450));
+  }
+
+  Future<void> withProbes(Future<void> Function() body) =>
+      HttpOverrides.runZoned(body, createHttpClient: (_) {
+        final client = _PendingProbe();
+        probes.add(client);
+        return client;
+      });
+
+  testWidgets('switch closes old HTTPS before stop and starts a fresh check',
+      (tester) => withProbes(() async {
+    autoProbe = true;
+    await switchDialog(tester);
+    await tester.pump(const Duration(seconds: 1));
+    final old = probes.single;
+    expect(old.forced, 0);
+    await confirmSwitch(tester);
+    expect(closesAtStop, 1);
+    expect(starts, 2);
+    await tester.pump(const Duration(seconds: 1));
+    expect(probes, hasLength(2));
+    old.ready.completeError(const SocketException('late synthetic response'));
+    await tester.pump(const Duration(seconds: 3));
+    expect(probes, hasLength(2));
+    expect(probes.last.forced, 0);
+    expect(find.text('Остановить проверку'), findsOneWidget);
+    expect(find.textContaining('HTTPS-сервис недоступен'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(probes.last.forced, 1);
+  }));
+
+  testWidgets('manual stop cancels a probe without stopping VPN or retrying',
+      (tester) => withProbes(() async {
+    startResult = connected;
+    await launch(tester);
+    await tester.tap(find.text('Проверить интернет'));
+    await tester.pump();
+    final old = probes.single;
+    await tester.tap(find.text('Остановить проверку'));
+    await tester.pump();
+    expect(old.forced, 1);
+    expect(find.text('Проверить интернет'), findsOneWidget);
+    await tester.tap(find.text('Проверить интернет'));
+    await tester.pump();
+    expect(probes, hasLength(2));
+    old.ready.completeError(const SocketException('late synthetic response'));
+    await tester.pump();
+    expect(probes.last.forced, 0);
+    await tester.tap(find.text('Остановить проверку'));
+    await tester.pump(const Duration(seconds: 20));
+    expect(probes.last.forced, 1);
+    expect(stops, 0);
+    expect(probes, hasLength(2));
+    expect(find.text('VPN ПОДКЛЮЧЁН'), findsOneWidget);
+    await finish(tester, 1);
+  }));
+
+  testWidgets('cancelling during startup backoff prevents the next request',
+      (tester) => withProbes(() async {
+    startResult = connected;
+    autoProbe = true;
+    await launch(tester);
+    await tester.pump(const Duration(seconds: 1));
+    probes.single.ready.completeError(const SocketException('synthetic outage'));
+    await tester.pump();
+    expect(probes.single.forced, 1);
+    await tester.tap(find.text('Остановить проверку'));
+    await tester.pump();
+    await emit(tester, connected);
+    await tester.pump(const Duration(seconds: 20));
+    expect(probes, hasLength(1));
+    expect(find.text('Проверить интернет'), findsOneWidget);
+    expect(stops, 0);
+    await finish(tester, 1);
+  }));
+
+  for (final leave in [false, true]) {
+    testWidgets('stop automatic probe on ${leave ? "background" : "revocation"}',
+        (tester) => withProbes(() async {
+      startResult = connected;
+      autoProbe = true;
+      await launch(tester);
+      await tester.pump(const Duration(seconds: 1));
+      final old = probes.single;
+      if (leave) {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      } else {
+        await emit(tester, revoked);
+      }
+      expect(old.forced, 1);
+      old.ready.completeError(const SocketException('late synthetic response'));
+      await tester.pump(const Duration(seconds: 15));
+      expect(probes, hasLength(1));
+      expect(stops, 0);
+      if (leave) {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(probes, hasLength(2));
+        await tester.tap(find.text('Остановить проверку'));
+        await tester.pump(const Duration(seconds: 20));
+        expect(probes, hasLength(2));
+        expect(probes.last.forced, 1);
+      }
+      await finish(tester, 1);
+    }));
   }
 
   void originalSelection() {

@@ -14,6 +14,9 @@ class LoopbackOnly extends HttpOverrides {
   final SecurityContext trust;
   final int port;
   final Future<void> Function()? beforeFirstSource;
+  static final _diagnostic = Uri.https('api64.ipify.org', '/', {
+    'format': 'json',
+  });
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
@@ -24,10 +27,12 @@ class LoopbackOnly extends HttpOverrides {
       // Route the actual socket through one private adb reverse mapping.
       if (proxy != null ||
           proxyPort != null ||
-          uri != Uri.https('127.0.0.1', uri.path)) {
+          (uri != Uri.https('127.0.0.1', uri.path) && uri != _diagnostic)) {
         throw StateError('Unexpected QA destination');
       }
       if (uri.path == '/first') await beforeFirstSource?.call();
+      // Even the diagnostic client gets a local IP socket. Do not resolve
+      // the public hostname, consult a proxy or use system certificates.
       return SecureSocket.startConnect(
         InternetAddress.loopbackIPv4,
         port,

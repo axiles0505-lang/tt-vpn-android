@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.15 · TEST 51';
+const _version = '0.15.16 · TEST 52';
 
 void main() => runApp(const TTApp());
 
@@ -326,6 +326,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _startAndReadStatus(String config) async {
+    setState(_clearProbe);
     final revision = _nativeStatusRevision;
     try {
       final started = _vpn.start(config: config, name: 'TT VPN');
@@ -365,11 +366,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _foregroundEpoch++;
         _stopRefresh();
         _stopTraffic();
-        _probeEpoch++;
-        _probe = null;
-        _probeMessage = '';
-        _probeAge.stop();
-        _probeAge.reset();
+        _clearProbe();
       });
     } else if (_foreground && !wasForeground) {
       if (mounted && (_ready || _busy)) setState(() {
@@ -392,10 +389,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final Stopwatch _probeAge = Stopwatch();
   bool get _probeFresh => _probe != null && isFreshProbe(_probeAge.elapsed);
   String _probeMessage = '';
-  bool _probing = false;
-  int _probeEpoch = 0;
-  int? _autoProbeEpoch;
+  ConnectivityProbe? _activeProbe;
+  bool get _probing => _activeProbe != null;
+  bool _autoProbeStarted = false;
   bool _autoProbe = false;
+
+  void _clearProbe() {
+    final old = _activeProbe;
+    _activeProbe = null;
+    _autoProbeStarted = false;
+    _probe = null;
+    _probeMessage = '';
+    _probeAge.stop();
+    _probeAge.reset();
+    old?.cancel();
+  }
+
+  void _stopProbe() {
+    if (!_probing) return;
+    setState(() {
+      _clearProbe();
+      // Do not re-arm an explicitly cancelled check for this connection.
+      _autoProbeStarted = true;
+    });
+  }
+
   AppRoutingChoice? _routing;
   bool _storeLoaded = false;
   List<InstalledApp>? _routingApps;
@@ -670,6 +688,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           setState(() {
             _storeChanged = _storeFailed = true;
             _writeFailed = false;
+            _clearProbe();
             _cancelRecovery();
             _stopRefresh();
           });
@@ -698,8 +717,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _maybeAutoProbe() {
     if (!mounted || !_foreground || !_autoProbe || !_ready || _storeFailed || !_connected || _resumeStatusUnconfirmed ||
-        _busy || _probing || _autoProbeEpoch == _probeEpoch) return;
-    _autoProbeEpoch = _probeEpoch;
+        _busy || _probing || _autoProbeStarted) return;
+    _autoProbeStarted = true;
     unawaited(_checkInternet(automatic: true));
   }
 
@@ -778,9 +797,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           VpnConnectionState.disconnecting => DiagnosticKind.disconnecting,
           VpnConnectionState.error => DiagnosticKind.error,
         });
-        _probeEpoch++;
-        _probe = null;
-        _probeMessage = '';
+        _clearProbe();
         _protectionRequest++;
         _systemAlwaysOn = null;
         _systemLockdown = null;
@@ -906,9 +923,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _systemAlwaysOn = null;
         _systemLockdown = null;
         _journal.add(DiagnosticKind.engineUnavailable);
-        _probeEpoch++;
-        _probe = null;
-        _probeMessage = '';
+        _clearProbe();
         _elapsed.stop();
         _message = tt('Состояние VPN неизвестно. Повторите проверку.', 'VPN status unknown. Check again.');
       });
@@ -972,7 +987,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview51';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview52';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -2219,9 +2234,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _smartHistory.clear();
     _journal.clear();
     _routingRevision++;
-    _probeEpoch++;
-    _probe = null;
-    _probeMessage = '';
+    _clearProbe();
   }
 
   bool get _canRemove => mounted && _ready && !_busy && _idle && !_storeChanged &&
@@ -2269,19 +2282,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _checkInternet({bool automatic = false}) async {
-    if (_busy || _probing || !_ready || _resumeStatusUnconfirmed || !(_connected || _idle) ||
-        (automatic && !_foreground)) return;
-    final epoch = _probeEpoch;
+    if (_busy || _probing || !_ready || !_foreground || _resumeStatusUnconfirmed ||
+        !(_connected || _idle)) return;
+    final check = ConnectivityProbe();
+    bool current() => mounted && _foreground && identical(_activeProbe, check);
     final measured = _connected ? _profiles.selected : null;
     setState(() {
-      _probing = true; _probe = null; _probeMessage = '';
+      _activeProbe = check; _probe = null; _probeMessage = '';
       _probeAge.stop(); _probeAge.reset();
     });
     try {
       final result = automatic
-        ? await probeWithRetry(isCurrent: () => mounted && _foreground && epoch == _probeEpoch && _connected && _autoProbe)
-        : await probeConnectivity();
-      if (result != null && mounted && epoch == _probeEpoch) setState(() {
+        ? await probeWithRetry(isCurrent: () => current() && _connected && _autoProbe,
+            attempt: check.attempt, wait: check.wait)
+        : await check.attempt();
+      if (result != null && current()) setState(() {
         _probe = result;
         _probeAge.reset(); _probeAge.start();
         if (measured != null && _connected && identical(measured, _profiles.selected)) {
@@ -2291,7 +2306,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           responseMs: result.responseTime.inMilliseconds);
       });
     } catch (_) {
-      if (mounted && epoch == _probeEpoch) setState(() {
+      if (current()) setState(() {
         if (measured != null && _connected && identical(measured, _profiles.selected)) {
           _smartHistory.record(measured, null);
         }
@@ -2299,8 +2314,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _probeMessage = tt('Тестовый HTTPS-сервис недоступен. Причина пока неизвестна.', 'HTTPS test service unavailable. The cause is unknown.');
       });
     } finally {
-      if (mounted) {
-        setState(() => _probing = false);
+      if (current()) {
+        setState(() => _activeProbe = null);
         _maybeAutoProbe();
       }
     }
@@ -2402,6 +2417,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<bool> _disconnect() async {
     _cancelRecovery();
+    setState(_clearProbe);
     final revision = _nativeStatusRevision;
     final epoch = _foregroundEpoch;
     try {
@@ -2419,6 +2435,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _clearProbe();
     _stopRefresh();
     _cancelPermissionRequest();
     _finishPermissionWait();
@@ -2602,9 +2619,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               : _probe != null ? tt('Последняя проверка устарела', 'Last check is stale')
                : _probeMessage.isNotEmpty ? tt('Проверка интернета не пройдена', 'Internet test failed') : tt('Трафик не проверен', 'Traffic not checked'),
               textAlign: TextAlign.center, style: TextStyle(color: ttMuted(context), fontSize: 12)),
-            if (_connected && !_verified && !_probing && !_resumeStatusUnconfirmed)
-              Center(child: TextButton(onPressed: _busy ? null : _checkInternet,
-                child: Text(tt('Проверить интернет', 'Check internet')))),
+            if (_connected && !_verified && !_resumeStatusUnconfirmed)
+              Center(child: TextButton(onPressed: _probing ? _stopProbe : _busy ? null : _checkInternet,
+                child: Text(_probing ? tt('Остановить проверку', 'Stop check')
+                    : tt('Проверить интернет', 'Check internet')))),
             const SizedBox(height: 20),
             if (_android && _connected && _trafficSupported) ...[_trafficPanel(), const SizedBox(height: 12)],
             if (!_storeFailed && _profile != null) InkWell(borderRadius: BorderRadius.circular(20),
@@ -2747,20 +2765,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 value: _autoProbe,
                 onChanged: (value) {
                   setState(() { _autoProbe = value; if (value) {
-                    _autoProbeEpoch = null;
+                    _autoProbeStarted = false;
                   } else {
-                    _probeEpoch++;
-                    _probe = null;
-                    _probeMessage = '';
+                    _clearProbe();
                   } });
                   unawaited(_saveProfiles());
                   _maybeAutoProbe();
                 }),
               Text(tt('При проверке сервис ipify.org увидит внешний IP. Профиль, ключи и данные аккаунта не отправляются.', 'The test service ipify.org sees your public IP. Profile, keys and account data are not sent.'),
                 style: TextStyle(fontSize: 12, color: ttMuted(context))),
-              OutlinedButton(onPressed: !_busy && !_probing && _ready && !_resumeStatusUnconfirmed && (_idle || _connected)
+              OutlinedButton(onPressed: _probing ? _stopProbe : !_busy && _ready && !_resumeStatusUnconfirmed && (_idle || _connected)
                 ? _checkInternet : null,
-                child: Text(_probing ? tt('Проверяем…', 'Checking…') : tt('Проверить интернет и IP', 'Check internet and IP'))),
+                child: Text(_probing ? tt('Остановить проверку', 'Stop check') : tt('Проверить интернет и IP', 'Check internet and IP'))),
               if (_probe != null) ...[
                 Text(_probeFresh ? tt('HTTPS-запрос выполнен', 'HTTPS request succeeded') : tt('Последняя HTTPS-проверка устарела', 'Last HTTPS check is stale')),
                 SelectableText(tt('Внешний IP: ${_probe!.address}', 'Public IP: ${_probe!.address}')),

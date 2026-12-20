@@ -102,9 +102,36 @@ def exercise(s):
     visible("Обновить все", True)
     restart()
     visible("Обновить все", True)
-    sleep(1)
-    s.verify()
     print("Android retry fetched only the unfinished group, both deadlines, selection and favorites persisted", flush=True)
+
+    press("Настройки")
+    width, height = map(int, re.findall(r"(\d+)x(\d+)", phone.adb("shell", "wm", "size"))[-1])
+    check = "Проверить интернет и IP"
+
+    def locate(root):
+        target = phone.matching_node(root, check, clickable=True)
+        # Leave space for the result to appear below the button.
+        if target is not None and phone.node_center(target)[1] < height * 0.63:
+            return target
+        if phone.matching_node(root, "Настройки") is not None:
+            phone.adb("shell", "input", "swipe", str(width // 2), str(height * 7 // 10),
+                      str(width // 2), str(height * 4 // 10), "650")
+            sleep(0.5)
+        return None
+
+    phone.tap_node(phone.wait_for(locate, "network check in settings", timeout=85))
+    if not s.started["probe"].wait(4):
+        raise RuntimeError("Missing local diagnostic check")
+    phone.tap_node(visible("Остановить проверку", True, timeout=6))
+    if not s.closed["probe"].wait(4):
+        raise RuntimeError("Cancelled diagnostic connection remained open")
+    press(check)
+    visible("203.0.113.2")
+    phone.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    visible("VPN отключён")
+    visible("Demo beta")
+    s.verify()
+    print("Android cancelled a stalled loopback HTTPS check before timeout and displayed only the retry result", flush=True)
 
 
 def main(apk, tls):

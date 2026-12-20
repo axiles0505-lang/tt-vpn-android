@@ -14,6 +14,8 @@ sys.path.insert(0, str(HERE.parents[1] / "billing"))
 from store_demo import ACCOUNT, Trial
 from storefront import Buyer
 
+PROBE_PATH = "/?format=json"
+
 
 def renewed_terms(path, plan):
     # Only the demo ledger's clock advances. Never adjust the device clock.
@@ -47,14 +49,15 @@ class Scenario:
              ("/fixture", "background"), ("/first", "Obsolete"),
              ("/first", "Delta"), ("/second", "manual"),
              ("/fixture", "stopped"), ("/second", "unavailable"),
-             ("/fixture", "offline"), ("/second", "Epsilon"), ("/fixture", "complete"))
+             ("/fixture", "offline"), ("/second", "Epsilon"), ("/fixture", "complete"),
+             (PROBE_PATH, "probe"), (PROBE_PATH, "probe_retry"))
 
     def __init__(self, directory):
         self.lock = Lock()
         self.index = 0
         self.failed = Event()
         self.retry_ready = Event()
-        self.started = {k: Event() for k in ("automatic", "manual")}
+        self.started = {k: Event() for k in ("automatic", "manual", "probe")}
         self.closed = {k: Event() for k in self.started}
         self.seed = json.loads((HERE.parent / "profiles-0.14.3.json").read_text())
         self.seed.update(autoProbe=False, autoRecovery=False)
@@ -81,6 +84,9 @@ class Scenario:
             if step == "Delta" and not self.retry_ready.is_set():
                 self.failed.set()
                 raise ValueError("Unexpected retry before user confirmation")
+            if step == "probe_retry" and not self.closed["probe"].is_set():
+                self.failed.set()
+                raise ValueError("Previous check still open")
             self.index += 1
             return step
 
@@ -104,7 +110,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         s = self.server.scenario
-        if self.headers.get("Host") not in {"127.0.0.1", "127.0.0.1:443"} or any(
+        host = "api64.ipify.org" if self.path == PROBE_PATH else "127.0.0.1"
+        if self.headers.get("Host") not in {host, host + ":443"} or any(
                 h in self.headers for h in ("Authorization", "Cookie", "Proxy-Authorization")):
             s.failed.set()
             return self.send_error(400)
@@ -115,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(503 if step == "unavailable" else 200)
         if self.path == "/fixture":
             body = json.dumps(dict(phase=step, seed=s.seed, terms=s.terms)).encode()
+        elif self.path == PROBE_PATH:
+            body = json.dumps({"ip": "203.0.113.1" if stall else "203.0.113.2"}).encode()
         else:
             body = profile("Partial" if stall else step)
             expiry = s.terms[int(self.path == "/second")]
@@ -129,9 +138,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
         if stall:
             # Leave a syntactically valid but incomplete transfer pending.
-            # Only a client disconnect before its 25 s timeout counts.
+            # Require a disconnect before the client's own 12 s or 25 s timeout.
             s.started[step].set()
-            self.connection.settimeout(19)
+            self.connection.settimeout(9 if step == "probe" else 19)
             try:
                 if self.connection.recv(1):
                     raise ValueError("Unexpected client data")

@@ -41,14 +41,44 @@ String parsePublicAddress(String body) {
   return address.address;
 }
 
-/// Explicitly user-initiated test. No proxy override, credentials or telemetry.
-/// An HTTPS result is not proof of tunnel routing, leak protection or bandwidth.
-Future<ProbeResult> probeConnectivity() async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-  final elapsed = Stopwatch()..start();
-  try {
-    return await (() async {
+/// One session owns its network requests and all retry delays. Cancellation
+/// closes the current client synchronously, before the native VPN is stopped.
+class ConnectivityProbe {
+  final _stop = Completer<void>();
+  HttpClient? _active;
+
+  void cancel() {
+    if (_stop.isCompleted) return;
+    _stop.complete();
+    final client = _active;
+    _active = null;
+    client?.close(force: true);
+  }
+
+  Future<void> wait(Duration duration) async {
+    if (_stop.isCompleted) return;
+    final elapsed = Completer<void>();
+    final timer = Timer(duration, elapsed.complete);
+    try {
+      await Future.any([elapsed.future, _stop.future]);
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  /// HTTPS reachability alone cannot establish tunnel routing or bandwidth.
+  Future<ProbeResult> attempt() async {
+    if (_stop.isCompleted || _active != null) {
+      throw StateError('Inactive or busy check');
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    _active = client;
+    final elapsed = Stopwatch()..start();
+
+    Future<ProbeResult> read() async {
       final request = await client.getUrl(Uri.https('api64.ipify.org', '/', {'format': 'json'}));
+      // A late connection must not send a request after cancellation or timeout.
+      if (!identical(_active, client)) throw const HttpException('Closed check');
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final response = await request.close();
@@ -62,10 +92,21 @@ Future<ProbeResult> probeConnectivity() async {
       }
       final address = parsePublicAddress(utf8.decode(bytes));
       return ProbeResult(address, elapsed.elapsed);
-    })().timeout(const Duration(seconds: 12));
-  } finally {
-    client.close(force: true);
-    elapsed.stop();
+    }
+
+    try {
+      // Keep late transport errors observed even if the lookup cannot be interrupted.
+      return await Future.any<ProbeResult>([
+        read(),
+        _stop.future.then<ProbeResult>((_) => throw const HttpException('Cancelled')),
+      ]).timeout(const Duration(seconds: 12));
+    } finally {
+      elapsed.stop();
+      if (identical(_active, client)) {
+        _active = null;
+        client.close(force: true);
+      }
+    }
   }
 }
 
@@ -73,16 +114,15 @@ Future<ProbeResult> probeConnectivity() async {
 /// its first remote connection is ready. Stop retrying when the session changes.
 Future<ProbeResult?> probeWithRetry({
   required bool Function() isCurrent,
-  Future<ProbeResult> Function()? attempt,
+  required Future<ProbeResult> Function() attempt,
   Future<void> Function(Duration)? wait,
 }) async {
-  final run = attempt ?? probeConnectivity;
   final pause = wait ?? (duration) => Future<void>.delayed(duration);
   for (var index = 0; index < 3; index++) {
     await pause(Duration(milliseconds: [600, 1000, 2000][index]));
     if (!isCurrent()) return null;
     try {
-      final result = await run();
+      final result = await attempt();
       return isCurrent() ? result : null;
     } catch (_) {
       if (!isCurrent()) return null;

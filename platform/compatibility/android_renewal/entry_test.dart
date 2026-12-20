@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tt_vpn/connectivity_probe.dart';
 import 'package:tt_vpn/subscription_import.dart';
 
 import '../loopback_https.dart';
@@ -10,6 +12,60 @@ import 'entry.dart' as qa;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'diagnostics close partial TLS replies and retry on loopback only',
+    () async {
+      final (server, trust) = await openLocalHttps();
+      addTearDown(() => server.close(force: true));
+      final requests = StreamIterator(server);
+      addTearDown(requests.cancel);
+      const limit = Duration(seconds: 5);
+      Future<HttpRequest> next() async {
+        expect(await requests.moveNext().timeout(limit), true);
+        final request = requests.current;
+        expect(request.method, 'GET');
+        expect(request.uri.toString(), '/?format=json');
+        expect(request.headers.host, 'api64.ipify.org');
+        expect(request.headers[HttpHeaders.authorizationHeader], isNull);
+        expect(request.headers[HttpHeaders.cookieHeader], isNull);
+        return request;
+      }
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final first = ConnectivityProbe();
+        final failed = expectLater(
+          first.attempt(),
+          throwsA(isA<IOException>()),
+        );
+        final peer = await (await next()).response.detachSocket(
+          writeHeaders: false,
+        );
+        try {
+          final closed = peer.drain<void>();
+          peer.add(
+            ascii.encode(
+              'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n'
+              '{"ip":"203.0.113.1"}',
+            ),
+          );
+          await peer.flush();
+          first.cancel();
+          first.cancel();
+          await failed.timeout(limit);
+          await closed.timeout(limit);
+        } finally {
+          peer.destroy();
+        }
+        await expectLater(first.attempt(), throwsStateError);
+        final retry = ConnectivityProbe().attempt();
+        final response = (await next()).response;
+        response.write('{"ip":"203.0.113.2"}');
+        await response.close();
+        expect((await retry.timeout(limit)).address, '203.0.113.2');
+      }, qa.LoopbackOnly(trust, server.port));
+    },
+  );
 
   test(
     'QA only connects to authenticated loopback at the approved origin',

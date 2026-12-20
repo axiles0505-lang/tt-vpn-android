@@ -7,6 +7,7 @@ on:
       - 'platform/compatibility/android_renewal/**'
       - 'platform/compatibility/profiles-0.14.3.json'
       - 'platform/client/lib/main.dart'
+      - 'platform/client/lib/connectivity_probe.dart'
       - 'platform/client/lib/*subscription*.dart'
       - 'platform/client/tool/android_widget.py'
       - 'platform/client/tool/widget_runtime/TTProfileStore.kt'
@@ -93,8 +94,8 @@ jobs:
           bash ../qa/install_emulator_sdk.sh
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           bash ../qa/start_avd.sh
-      - name: Interrupt the automatic read and the second visible source, then verify recovery
-        timeout-minutes: 7
+      - name: Verify filtered renewal recovery and cancel a local diagnostic request
+        timeout-minutes: 9
         run: python -B "$QA/exercise.py" "$RUNNER_TEMP/renewal/qa.apk" "$RUNNER_TEMP/renewal"
       - name: Discard the test device and temporary TLS material
         if: always()

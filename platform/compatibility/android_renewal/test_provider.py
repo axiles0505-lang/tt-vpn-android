@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from exercise import check_device, phone
-from provider import Scenario, serve
+from provider import PROBE_PATH, Scenario, serve
 
 
 class TestProvider(unittest.TestCase):
@@ -46,7 +46,8 @@ class TestProvider(unittest.TestCase):
                 if step == "Delta":
                     self.s.retry_ready.set()
                 conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
-                conn.request("GET", path, headers={"Host": "127.0.0.1"})
+                host = "api64.ipify.org" if path == PROBE_PATH else "127.0.0.1"
+                conn.request("GET", path, headers={"Host": host})
                 res = conn.getresponse()
                 self.assertEqual(res.status, 503 if step == "unavailable" else 200)
                 if step in self.s.started:
@@ -55,6 +56,9 @@ class TestProvider(unittest.TestCase):
                     res.close()
                     conn.close()
                     self.assertTrue(self.s.closed[step].wait(2))
+                elif path == PROBE_PATH:
+                    self.assertEqual(json.loads(res.read()), {"ip": "203.0.113.2"})
+                    self.assertIsNone(res.getheader("Subscription-Userinfo"))
                 elif path == "/fixture":
                     data = json.loads(res.read())
                     self.assertEqual(data["phase"], step)
@@ -88,6 +92,13 @@ class TestProvider(unittest.TestCase):
         self.assertEqual(self.s.index, 0)
         with self.assertRaises(RuntimeError):
             self.s.verify()
+
+    def test_diagnostic_retry_cannot_overlap_the_first_read(self):
+        self.s.index = self.s.steps.index((PROBE_PATH, "probe"))
+        self.assertEqual(self.s.next_step(PROBE_PATH), "probe")
+        with self.assertRaises(ValueError):
+            self.s.next_step(PROBE_PATH)
+        self.assertTrue(self.s.failed.is_set())
 
     def test_reject_real_device_and_preexisting_install(self):
         with patch.dict("os.environ", GITHUB_ACTIONS="true"):
