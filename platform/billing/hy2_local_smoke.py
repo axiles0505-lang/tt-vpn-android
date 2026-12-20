@@ -99,7 +99,7 @@ class EchoServer(socketserver.ThreadingTCPServer):
             return self.last_source
 
 
-def auth_handler(keys, denied):
+def auth_handler(keys, access, denied):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             if self.path != "/check":
@@ -111,7 +111,7 @@ def auth_handler(keys, denied):
                 token = json.loads(self.rfile.read(length))["auth"]
             except (ValueError, KeyError, TypeError):
                 return self.send_error(400)
-            identity = keys.admit(token, int(time.time()))
+            identity = access.admit_for_trial(keys, token)
             if identity is None:
                 denied.set()
             result = json.dumps({"ok": identity is not None, "id": identity or ""}).encode()
@@ -191,7 +191,7 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         def start_auth(registry):
             resources = stack.enter_context(ExitStack())
             port = resources.enter_context(serve(ThreadingHTTPServer(
-                (HOST, 0), auth_handler(registry, denied))))
+                (HOST, 0), auth_handler(registry, queue, denied))))
             return resources, port
         auth_resources, auth = start_auth(keys)
         ports = {echo, auth}
@@ -255,6 +255,17 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
                 "tcpForwarding": [{"listen": f"{HOST}:{p}", "remote": f"{HOST}:{echo}"}]})
             return proc, p
 
+        def assert_denied(rejected_token):
+            denied.clear()
+            rejected, rejected_port = client(rejected_token)
+            require(denied.wait(5), "fresh credential was not rejected by the auth handler")
+            require(rejected.wait(5) != 0, "fresh denied client should exit on authentication failure")
+            try:
+                with socket.create_connection((HOST, rejected_port), timeout=1):
+                    raise RuntimeError("fresh denied client exposed a usable forwarder")
+            except ConnectionRefusedError:
+                pass
+
         def connect_token(token):
             proc, port = client(token)
             stream = until(lambda: socket.create_connection((HOST, port), timeout=2),
@@ -303,13 +314,25 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         else:
             new_handle, _ = recovery.redeem(recovery.issue_for_verified_account(ACCOUNT, lost_handle))
 
+        # Hold the worker back. The node still recognizes its key and the
+        # existing stream is live, but a separate login must already fail.
+        require(queue.pending() == [lost] and keys.admit(token, int(time.time())) == lost.peer_id,
+                "expected pending revocation and an unchanged node key")
+        assert_denied(token)
+        # A fresh login with the other key rules out a blanket auth outage.
+        control_proc, control_stream = connect_token(kept_token)
+        control_stream.close()
+        stop(control_proc)
+        probe(old_stream)
+        probe(kept_stream)
+
         def tcp_open(peer):
             # /online counts client instances, not TCP streams.
             snapshots = stats("/dump/streams")["streams"] or []
             return any(row["auth"] == peer and row["state"] == "estab"
                        for row in snapshots)
 
-        measurement = {}
+        measurement = {"denied_before_worker": True, "other_login_before_worker": True}
         kicked_at = None
         baseline = None
         if idle_seconds is not None:
@@ -406,7 +429,7 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
             # its lease. Do not fast-forward the transport or reuse old evidence.
             sessions = DeviceSessions(ledger, lambda: trial.clock() + timedelta(seconds=31),
                                       trial.sessions.max_devices)
-            queue = TrialPeerRevocations(sessions)
+            restarted_worker = TrialPeerRevocations(sessions)
 
             def read_back(peer):
                 require(peer == lost.peer_id and keys.revoked(peer)
@@ -414,7 +437,7 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
                         "gateway did not confirm the same revoked installation")
                 return PeerObservation(peer, False, 0)
 
-            require(queue.process_next(disable, read_back) == "confirmed",
+            require(restarted_worker.process_next(disable, read_back) == "confirmed",
                     "restarted worker did not confirm revocation")
             measurement["confirmed_after_rollback"] = True
         else:
@@ -424,16 +447,6 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
         except ConnectionResetError:
             pass  # Timeout is NOT an acceptable disconnect.
         stop(old_process)
-        def assert_denied(rejected_token):
-            denied.clear()
-            rejected, rejected_port = client(rejected_token)
-            require(denied.wait(5), "fresh credential was not rejected by the auth handler")
-            require(rejected.wait(5) != 0, "fresh denied client should exit on authentication failure")
-            try:
-                with socket.create_connection((HOST, rejected_port), timeout=1):
-                    raise RuntimeError("fresh denied client exposed a usable forwarder")
-            except ConnectionRefusedError:
-                pass
         assert_denied(token)
         probe(kept_stream)
         if expired_login:
@@ -465,6 +478,16 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False
             require(not keyfile.exists(), "missing key store was silently recreated")
         finally:
             parked.rename(keyfile)
+        ledgerfile = Path(trial.sessions.ledger.path)
+        saved = ledgerfile.rename(root / "parked-ledger.db")
+        try:
+            require(keys.admit(kept_token, int(time.time())) == kept.peer_id,
+                    "expected an eligible local key before ledger outage")
+            assert_denied(kept_token)
+            require(not ledgerfile.exists(), "missing ledger was silently recreated")
+        finally:
+            saved.rename(ledgerfile)
+        measurement["denied_during_ledger_outage"] = True
         assert_denied(token)
         connect_token(kept_token)
         connect_token(new_token)

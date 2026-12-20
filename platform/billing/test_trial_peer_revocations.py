@@ -15,6 +15,7 @@ from sqlite_ledger import SQLiteLedger
 from staging_restore import restored_copy
 from store_demo import ACCOUNT, Trial
 from storefront import Buyer
+from trial_gateway_keys import TrialGatewayKeys
 from trial_peer_revocations import PeerObservation, TrialPeerRevocations
 
 
@@ -60,6 +61,7 @@ class TrialPeerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.now = datetime(2026, 12, 17, tzinfo=timezone.utc)
         self.trial = Trial(Path(tmp.name) / "trial.db", lambda: self.now)
+        self.key_path = Path(tmp.name) / "node.db"
         self.sessions = self.trial.sessions
         self.queue = TrialPeerRevocations(self.sessions)
         self.recovery = DeviceRecovery(self.sessions, self.queue)
@@ -82,6 +84,82 @@ class TrialPeerTests(unittest.TestCase):
         lost, _ = self.add_peer(account)
         self.recovery.redeem(self.recovery.issue_for_verified_account(account, lost.handle))
         return lost
+
+    def test_new_login_blocked_from_loss_commit_even_when_node_is_stale(self):
+        self.pay("a", 0)
+        paid = self.trial.store.ledger.account_state(ACCOUNT)
+        lost, _ = self.add_peer()
+        kept, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        old, other = (keys.issue(b.peer_id, int(paid.expires_at.timestamp()),
+                                 int(self.now.timestamp())) for b in (lost, kept))
+        self.now += timedelta(minutes=16)
+        self.assertTrue(self.queue.admit_for_trial(keys, old) == lost.peer_id)
+        self.assertEqual(self.queue.revoke_for_verified_account(ACCOUNT, lost.handle), "pending")
+        self.assertIsNone(self.queue.admit_for_trial(keys, old))
+        self.assertTrue(self.queue.admit_for_trial(keys, other) == kept.peer_id)
+
+        # A failed attempt, a retry delay and a later successful read-back
+        # must all prevent reconnects, including through a stale node store.
+        self.assertEqual(self.queue.process_next(lambda _: None, self.gateway.observe), "pending")
+        self.assertIsNone(self.queue.admit_for_trial(keys, old))
+        self.now += timedelta(seconds=5)
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe), "confirmed")
+        stale = TrialGatewayKeys(self.key_path)
+        self.assertTrue(stale.admit(old, int(self.now.timestamp())) == lost.peer_id)
+        restarted = TrialPeerRevocations(self.sessions)
+        self.assertIsNone(restarted.admit_for_trial(stale, old))
+        self.assertTrue(restarted.admit_for_trial(stale, other) == kept.peer_id)
+        self.assertEqual(self.trial.store.ledger.account_state(ACCOUNT), paid)
+
+    def test_new_login_requires_a_bound_peer_and_an_active_subscription(self):
+        peer, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        key = keys.issue(peer.peer_id, now + 31 * 86400, now)
+        self.assertIsNone(self.queue.admit_for_trial(keys, key))
+        self.trial.begin(self.trial.store.create(Buyer(ACCOUNT), "d30", "activation-fixture", 0))
+        self.assertIsNone(self.queue.admit_for_trial(keys, key))
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.assertTrue(self.queue.admit_for_trial(keys, key) == peer.peer_id)
+        unbound = keys.issue("trial-" + "x" * 32, now + 100, now)
+        self.assertIsNone(self.queue.admit_for_trial(keys, unbound))
+        self.now += timedelta(days=30)
+        self.assertTrue(keys.admit(key, int(self.now.timestamp())) == peer.peer_id)
+        self.assertIsNone(self.queue.admit_for_trial(keys, key))
+
+    def test_unavailable_or_incomplete_ledger_denies_without_recreation(self):
+        self.pay("a", 0)
+        peer, _ = self.add_peer()
+        keys = TrialGatewayKeys.create(self.key_path)
+        now = int(self.now.timestamp())
+        key = keys.issue(peer.peer_id, now + 100, now)
+        path = Path(self.sessions.ledger.path)
+        saved = path.rename(path.with_suffix(".parked"))
+        try:
+            self.assertIsNone(self.queue.admit_for_trial(keys, key))
+            self.assertFalse(path.exists())
+            path.write_bytes(b"synthetic unreadable ledger")
+            self.assertIsNone(self.queue.admit_for_trial(keys, key))
+        finally:
+            saved.replace(path)
+        self.assertTrue(self.queue.admit_for_trial(keys, key) == peer.peer_id)
+        with self.sessions.ledger.transaction() as db:
+            db.execute("DROP TABLE trial_peer_revoke_outbox")
+        self.assertIsNone(self.queue.admit_for_trial(keys, key))
+
+    def test_ledger_check_follows_local_key_validation(self):
+        self.pay("a", 0)
+        lost, _ = self.add_peer()
+        queue = self.queue
+
+        class DelayedLookup:
+            def admit(self, token, now):
+                queue.revoke_for_verified_account(ACCOUNT, lost.handle)
+                return lost.peer_id
+
+        self.assertIsNone(queue.admit_for_trial(DelayedLookup(), None))
+        self.assertEqual(queue.pending(), [lost])
 
     def test_lost_device_after_login_cleanup_needs_no_replacement_or_new_slot(self):
         self.pay("a", 0)

@@ -4,10 +4,13 @@ There is no network transport and no live panel adapter. Only an internal,
 verified loss report or device replacement may enqueue a binding. Confirmation means a
 fixture read-back observed the exact peer disabled with no active sessions.
 """
+from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
+from pathlib import Path
 import re
 import secrets
+import sqlite3
 
 from sqlite_ledger import utc, write_one
 
@@ -57,6 +60,33 @@ class TrialPeerRevocations:
             write_one(db, "INSERT INTO trial_peer_bindings VALUES (?,?,?)",
                       (peer, handle, account))
             return PeerBinding(account, handle, peer)
+
+    def admit_for_trial(self, keys, token):
+        """Check each new login against the local key and the current ledger.
+
+        A committed loss report blocks a new connection before the worker
+        reaches the gateway. Confirmed rows also exclude stale local keys.
+        No session is needed: the cabinet login can expire independently.
+        """
+        peer = keys.admit(token, int(utc(self.sessions.clock()).timestamp()))
+        if not isinstance(peer, str) or not re.fullmatch(r"trial-[A-Za-z0-9_-]{32}", peer):
+            return None
+        uri = Path(self.sessions.ledger.path).absolute().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+                row = db.execute("""SELECT a.expiry FROM trial_peer_bindings b
+                    JOIN accounts a ON a.id=b.account
+                    WHERE b.peer=? AND a.pending=0 AND NOT EXISTS (
+                        SELECT 1 FROM trial_peer_revoke_outbox q WHERE q.peer=b.peer)""",
+                    (peer,)).fetchone()
+            if not row or not isinstance(row[0], str):
+                return None
+            expiry = utc(datetime.fromisoformat(row[0]))
+            if expiry.isoformat() != row[0] or expiry <= utc(self.sessions.clock()):
+                return None
+        except (sqlite3.Error, ValueError, OverflowError):
+            return None
+        return peer
 
     def queue_in_transaction(self, db, account, handle):
         # Keep the binding after session deletion; never reassign it to a new device.
