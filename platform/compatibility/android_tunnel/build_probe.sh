@@ -6,7 +6,9 @@ dir="$RUNNER_TEMP/tt-probe"
 mkdir "$dir" "$dir/dex" "$dir/classes"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 api="$ANDROID_HOME/platforms/android-35/android.jar"
-javac -source 8 -target 8 -bootclasspath "$api" -d "$dir/classes" Probe.java Takeover.java
+# javac needs the JDK's LambdaMetafactory. android.jar provides the Android
+# types on the class path, then d8 handles the lambda for the target runtime.
+javac --release 8 -classpath "$api" -d "$dir/classes" Probe.java Takeover.java
 "$tools/d8" --min-api 31 --lib "$api" --output "$dir/dex" "$dir/classes/com/ttvpn/tunnelprobe/"*.class
 "$tools/aapt2" link -I "$api" --manifest AndroidManifest.xml -o "$dir/raw.apk"
 (cd "$dir/dex"; zip -q -0 ../raw.apk classes.dex)

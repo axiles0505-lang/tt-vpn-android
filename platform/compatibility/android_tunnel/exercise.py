@@ -54,8 +54,22 @@ def consent_button(root, title, accept):
 
 def consent(title, accept):
     device()
-    node = phone.wait_for(lambda r: consent_button(r, title, accept),
-                          "system VPN dialog for the expected test application", timeout=24)
+    seen = set()
+
+    def select(root):
+        for n in root.iter("node"):
+            if n.get("package") == DIALOG:
+                seen.add("dialog")
+                if title in n.get("text", ""):
+                    seen.add("label")
+                if n.get("resource-id") in ("android:id/button1", "android:id/button2"):
+                    seen.add(n.get("resource-id").split("/")[-1])
+        return consent_button(root, title, accept)
+    try:
+        node = phone.wait_for(select, "system VPN dialog for the expected test application", timeout=24)
+    except RuntimeError:
+        print("Consent controls observed:", sorted(seen), flush=True)
+        raise
     focus = [line for line in phone.adb("shell", "dumpsys", "window").splitlines()
              if line.lstrip().startswith("mCurrentFocus=")]
     if len(focus) != 1 or not re.search(
@@ -132,10 +146,12 @@ def import_one():
 
 def connected():
     def check(root):
-        if phone.matching_node(root, "Ошибка подключения") is not None:
-            raise RuntimeError("Android reported a VPN start failure")
-        if phone.matching_node(root, "Запуск отменён") is not None:
-            raise RuntimeError("Application cancelled the start")
+        for marker, reason in (("Ошибка подключения", "Android reported a VPN start failure"),
+                               ("Запуск отменён", "Application cancelled the start"),
+                               ("Разрешение VPN не предоставлено", "Permission was not granted"),
+                               ("Операция не выполнена", "VPN action failed")):
+            if phone.matching_node(root, marker) is not None:
+                raise RuntimeError(reason)
         return phone.matching_node(root, "VPN подключён")
     phone.wait_for(check, "connected preview", timeout=28)
 
