@@ -83,6 +83,124 @@ class TrialPeerTests(unittest.TestCase):
         self.recovery.redeem(self.recovery.issue_for_verified_account(account, lost.handle))
         return lost
 
+    def test_lost_device_after_login_cleanup_needs_no_replacement_or_new_slot(self):
+        self.pay("a", 0)
+        paid = self.trial.store.ledger.account_state(ACCOUNT)
+        lost, old = self.add_peer()
+        stream, _ = self.gateway.connect(lost.peer_id)
+        self.now += timedelta(minutes=15)
+        self.sessions.max_devices = 1
+        kept, other = self.add_peer()  # Removes the expired login, not its gateway binding.
+        with self.assertRaises(PermissionError):
+            self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        with self.assertRaises(ValueError):
+            self.sessions.issue(ACCOUNT)
+        self.assertIsNone(self.sessions.resolve(old))
+        self.assertEqual(self.gateway.observe(lost.peer_id).active_connections, 1)
+        restarted = self.reopen_recovery().trial_peers
+        self.assertEqual(restarted.revoke_for_verified_account(ACCOUNT, lost.handle), "pending")
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertEqual(self.queue.process_next(self.gateway.disable, self.gateway.observe),
+                         "confirmed")
+        self.assertEqual(stream.recv(1), b"")
+        with self.assertRaises(PermissionError):
+            self.gateway.connect(lost.peer_id)
+        self.assertEqual(self.reopen_recovery().trial_peers.revoke_for_verified_account(
+            ACCOUNT, lost.handle), "confirmed")
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.sessions.resolve(other), ACCOUNT)
+        self.assertTrue(self.gateway.observe(kept.peer_id).enabled)
+        self.assertEqual(self.trial.store.ledger.account_state(ACCOUNT), paid)
+
+    def test_lost_device_cancels_only_its_login_pairing_and_pending_recovery(self):
+        self.pay("a", 0)
+        lost, old = self.add_peer()
+        _, kept = self.add_peer()
+        pair = FeedPairing(self.sessions)
+        grant = pair.exchange(pair.issue(old)["code"])
+        other = pair.issue(kept)["code"]
+        recovery = self.recovery.issue_for_verified_account(ACCOUNT, lost.handle)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(lambda _: self.queue.revoke_for_verified_account(
+                ACCOUNT, lost.handle), range(8)))
+        self.assertEqual(outcomes, ["pending"] * 8)
+        self.assertEqual(self.queue.pending(), [lost])
+        self.assertIsNone(self.sessions.resolve(old))
+        self.assertIsNone(pair.resolve(grant))
+        with self.assertRaises(PermissionError):
+            self.recovery.redeem(recovery)
+        self.assertEqual(pair.resolve(pair.exchange(other)), Buyer(ACCOUNT))
+        self.assertEqual(self.sessions.resolve(kept), ACCOUNT)
+        with self.sessions.ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions_v1").fetchone()[0], 1)
+
+    def test_lost_device_rejects_unbound_unknown_or_wrong_owner_without_side_effects(self):
+        bound, old = self.add_peer()
+        plain, kept = self.sessions.issue(ACCOUNT)
+        for owner, handle in (("other", bound.handle), (ACCOUNT, plain),
+                              (ACCOUNT, "x" * 24), (ACCOUNT, None), (None, bound.handle)):
+            with self.assertRaises(PermissionError):
+                self.queue.revoke_for_verified_account(owner, handle)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+        self.assertEqual(self.sessions.resolve(kept), ACCOUNT)
+
+    def test_interrupted_lost_device_revocation_never_commits_half_the_change(self):
+        self.pay("a", 0)
+        lost, old = self.add_peer()
+        pair = FeedPairing(self.sessions)
+        code = pair.issue(old)["code"]
+        for statement, error in (("INSERT ON trial_peer_revoke_outbox", RuntimeError),
+                                 ("DELETE ON sessions_v1", sqlite3.IntegrityError)):
+            with self.sessions.ledger.transaction() as db:
+                db.execute(f"""CREATE TRIGGER skip_change BEFORE {statement}
+                               BEGIN SELECT RAISE(IGNORE); END""")
+            try:
+                with self.assertRaises(error):
+                    self.queue.revoke_for_verified_account(ACCOUNT, lost.handle)
+            finally:
+                with self.sessions.ledger.transaction() as db:
+                    db.execute("DROP TRIGGER skip_change")
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(self.sessions.resolve(old), ACCOUNT)
+        self.assertEqual(pair.resolve(pair.exchange(code)), Buyer(ACCOUNT))
+        self.assertEqual(self.queue.revoke_for_verified_account(ACCOUNT, lost.handle), "pending")
+        self.assertIsNone(self.sessions.resolve(old))
+        self.assertEqual(self.queue.pending(), [lost])
+
+    def test_lost_device_from_restored_ledger_retries_after_unconfirmed_readback(self):
+        lost, token = self.add_peer()
+        with restored_copy(self.sessions.ledger) as restored:
+            sessions = DeviceSessions(restored, lambda: self.now, 1)
+            queue = TrialPeerRevocations(sessions)
+            self.assertIsNone(sessions.resolve(token))
+            self.assertEqual(queue.revoke_for_verified_account(ACCOUNT, lost.handle), "pending")
+
+            def unavailable(_):
+                raise TimeoutError()
+
+            self.assertEqual(queue.process_next(self.gateway.disable, unavailable), "pending")
+            self.assertFalse(self.gateway.observe(lost.peer_id).enabled)
+            self.assertEqual(queue.revoke_for_verified_account(ACCOUNT, lost.handle), "pending")
+            self.assertEqual(queue.process_next(lambda _: self.fail("Retry delay was reset"),
+                                                self.gateway.observe), "pending")
+            self.now += timedelta(seconds=5)
+            self.assertEqual(queue.process_next(self.gateway.disable, self.gateway.observe),
+                             "confirmed")
+            self.assertEqual(queue.revoke_for_verified_account(ACCOUNT, lost.handle), "confirmed")
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.sessions.resolve(token), ACCOUNT)
+
+    def test_lost_device_rejects_conflicting_session_ownership(self):
+        lost, old = self.add_peer()
+        with self.sessions.ledger.transaction() as db:
+            db.execute("UPDATE sessions_v1 SET account=? WHERE handle=?", ("other", lost.handle))
+        for owner in (ACCOUNT, "other"):
+            with self.assertRaises(PermissionError):
+                self.queue.revoke_for_verified_account(owner, lost.handle)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.sessions.resolve(old), "other")
+
     def test_expired_login_keeps_only_the_pending_recovery_target(self):
         lost, old = self.add_peer()
         self.now += timedelta(minutes=14)

@@ -1,11 +1,12 @@
 """Device-scoped revocation contract for the isolated TT VPN trial.
 
 There is no network transport and no live panel adapter. Only an internal,
-authorized device replacement may enqueue a binding. A confirmed row means a
+verified loss report or device replacement may enqueue a binding. Confirmation means a
 fixture read-back observed the exact peer disabled with no active sessions.
 """
 from dataclasses import dataclass, field
 from datetime import timedelta
+import re
 import secrets
 
 from sqlite_ledger import utc, write_one
@@ -69,9 +70,36 @@ class TrialPeerRevocations:
         db.execute("""INSERT INTO trial_peer_revoke_outbox (peer,requested) VALUES (?,?)
                       ON CONFLICT(peer) DO NOTHING""",
                    (peer, utc(self.sessions.clock()).isoformat()))
-        if not db.execute("SELECT 1 FROM trial_peer_revoke_outbox WHERE peer=?",
-                          (peer,)).fetchone():
+        row = db.execute("SELECT confirmed FROM trial_peer_revoke_outbox WHERE peer=?",
+                         (peer,)).fetchone()
+        if row is None:
             raise RuntimeError("Device revocation was not recorded")
+        return "pending" if row[0] is None else "confirmed"
+
+    def revoke_for_verified_account(self, account, handle):
+        """Internal loss report after independent owner and device verification.
+
+        Only the immutable trial binding can authorize a target after the
+        login is gone. Never mint a session or infer gateway success from
+        the absence of an account session. No public request calls this.
+        """
+        if (not isinstance(account, str) or not account.strip()
+                or not isinstance(handle, str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{24}", handle)):
+            raise PermissionError("Unknown device")
+        with self.sessions.ledger.transaction() as db:
+            status = self.queue_in_transaction(db, account, handle)
+            if status is None:
+                raise PermissionError("Unknown device")
+            # A login may have expired, been explicitly revoked, or been
+            # removed by restore. A remaining one must have the same owner.
+            row = db.execute("SELECT account FROM sessions_v1 WHERE handle=?", (handle,)).fetchone()
+            if row:
+                if row[0] != account:
+                    raise PermissionError("Unknown device")
+                write_one(db, "DELETE FROM sessions_v1 WHERE handle=? AND account=?",
+                          (handle, account))
+            return status
 
     def pending(self):
         with self.sessions.ledger.transaction() as db:

@@ -137,7 +137,7 @@ def probe(stream):
     require(returned == data, "payload did not traverse the gateway")
 
 
-def smoke(binary, idle_seconds=None, *, retry_cleanup=False):
+def smoke(binary, idle_seconds=None, *, retry_cleanup=False, expired_login=False):
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == DIGEST,
                 "expected the pinned upstream Linux amd64 executable (see guide)")
@@ -231,20 +231,38 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False):
             probe(stream)
             return proc, stream
 
-        def device(handle):
-            binding = queue.bind_for_trial(ACCOUNT, handle)
+        def device(handle, registry):
+            binding = registry.bind_for_trial(ACCOUNT, handle)
             token = keys.issue(binding.peer_id, int(paid.expires_at.timestamp()), int(time.time()))
             proc, stream = connect_token(token)
             return binding, token, proc, stream
 
-        lost_handle, _ = trial.sessions.issue(ACCOUNT)
+        # Only the synthetic login clock is offset. The gateway key, TLS,
+        # transport and the other installation continue using the real clock.
+        issuer = trial.sessions
+        if expired_login:
+            earlier = trial.clock() - timedelta(minutes=16)
+            issuer = DeviceSessions(trial.sessions.ledger, lambda: earlier, 1)
+        lost_handle, _ = issuer.issue(ACCOUNT)
+        lost, token, old_process, old_stream = device(lost_handle, TrialPeerRevocations(issuer))
         kept_handle, _ = trial.sessions.issue(ACCOUNT)
-        lost, token, old_process, old_stream = device(lost_handle)
-        kept, kept_token, kept_proc, kept_stream = device(kept_handle)
+        kept, kept_token, kept_proc, kept_stream = device(kept_handle, queue)
         live = stats("/online")
         require(live.get(lost.peer_id) == 1 and live.get(kept.peer_id) == 1,
                 "expected two distinct authenticated gateway sessions")
-        new_handle, _ = recovery.redeem(recovery.issue_for_verified_account(ACCOUNT, lost_handle))
+        if expired_login:
+            def check_only_kept_login():
+                with trial.sessions.ledger.transaction() as db:
+                    require(db.execute("SELECT handle FROM sessions_v1").fetchall() == [(kept_handle,)],
+                            "expected only the other login after expiry cleanup")
+
+            check_only_kept_login()
+            probe(old_stream)
+            require(queue.revoke_for_verified_account(ACCOUNT, lost_handle) == "pending",
+                    "loss report was not queued")
+            check_only_kept_login()
+        else:
+            new_handle, _ = recovery.redeem(recovery.issue_for_verified_account(ACCOUNT, lost_handle))
 
         def tcp_open(peer):
             # /online counts client instances, not TCP streams.
@@ -376,7 +394,13 @@ def smoke(binary, idle_seconds=None, *, retry_cleanup=False):
                 pass
         assert_denied(token)
         probe(kept_stream)
-        new, new_token, new_proc, new_stream = device(new_handle)
+        if expired_login:
+            require(queue.revoke_for_verified_account(ACCOUNT, lost_handle) == "confirmed",
+                    "repeat loss report did not recognize the confirmed revocation")
+            check_only_kept_login()
+            # A separate, later sign-in is independent of the loss report.
+            new_handle, _ = trial.sessions.issue(ACCOUNT)
+        new, new_token, new_proc, new_stream = device(new_handle, queue)
         live = stats("/online")
         require(lost.peer_id not in live and live.get(kept.peer_id) == 1 and live.get(new.peer_id) == 1,
                 "final online identities do not match")
@@ -425,11 +449,17 @@ if __name__ == "__main__":
                         help="fail unless only loopback is visible to an unprivileged user")
     parser.add_argument("--retry-cleanup", action="store_true",
                         help="simulate lost queue completion and repeat after the worker lease")
+    parser.add_argument("--expired-login", action="store_true",
+                        help="report a lost gateway profile after account login cleanup")
     args = parser.parse_args()
     if args.require_isolation:
         require_isolation()
     measured = smoke(args.binary.resolve(strict=True), args.idle_seconds,
-                     retry_cleanup=args.retry_cleanup)
+                     retry_cleanup=args.retry_cleanup, expired_login=args.expired_login)
     if args.idle_seconds is not None:
         print(json.dumps(measured, sort_keys=True))
-    print("PASS loopback Hysteria 2: old stream closed; fresh login rejected; other and replacement work; cold restart preserved revocation; paid term unchanged")
+    if args.expired_login:
+        print("PASS expired login: held stream closed, reconnect denied after cold restart, "
+              "other device and later independent login work, paid term unchanged")
+    else:
+        print("PASS loopback Hysteria 2: old stream closed; fresh login rejected; other and replacement work; cold restart preserved revocation; paid term unchanged")

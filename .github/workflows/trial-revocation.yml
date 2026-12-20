@@ -8,6 +8,7 @@ on:
       - 'platform/billing/test_hy2_local_smoke.py'
       - 'platform/billing/trial_gateway_keys.py'
       - 'platform/billing/trial_peer_revocations.py'
+      - 'platform/billing/test_trial_peer_revocations.py'
       - 'platform/billing/device_recovery.py'
       - 'platform/billing/device_sessions.py'
       - 'platform/billing/activation_queue.py'
@@ -40,9 +41,13 @@ jobs:
       - name: Revoke a synthetic device, lose confirmation and recover on loopback only
         run: |
           set -euo pipefail
-          sudo systemd-run --quiet --collect --wait --pipe --service-type=exec \
-            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
-            -p PrivateNetwork=true -p PrivateTmp=true -p NoNewPrivileges=true \
-            -p ProtectSystem=strict -p ProtectHome=read-only -p UMask=0077 -p RuntimeMaxSec=90 \
-            /usr/bin/python3 -B hy2_local_smoke.py --require-isolation --retry-cleanup \
-            --binary "$RUNNER_TEMP/hysteria-linux-amd64" --idle-seconds 6
+          run_isolated_trial() {
+            sudo systemd-run --quiet --collect --wait --pipe --service-type=exec \
+              --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+              -p PrivateNetwork=true -p PrivateTmp=true -p NoNewPrivileges=true \
+              -p ProtectSystem=strict -p ProtectHome=read-only -p UMask=0077 -p RuntimeMaxSec=90 \
+              /usr/bin/python3 -B hy2_local_smoke.py --require-isolation \
+              --binary "$RUNNER_TEMP/hysteria-linux-amd64" "$@"
+          }
+          run_isolated_trial --retry-cleanup --idle-seconds 6
+          run_isolated_trial --expired-login --idle-seconds 2
