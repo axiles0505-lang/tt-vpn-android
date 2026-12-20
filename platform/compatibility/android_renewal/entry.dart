@@ -115,6 +115,31 @@ Future<void> prepareStore(Map fixture) async {
   }
 }
 
+// Run only on a fresh synthetic fixture before the first normal app start.
+Future<void> verifyReaders(Map seed) async {
+  final original = jsonEncode(seed);
+  final changed = jsonEncode({...seed, 'compact': seed['compact'] != true});
+  Future<void> reject(String method, String value) async {
+    try {
+      await _bridge.invokeMethod<bool>(method, value);
+    } on PlatformException catch (error) {
+      if (error.code == 'profile_changed') return;
+      rethrow;
+    }
+    throw StateError('Stale write accepted');
+  }
+
+  await reject('qaSave', changed);
+  _check(await _bridge.invokeMethod<String>('qaLoad') == original);
+  _check(await _bridge.invokeMethod<bool>('saveProfiles', changed) == true);
+  await reject('qaSave', original);
+  await reject('qaReset', original);
+  _check(await _bridge.invokeMethod<String>('qaLoad') == changed);
+  _check(await _bridge.invokeMethod<bool>('qaSave', original) == true);
+  await reject('saveProfiles', changed);
+  _check(await _bridge.invokeMethod<String>('loadProfiles') == original);
+}
+
 Future<Map> _fixture() async {
   final client = HttpClient();
   try {
@@ -149,6 +174,10 @@ Future<void> main() async {
     final fixture = await _fixture().timeout(const Duration(seconds: 10));
     stage = 'storage';
     await prepareStore(fixture);
+    if (fixture['phase'] == 'empty') {
+      stage = 'profile conflict';
+      await verifyReaders(fixture['seed'] as Map);
+    }
     app.main();
   } catch (_) {
     // Don't print native or HTTP exceptions, saved settings or fixture values.

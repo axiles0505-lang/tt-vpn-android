@@ -9,6 +9,7 @@ on:
       - 'platform/client/lib/main.dart'
       - 'platform/client/lib/*subscription*.dart'
       - 'platform/client/tool/android_widget.py'
+      - 'platform/client/tool/widget_runtime/TTProfileStore.kt'
       - 'platform/client/tool/prepare_host.py'
       - 'platform/client/pubspec.lock'
   workflow_dispatch:

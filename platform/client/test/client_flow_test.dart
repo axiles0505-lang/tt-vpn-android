@@ -22,6 +22,7 @@ void main() {
   String? saved;
   var starts = 0;
   bool failSave = false;
+  bool stale = false;
   bool refusePause = false;
   Completer<bool>? delayedWrite;
   bool failRead = false;
@@ -32,6 +33,7 @@ void main() {
     saved = null;
     starts = 0;
     failSave = false;
+    stale = false;
     refusePause = false;
     delayedWrite = null;
     failRead = false;
@@ -56,8 +58,9 @@ void main() {
         widgetSelections.add(call.arguments);
         if (refusePause && call.arguments == null) return false;
       }
-      if (call.method == 'saveProfiles') {
+      if (call.method == 'saveProfiles' || call.method == 'resetUnreadableProfiles') {
         writes++;
+        if (stale) throw PlatformException(code: 'profile_changed');
         if (writes == 1 && delayedWrite != null && !await delayedWrite!.future) {
           return false;
         }
@@ -684,6 +687,53 @@ void main() {
     expect(starts, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final preference in [true, false]) {
+    testWidgets('stale writer reloads without replacing newer data, preference=$preference',
+        (tester) async {
+      saved = jsonEncode(snapshot());
+      await start(tester);
+      final newer = saved!.replaceFirst('Saved NL', 'New selection');
+      saved = newer;
+      stale = true;
+      if (preference) {
+        await tester.tap(find.byIcon(Icons.tune).last);
+        await tester.pumpAndSettle();
+        await tapSetting(tester, 'Компактный главный экран');
+      } else {
+        await tester.tap(find.byTooltip('Убрать из избранного'));
+        await tester.pumpAndSettle();
+      }
+      final retry = find.text('Прочитать снова');
+      expect(retry, findsOneWidget);
+      expect(find.text('Повторить'), findsNothing);
+      expect(widgetSelections.last, isNull);
+      expect(writes, 1);
+      stale = false;
+      failRead = true;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(retry, findsOneWidget);
+      failRead = false;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      if (preference) {
+        await tester.tap(find.byIcon(Icons.power_settings_new).last);
+        await tester.pumpAndSettle();
+      }
+      expect(retry, findsNothing);
+      expect(find.text('New selection'), findsOneWidget);
+      expect(saved, newer);
+      expect(writes, 1);
+      expect(starts, 0);
+      await tester.tap(find.byTooltip('Убрать из избранного'));
+      await tester.pumpAndSettle();
+      expect(writes, 2);
+      expect(jsonDecode(saved!)['library']['items'].single['label'], 'New selection');
+      expect(jsonDecode(saved!)['subscriptions'], jsonDecode(newer)['subscriptions']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('a failed reset never turns retry loading into an empty write',
       (tester) async {

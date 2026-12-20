@@ -25,6 +25,14 @@ if __name__ == "__main__":
              'applicationId = "com.ttvpn.platform.renewalqa"')
     distinct(app / "src/main/AndroidManifest.xml", r'android:label="TT VPN Test \d+"',
              'android:label="TT Renewal QA"')
+    # Another reader of the same encrypted file, confined to this QA package.
+    activity, = (app / "src/main/kotlin").rglob("MainActivity.kt")
+    distinct(activity, r'val profiles = TTProfileStore\(\)',
+             'val profiles = TTProfileStore()\n        val otherReader = TTProfileStore()')
+    distinct(activity, r'"loadProfiles" -> profiles.load', '''"qaLoad" -> otherReader.load(applicationContext, result)
+                    "qaSave", "qaReset" -> otherReader.save(applicationContext,
+                        call.arguments as? String, result, resetUnreadable = call.method == "qaReset")
+                    "loadProfiles" -> profiles.load''')
     # Same unavailable-counter implementation as the Android preview build.
     target = pinned_sdk() / "android/src/main/kotlin/dev/idy/sing_box_flutter/TTTrafficReader.kt"
     if not target.is_file() or Path("tool/renewal_qa.dart").exists():

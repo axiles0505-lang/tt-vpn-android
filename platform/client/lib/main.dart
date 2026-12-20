@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.14 · TEST 50';
+const _version = '0.15.15 · TEST 51';
 
 void main() => runApp(const TTApp());
 
@@ -520,6 +520,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   bool _storeFailed = false;
+  bool _storeChanged = false;
   bool _writeFailed = false;
   int _saveRevision = 0;
   Completer<void>? _pendingLibraryWrite;
@@ -582,6 +583,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         // Never opt users of older builds into the external IP check.
         _autoProbe = data['autoProbePolicy'] == 3 && data['autoProbe'] == true;
         _storeFailed = false;
+        _storeChanged = false;
+        _smartHistory.clear();
         _writeFailed = false;
       });
       appLanguage.value = language;
@@ -634,7 +637,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (utf8.encode(encoded).length > ProfileLibrary.maxSnapshotBytes) {
         throw StateError('Encrypted snapshot budget exceeded');
       }
-      final saved = await _widgetChannel.invokeMethod<bool>('saveProfiles', encoded);
+      final method = reset && _storeFailed ? 'resetUnreadableProfiles' : 'saveProfiles';
+      final saved = await _widgetChannel.invokeMethod<bool>(method, encoded);
       if (saved != true) throw StateError('Profile storage unavailable');
       if (staged != null) {
         if (revision != _saveRevision) throw StateError('Data changed during restore');
@@ -658,7 +662,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         });
         unawaited(_syncWidgetProfile());
       }
-    } catch (_) {
+    } catch (error) {
+      if (error is PlatformException && error.code == 'profile_changed') {
+        // A blind retry could replace a newer snapshot. Read it first,
+        // including after an unconfirmed native commit.
+        if (mounted) {
+          setState(() {
+            _storeChanged = _storeFailed = true;
+            _writeFailed = false;
+            _cancelRecovery();
+            _stopRefresh();
+          });
+          unawaited(_syncWidgetProfile());
+        }
+        if (staged != null) rethrow;
+        return;
+      }
       if (staged != null) rethrow;
       if (mounted && revision == _saveRevision) {
         setState(() {
@@ -678,7 +697,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void _maybeAutoProbe() {
-    if (!mounted || !_foreground || !_autoProbe || !_ready || !_connected || _resumeStatusUnconfirmed ||
+    if (!mounted || !_foreground || !_autoProbe || !_ready || _storeFailed || !_connected || _resumeStatusUnconfirmed ||
         _busy || _probing || _autoProbeEpoch == _probeEpoch) return;
     _autoProbeEpoch = _probeEpoch;
     unawaited(_checkInternet(automatic: true));
@@ -953,7 +972,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview50';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview51';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -2205,7 +2224,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _probeMessage = '';
   }
 
-  bool get _canRemove => mounted && _ready && !_busy && _idle &&
+  bool get _canRemove => mounted && _ready && !_busy && _idle && !_storeChanged &&
       _foreground && !_resumeStatusUnconfirmed && !_writeFailed;
 
   Future<void> _confirmRemoval({required bool all}) async {
@@ -2517,10 +2536,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       body: SafeArea(child: Column(children: [
         if (_storeFailed) MaterialBanner(
-          content: Text(tt('Не удалось прочитать профили. Повторите чтение без удаления данных.',
-            'Could not load profiles. Retry without deleting saved data.')),
+          content: Text(_storeChanged
+            ? (_idle ? tt('Запись не подтверждена. Прочитайте сохранённые профили снова.',
+                'Save not confirmed. Reload the saved profiles.')
+              : tt('Отключите VPN, чтобы перечитать сохранённые профили.',
+                'Disconnect VPN to reload the saved profiles.'))
+            : tt('Не удалось прочитать профили. Повторите чтение без удаления данных.',
+                'Could not load profiles. Retry without deleting saved data.')),
           actions: [TextButton(
-            onPressed: _busy ? null : () => _run(() => _restoreProfiles(retry: true)),
+            onPressed: _busy || (_storeChanged && !_idle) ? null : () => _run(() => _restoreProfiles(retry: true)),
             child: Text(tt('Прочитать снова', 'Retry loading')))])
         else if (_writeFailed) MaterialBanner(
           content: Text(tt('Изменения не сохранены. Повторите запись перед выходом.',
@@ -2583,7 +2607,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 child: Text(tt('Проверить интернет', 'Check internet')))),
             const SizedBox(height: 20),
             if (_android && _connected && _trafficSupported) ...[_trafficPanel(), const SizedBox(height: 12)],
-            if (_profile != null) InkWell(borderRadius: BorderRadius.circular(20),
+            if (!_storeFailed && _profile != null) InkWell(borderRadius: BorderRadius.circular(20),
               onTap: _canManageSubscriptions && !_busy ? _chooseProfile : null,
               child: _panel(Row(children: [
               Container(width: 48, height: 48, decoration: BoxDecoration(
