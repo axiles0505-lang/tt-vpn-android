@@ -705,6 +705,43 @@ class Trials(unittest.TestCase):
         self.assertEqual(pair.resolve(pair.exchange(code)), WEB)
         self.assertEqual(pair.resolve(grant), WEB)
 
+    def test_late_renewal_reply_cannot_reopen_pairing_in_either_cabinet(self):
+        self.activate_pairing()
+        pair = FeedPairing(self.trial.sessions)
+        web = self.trial.sessions.issue(ACCOUNT)[1]
+        mini = self.trial.auth.exchange(self.trial.launch())
+        code = pair.issue(web)["code"]
+        grant = pair.exchange(pair.issue(mini)["code"])
+        self.now += timedelta(seconds=45)
+        self.buy(MINI, req="n"*20, revision=1)
+        pending = self.store.ledger.account_state(ACCOUNT)
+        with patch("activation_queue.monotonic_ns", return_value=0) as tick:
+            def slow_reply(_):
+                tick.return_value = 90_000_000_000
+                return {"response": {"username": "demo", "id": 1, "status": "ACTIVE",
+                                     "expireAt": pending.expires_at.isoformat()}}
+
+            self.assertEqual(self.trial.queue.verify_next(slow_reply, self.trial.clock),
+                             "superseded")
+        for buyer, session in ((WEB, web), (MINI, mini)):
+            self.assertEqual(self.store.summary(buyer)["state"], "pending_activation")
+            with self.assertRaises(PermissionError):
+                pair.issue(session)
+        with self.assertRaises(PermissionError):
+            pair.exchange(code)
+        self.assertIsNone(pair.resolve(grant))
+
+        # UTC catches up. A fresh read may confirm the renewal, but the
+        # original two-minute exchange window has already closed.
+        self.now += timedelta(seconds=90)
+        self.assertEqual(self.trial.verify(), "confirmed")
+        self.assertEqual(self.store.summary(WEB)["revision"], 2)
+        with self.assertRaises(PermissionError):
+            pair.exchange(code)
+        self.assertEqual(pair.resolve(grant), WEB)
+        for session in (web, mini):
+            self.assertEqual(pair.resolve(pair.exchange(pair.issue(session)["code"])), WEB)
+
     def test_expired_code_and_grant_do_not_revive_after_renewal_on_either_channel(self):
         self.activate_pairing()
         end = self.store.ledger.account_state(ACCOUNT).expires_at

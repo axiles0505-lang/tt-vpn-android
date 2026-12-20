@@ -9,9 +9,17 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 import re
 import secrets
+from time import monotonic_ns
 
 from remnawave_adapter import GatewayBinding, GatewayMismatch, confirm_panel_entitlement
 from sqlite_ledger import utc, write_one
+
+
+_LEASE = timedelta(seconds=90)
+
+
+class _StaleClaim(ValueError):
+    """The worker has lost authority to write any disposition."""
 
 
 def _locked_time(now):
@@ -33,6 +41,8 @@ class Claim:
     revision: int
     expires_at: datetime
     token: str = field(repr=False)
+    started_at: datetime
+    started_ns: int = field(repr=False)
 
 
 class ActivationQueue:
@@ -76,6 +86,7 @@ class ActivationQueue:
 
     def claim(self, now):
         with self.ledger.transaction() as db:
+            started_ns = monotonic_ns()
             now = _locked_time(now)
             row = db.execute("""
                 SELECT o.account, o.revision, o.expiry, b.panel_id, b.username,
@@ -91,17 +102,24 @@ class ActivationQueue:
                 return None
             account, revision, expiry, user, name, attempts = row
             token = secrets.token_hex(24)
-            lease_end = (now + timedelta(seconds=90)).isoformat()
+            lease_end = (now + _LEASE).isoformat()
             write_one(db, """INSERT INTO activation_claims VALUES (?,?,?,?,?,0)
                        ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
                        token=excluded.token, retry_at=excluded.retry_at,
                        attempts=excluded.attempts, blocked=0""",
                       (account, revision, _lease_digest(token), lease_end, attempts + 1))
             return Claim(GatewayBinding(account, user, name), revision,
-                         datetime.fromisoformat(expiry), token)
+                         datetime.fromisoformat(expiry), token, now, started_ns)
 
     @staticmethod
     def _active(db, claim, now):
+        # UTC coordinates workers after restart. An in-process observation
+        # must also fit within both budgets measured from the locked claim.
+        # Never persist a monotonic timestamp or use it to reclaim a job.
+        elapsed = timedelta(microseconds=(monotonic_ns() - claim.started_ns) // 1000)
+        budget = min(_LEASE, claim.expires_at - claim.started_at)
+        if now < claim.started_at or not timedelta() <= elapsed < budget:
+            raise _StaleClaim("Activation claim is stale")
         row = db.execute("""SELECT c.attempts FROM activation_claims c
             JOIN outbox o ON c.account=o.account AND o.revision=c.revision
             JOIN gateway_bindings b ON b.account=c.account
@@ -112,7 +130,7 @@ class ActivationQueue:
              claim.expires_at.isoformat(), now.isoformat(),
              claim.binding.user_id, claim.binding.username)).fetchone()
         if not row:
-            raise ValueError("Activation claim is stale")
+            raise _StaleClaim("Activation claim is stale")
         return row[0]
 
     def defer(self, claim, now, *, review=False):
@@ -170,8 +188,12 @@ class ActivationQueue:
                 return queue._confirm(claim, account_id, revision, observed_expiry, clock)
 
         try:
-            confirm_panel_entitlement(LeasedLedger(), claim.binding, claim.revision, clock(), get_json)
+            confirm_panel_entitlement(LeasedLedger(), claim.binding, claim.revision,
+                                      claim.started_at, get_json)
             return "confirmed"
+        except _StaleClaim:
+            # A second clock reading must not turn a rejected reply into a hold.
+            return "superseded"
         except (ValueError, OSError) as exc:
             try:
                 return self.defer(claim, clock, review=isinstance(exc, ValueError))

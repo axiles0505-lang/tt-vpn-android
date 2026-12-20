@@ -40,8 +40,14 @@ Neither a host power loss nor failures of real payment providers are simulated.
 ActivationQueue stores unique bindings and uses a 90-second exclusive claim
 per paid revision. It stores a digest of the random lease credential and
 converts older in-flight rows on startup without extending the lease.
-A crash allows a later read after the lease expires.
-A transport failure releases the lease. The first seven failures return
+A crash allows a later read after the lease expires. During each attempt
+the worker checks UTC and locally elapsed monotonic time after acquiring
+the SQLite lock. A reply received before the claim's UTC start or outside
+either the lease or the remaining paid term returns `superseded`. It cannot
+confirm activation, change the retry delay or put the revision on hold.
+Monotonic readings stay in memory. Reclaim after restart still requires UTC
+to reach the persisted deadline, even when the previous clock was frozen.
+A transport failure during a valid lease releases it. The first seven failures return
 `deferred` with delays of 15, 30, 60, 120, 240, 480 and 960 seconds.
 From attempt eight, a transport failure returns `review` and puts the
 revision on hold. An identity mismatch also requires review immediately.

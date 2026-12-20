@@ -344,6 +344,96 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(self.queue.verify_next(panel, self.clock), "confirmed")
         self.assertFalse(self.db.account_state("account").provisioning_pending)
 
+    def test_no_disposition_for_frozen_or_backdated_activation(self):
+        for case in ("frozen", "backdated"):
+            for response in ("matching", "offline", "mismatch"):
+                with self.subTest(case=case, response=response):
+                    self._check_expired_worker(case, response)
+
+    def _check_expired_worker(self, case, response):
+        start = self.now
+        paid = self.pay(int(start.timestamp()))
+        deadline = start + timedelta(seconds=90)
+        with patch("activation_queue.monotonic_ns", return_value=100) as tick:
+            def panel(path):
+                reply = self.panel(path)
+                if case == "frozen":
+                    tick.return_value += 90_000_000_000
+                else:
+                    self.now -= timedelta(microseconds=1)
+                if response == "offline":
+                    raise TimeoutError("synthetic transport failure")
+                if response == "mismatch":
+                    reply["response"]["id"] = 102
+                return reply
+
+            result = self.queue.verify_next(panel, self.clock)
+        # A late worker cannot reschedule, put the user on hold or report
+        # activation. The original, bounded SQLite lease stays intact.
+        self.now = deadline
+        self.assertEqual(result, "superseded")
+        self.assertEqual(self.db.account_state("account"), paid)
+        with self.db.transaction() as db:
+            self.assertEqual(db.execute("""SELECT retry_at, attempts, blocked,
+                token<>'' FROM activation_claims WHERE account='account'""").fetchone(),
+                             (deadline.isoformat(), 1, 0, 1))
+        restarted = ActivationQueue(SQLiteLedger(self.path))
+        self.assertEqual(restarted.verify_next(self.panel, self.clock), "confirmed")
+        self.assertEqual(self.db.account_state("account"),
+                         replace(paid, provisioning_pending=False))
+        self.assertEqual(restarted.verify_next(self.panel, self.clock), "idle")
+
+    def test_frozen_clock_cannot_extend_a_shorter_paid_term(self):
+        paid = self.pay()
+        self.now = paid.expires_at - timedelta(seconds=2)
+        with patch("activation_queue.monotonic_ns", return_value=0) as tick:
+            def panel(path):
+                tick.return_value = 2_000_000_000
+                return self.panel(path)
+
+            self.assertEqual(self.queue.verify_next(panel, self.clock), "superseded")
+        self.assertEqual(self.db.account_state("account"), paid)
+        self.now = paid.expires_at
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "idle")
+
+    def test_frozen_utc_during_preflight_cannot_start_a_late_read(self):
+        paid = self.pay()
+        with patch("activation_queue.monotonic_ns", side_effect=[0, 90_000_000_000]):
+            result = self.queue.verify_next(lambda _: self.fail("Panel read after lease"), self.clock)
+        self.assertEqual(result, "superseded")
+        self.assertEqual(self.db.account_state("account"), paid)
+
+    def test_last_nanosecond_of_the_lease_is_still_valid(self):
+        self.pay()
+        with patch("activation_queue.monotonic_ns", return_value=0) as tick:
+            def panel(path):
+                tick.return_value = 89_999_999_999
+                return self.panel(path)
+
+            self.assertEqual(self.queue.verify_next(panel, self.clock), "confirmed")
+
+    def test_corrected_clock_cannot_turn_a_rejected_reply_into_a_hold(self):
+        paid = self.pay()
+        start = self.now
+        delay = []
+
+        def panel(path):
+            # Only the confirmation transaction sees the clock go backwards.
+            delay.append(-timedelta(seconds=1))
+            return self.panel(path)
+
+        def clock():
+            observed = self.now
+            self.now = start
+            return observed
+
+        with self.advance_at_next_lock(delay):
+            self.assertEqual(self.queue.verify_next(panel, clock), "superseded")
+        self.assertEqual(self.db.account_state("account"), paid)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "idle")
+        self.now += timedelta(seconds=90)
+        self.assertEqual(self.queue.verify_next(self.panel, self.clock), "confirmed")
+
     def test_slow_read_cannot_outlive_lease(self):
         self.pay()
         def slow(path):
