@@ -63,9 +63,17 @@
     void run(async()=>{ await api("enter",{invite}); show(await api("status")); },
       "Код не принят. Проверьте приглашение или запросите новый код.");
   });
-  for (const [id,action] of [["submitRequest","request"],["cancel","cancel"],["refresh","status"]]) {
-    ui(id).addEventListener("click",()=>void run(async()=>show(await api(action, action==="status" ? undefined : {}))));
+  for (const [id,action] of [["submitRequest","request"],["cancel","cancel"]]) {
+    ui(id).addEventListener("click",()=>void run(async()=>show(await api(action, {}))));
   }
+  ui("refresh").addEventListener("click",()=>void run(async()=>{
+    ui("refresh").textContent = "Проверяем…";
+    ui("message").textContent = "";
+    try {
+      show(await api("status"));
+      ui("message").textContent = "Статус проверен: " + ui("state").textContent + ".";
+    } finally { ui("refresh").textContent = "Обновить"; }
+  }));
   ui("logout").addEventListener("click",()=>void run(async()=>{await api("logout",{}); unauth("Вы вышли из кабинета.");}));
   if (mini) {
     const app = window.Telegram?.WebApp;
