@@ -104,8 +104,19 @@ def wait_state(want, timeout=40, *, baseline=False):
 def radio_state():
     # Report only fixed simulator states. No numbers, account IDs or operator names.
     sim = phone.adb("shell", "getprop", "gsm.sim.state").split(",")[0]
-    if sim not in ("ABSENT", "LOADED", "READY", "NOT_READY", "UNKNOWN", "CARD_IO_ERROR"):
+    if not sim:
+        sim = "UNSET"
+    elif sim not in ("ABSENT", "LOADED", "READY", "NOT_READY", "UNKNOWN", "CARD_IO_ERROR",
+                     "PIN_REQUIRED", "PUK_REQUIRED", "PERM_DISABLED", "NETWORK_LOCKED",
+                     "CARD_RESTRICTED", "PRESENT"):
         sim = "UNAVAILABLE"
+    features = phone.adb("shell", "pm", "list", "features").splitlines()
+    services = phone.adb("shell", "service", "list")
+    running = phone.adb("shell", "pidof", "com.android.phone", required=False)
+    print("Emulated modem telephony", "feature:android.hardware.telephony" in features,
+          "process", bool(running), "radio service", "android.hardware.radio." in services,
+          "phone service", "phone: [com.android.internal.telephony.ITelephony]" in services,
+          "baseband", bool(phone.adb("shell", "getprop", "gsm.version.baseband")), flush=True)
     registry = phone.adb("shell", "dumpsys", "telephony.registry")
     data = re.search(r"\bmDataConnectionState=(-?[0-9])\b", registry)
     service = re.search(r"\bmDataRegState=([0-3])\b", registry)
@@ -164,7 +175,7 @@ def import_one():
                    "empty preview", recover_launcher_anr=True)
     name = "TT-Local.json"
     target = "/sdcard/Download/" + name
-    if phone.adb("shell", "ls", target, required=False) == target:
+    if phone.adb("shell", "if test -e " + target + "; then echo present; fi"):
         raise RuntimeError("Not a clean test device")
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / name
@@ -198,6 +209,17 @@ def connected():
                 raise RuntimeError(reason)
         return phone.matching_node(root, "VPN подключён")
     phone.wait_for(check, "connected preview", timeout=28)
+
+
+def revoked_status(root):
+    # wait_for treats anything except None as a successful match, even False.
+    if phone.matching_node(root, "VPN подключён") is not None:
+        return None
+    for label in ("VPN отключён", "Ошибка подключения"):
+        node = phone.matching_node(root, label)
+        if node is not None:
+            return node
+    return None
 
 
 def run(peer):
@@ -244,9 +266,7 @@ def run(peer):
     consent(OTHER_LABEL, True)
     wait_state("OFF")
     phone.launch_preview()
-    phone.wait_for(lambda r: any(phone.matching_node(r, text) is not None
-                                 for text in ("VPN отключён", "Ошибка подключения")),
-                   "revoked status")
+    phone.wait_for(revoked_status, "revoked status")
     phone.find_text(LABEL)
     sleep(5)
     wait_state("OFF", timeout=0)

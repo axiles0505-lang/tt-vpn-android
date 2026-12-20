@@ -138,6 +138,24 @@ class TunnelFixture(unittest.TestCase):
             self.assertEqual(ui.wait_state("CELL", timeout=0, baseline=True), "CELL")
             measure.assert_called_once_with("DEFAULT")
 
+    def test_revocation_requires_a_visible_terminal_state_in_the_preview(self):
+        root = ET.Element("hierarchy")
+        self.assertIsNone(ui.revoked_status(root))
+        node = ET.SubElement(root, "node", package=f.PROBE, text="VPN отключён")
+        self.assertIsNone(ui.revoked_status(root))
+        node.set("package", ui.phone.APP)
+        for label in ("VPN отключён", "Ошибка подключения"):
+            node.set("text", label)
+            self.assertIs(ui.revoked_status(root), node)
+        ET.SubElement(root, "node", {"package": ui.phone.APP, "content-desc": "VPN подключён"})
+        self.assertIsNone(ui.revoked_status(root))
+
+    def test_radio_diagnostics_do_not_echo_arbitrary_properties(self):
+        with patch.object(ui.phone, "adb", return_value="SYNTHETIC-private-value"), \
+                patch("builtins.print") as output:
+            ui.radio_state()
+            self.assertNotIn("SYNTHETIC", str(output.call_args_list))
+
     def test_mobile_missing_before_vpn_still_checks_lifecycle_and_fails(self):
         state = "OTHER_1"
         with patch.object(ui, "prepare_networks", return_value=False), \
