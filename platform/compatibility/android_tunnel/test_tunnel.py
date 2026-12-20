@@ -138,6 +138,24 @@ class TunnelFixture(unittest.TestCase):
             self.assertEqual(ui.wait_state("CELL", timeout=0, baseline=True), "CELL")
             measure.assert_called_once_with("DEFAULT")
 
+    def test_mobile_missing_before_vpn_still_checks_lifecycle_and_fails(self):
+        state = "OTHER_1"
+        with patch.object(ui, "prepare_networks", return_value=False), \
+                patch.object(ui, "measure", return_value="LOCAL"), \
+                patch.object(ui, "import_one"), patch.object(ui, "connected"), \
+                patch.object(ui, "consent"), patch.object(ui, "sleep"), \
+                patch.object(ui, "phone") as phone, patch("builtins.print"), \
+                patch.object(ui, "wait_state", return_value=state), \
+                patch.object(ui, "verify_path", side_effect=["1", "1", "2"]) as verify:
+            peer = unittest.mock.Mock()
+            peer.receipts.get.return_value = "local"
+            peer.receipts.empty.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "cellular baseline unavailable"):
+                ui.run(peer)
+            self.assertEqual(verify.call_args_list, [call("WIFI", peer), call("WIFI", peer, "1"),
+                                                     call("WIFI", peer)])
+            phone.adb.assert_any_call("shell", "am", "force-stop", phone.APP)
+
 
 if __name__ == "__main__":
     unittest.main()

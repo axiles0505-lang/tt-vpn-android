@@ -101,21 +101,46 @@ def wait_state(want, timeout=40, *, baseline=False):
         sleep(1)
 
 
+def radio_state():
+    # Report only fixed simulator states. No numbers, account IDs or operator names.
+    sim = phone.adb("shell", "getprop", "gsm.sim.state").split(",")[0]
+    if sim not in ("ABSENT", "LOADED", "READY", "NOT_READY", "UNKNOWN", "CARD_IO_ERROR"):
+        sim = "UNAVAILABLE"
+    registry = phone.adb("shell", "dumpsys", "telephony.registry")
+    data = re.search(r"\bmDataConnectionState=(-?[0-9])\b", registry)
+    service = re.search(r"\bmDataRegState=([0-3])\b", registry)
+    print("Emulated SIM", sim, "registered", bool(service and service[1] == "0"),
+          "data connected", bool(data and data[1] == "2"), flush=True)
+
+
 def prepare_networks():
     # Do not mistake an enabled radio for a usable cellular data network.
     # Exercise both default paths with no VPN before measuring either handoff.
+    phone.adb("shell", "svc", "wifi", "disable")
+    phone.adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    sleep(3)
+    phone.adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
     for radio in ("voice", "data"):
         phone.adb("emu", "gsm", radio, "home")
     status = phone.adb("emu", "gsm", "status").lower()
     print("Emulated modem registered:", "home" in status, flush=True)
-    print("Emulated SIM available:", phone.adb("shell", "getprop", "gsm.sim.state")
-          .split(",")[0] in ("LOADED", "READY"), flush=True)
     phone.adb("shell", "settings", "put", "global", "mobile_data_always_on", "1")
     phone.adb("shell", "svc", "data", "enable")
-    for switch, want in (("disable", "CELL"), ("enable", "WIFI")):
-        phone.adb("shell", "svc", "wifi", switch)
-        wait_state(want, timeout=55, baseline=True)
-        print("Android baseline", want, measure("PATHS"), flush=True)
+    radio_state()
+    try:
+        wait_state("CELL", timeout=55, baseline=True)
+        print("Android baseline CELL", measure("PATHS"), flush=True)
+        mobile = True
+    except RuntimeError:
+        if measure("DEFAULT") != "ABSENT":
+            raise
+        # Continue independent lifecycle checks, but fail the handoff gate below.
+        radio_state()
+        mobile = False
+    phone.adb("shell", "svc", "wifi", "enable")
+    wait_state("WIFI", timeout=55, baseline=True)
+    print("Android baseline WIFI", measure("PATHS"), flush=True)
+    return mobile
 
 
 def verify_path(want, peer, handle=None):
@@ -179,7 +204,7 @@ def run(peer):
     if measure("CONTROL") != "LOCAL" or peer.receipts.get(timeout=3) != "local":
         raise RuntimeError("Missing local reverse control")
     print("Android local reverse control passed before import", flush=True)
-    prepare_networks()
+    mobile = prepare_networks()
     import_one()
     wait_state("OFF")
     phone.tap("Подключиться")
@@ -194,14 +219,18 @@ def run(peer):
     pid = phone.adb("shell", "pidof", phone.APP)
     phone.adb("shell", "input", "keyevent", "KEYCODE_HOME")
     phone.adb("shell", "svc", "wifi", "disable")
-    verify_path("CELL", peer, handle)
+    if mobile:
+        verify_path("CELL", peer, handle)
+    elif wait_state("OTHER") != "OTHER_" + handle:
+        raise RuntimeError("VPN disappeared during loss of connectivity")
     phone.adb("shell", "svc", "wifi", "enable")
     verify_path("WIFI", peer, handle)
     phone.launch_preview()
     connected()
     if not pid or phone.adb("shell", "pidof", phone.APP) != pid:
         raise RuntimeError("Preview restarted in background")
-    print("Android background handoff preserved VPN handle and process", flush=True)
+    event = "handoff" if mobile else "Wi-Fi loss and return"
+    print("Android background", event, "preserved VPN handle and process", flush=True)
     phone.tap("Отключиться")
     phone.find_text("VPN отключён")
     wait_state("OFF")
@@ -230,6 +259,8 @@ def run(peer):
     if not peer.receipts.empty():
         raise RuntimeError("Unexpected extra traffic at the local peer")
     print("Android revoked VPN ownership, no restart observed and profile survived cold start", flush=True)
+    if not mobile:
+        raise RuntimeError("Emulator cellular baseline unavailable, handoff not tested")
 
 
 def main(companion, helper):
