@@ -1,7 +1,7 @@
 name: Prepare verified private pilot kit
 on:
   push:
-    branches: ['qa/site-first-install']
+    branches: ['qa/pilot-transfer-a93c399']
     paths: ['platform/first-install/**', '.github/workflows/site-first-install.yml']
   workflow_dispatch:
 permissions:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rev=c91fe69ef1a169548ce86d105b6907049cb47071
+          rev=a93c399365ced58c69b21adc60417a85969090f4
           dir="$RUNNER_TEMP/kit"; mkdir "$dir"
           cp platform/first-install/{first_start.py,FIRST-START.md} "$dir/"
           python3 -B platform/billing/build_site_bundle.py "$rev" "$dir/tt-pilot-site-$rev.tar"
