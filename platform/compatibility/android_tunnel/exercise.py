@@ -89,15 +89,33 @@ def measure(action):
     return match[1]
 
 
-def wait_state(want, timeout=40):
+def wait_state(want, timeout=40, *, baseline=False):
     until = monotonic() + timeout
     while True:
-        state = measure("STATE")
-        if state == want == "OFF" or re.fullmatch(want + "_[0-9]+", state):
+        state = measure("DEFAULT" if baseline else "STATE")
+        if (state == want if baseline or want == "OFF" else re.fullmatch(want + "_[0-9]+", state)):
             return state
         if monotonic() >= until:
+            print("Android transports", measure("PATHS"), flush=True)
             raise RuntimeError("Expected " + want + ", observed " + state)
         sleep(1)
+
+
+def prepare_networks():
+    # Do not mistake an enabled radio for a usable cellular data network.
+    # Exercise both default paths with no VPN before measuring either handoff.
+    for radio in ("voice", "data"):
+        phone.adb("emu", "gsm", radio, "home")
+    status = phone.adb("emu", "gsm", "status").lower()
+    print("Emulated modem registered:", "home" in status, flush=True)
+    print("Emulated SIM available:", phone.adb("shell", "getprop", "gsm.sim.state")
+          .split(",")[0] in ("LOADED", "READY"), flush=True)
+    phone.adb("shell", "settings", "put", "global", "mobile_data_always_on", "1")
+    phone.adb("shell", "svc", "data", "enable")
+    for switch, want in (("disable", "CELL"), ("enable", "WIFI")):
+        phone.adb("shell", "svc", "wifi", switch)
+        wait_state(want, timeout=55, baseline=True)
+        print("Android baseline", want, measure("PATHS"), flush=True)
 
 
 def verify_path(want, peer, handle=None):
@@ -161,6 +179,7 @@ def run(peer):
     if measure("CONTROL") != "LOCAL" or peer.receipts.get(timeout=3) != "local":
         raise RuntimeError("Missing local reverse control")
     print("Android local reverse control passed before import", flush=True)
+    prepare_networks()
     import_one()
     wait_state("OFF")
     phone.tap("Подключиться")
@@ -219,8 +238,6 @@ def main(companion, helper):
         if phone.adb("shell", "pm", "path", package, required=False):
             raise RuntimeError("Expected uninstalled fixture")
     phone.adb("shell", "settings", "put", "global", "captive_portal_mode", "0")
-    phone.adb("shell", "svc", "data", "enable")
-    phone.adb("shell", "svc", "wifi", "enable")
     if "Success" not in phone.adb("install", "-t", helper):
         raise RuntimeError("Probe installation failed")
     phone.install_preview(companion, "x86_64")

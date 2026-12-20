@@ -38,6 +38,17 @@ public final class Probe extends BroadcastReceiver {
         }).start();
     }
 
+    private static String transport(NetworkCapabilities caps) {
+        if (caps == null) return "ABSENT";
+        boolean wifi = caps.hasTransport(TRANSPORT_WIFI);
+        boolean cell = caps.hasTransport(TRANSPORT_CELLULAR);
+        if (wifi && cell) return "BOTH";
+        if (wifi) return "WIFI";
+        if (cell) return "CELL";
+        if (caps.hasTransport(TRANSPORT_ETHERNET)) return "ETHERNET";
+        return "OTHER";
+    }
+
     private static String measure(ConnectivityManager cm, String action) throws IOException {
         // Check the emulator -> adb reverse -> host leg separately, before consent.
         // Never use this socket as a fallback for either routed measurement.
@@ -49,6 +60,24 @@ public final class Probe extends BroadcastReceiver {
                 return local.getInputStream().read() == 'Y' ? "LOCAL" : "INVALID";
             }
         }
+        if ("tt.DEFAULT".equals(action)) {
+            Network active = cm.getActiveNetwork();
+            NetworkCapabilities info = active == null ? null : cm.getNetworkCapabilities(active);
+            return info != null && info.hasTransport(TRANSPORT_VPN) ? "VPN" : transport(info);
+        }
+        if ("tt.PATHS".equals(action)) {
+            StringBuilder result = new StringBuilder("PATHS");
+            for (Network network : cm.getAllNetworks()) {
+                NetworkCapabilities c = cm.getNetworkCapabilities(network);
+                if (c == null) continue;
+                result.append('_').append(transport(c));
+                if (c.hasTransport(TRANSPORT_VPN)) result.append("_VPN");
+                if (c.hasCapability(NET_CAPABILITY_INTERNET)) result.append("_INTERNET");
+                if (c.hasCapability(NET_CAPABILITY_VALIDATED)) result.append("_VALIDATED");
+                if (!c.hasCapability(NET_CAPABILITY_NOT_SUSPENDED)) result.append("_SUSPENDED");
+            }
+            return result.toString();
+        }
         Network vpn = null;
         NetworkCapabilities caps = null;
         for (Network network : cm.getAllNetworks()) {
@@ -59,10 +88,7 @@ public final class Probe extends BroadcastReceiver {
             caps = info;
         }
         if (vpn == null) return "OFF";
-        boolean wifi = caps.hasTransport(TRANSPORT_WIFI);
-        boolean cell = caps.hasTransport(TRANSPORT_CELLULAR);
-        String path = wifi == cell ? "OTHER" : wifi ? "WIFI" : "CELL";
-        String status = path + "_" + vpn.getNetworkHandle();
+        String status = transport(caps) + "_" + vpn.getNetworkHandle();
         if ("tt.STATE".equals(action)) return status;
         int family = "tt.V4".equals(action) ? 4 : "tt.V6".equals(action) ? 6 : 0;
         if (family == 0) return "INVALID";

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import socket
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from xml.etree import ElementTree as ET
 
 import exercise as ui
@@ -114,20 +114,29 @@ class TunnelFixture(unittest.TestCase):
         self.assertIsNone(ui.consent_button(root, ui.TEST_LABEL, True))
 
     def test_lost_tunnel_does_not_send_probe(self):
-        with patch.object(ui, "measure", return_value="OFF") as measure, \
+        with patch.object(ui, "measure", return_value="OFF") as measure, patch("builtins.print"), \
                 patch.object(ui, "monotonic", side_effect=[0, 60]):
             with self.assertRaisesRegex(RuntimeError, "observed OFF"):
                 ui.verify_path("WIFI", None)
-            measure.assert_called_once_with("STATE")
+            self.assertEqual(measure.call_args_list, [call("STATE"), call("PATHS")])
 
     def test_recreated_or_wrong_underlay_cannot_pass_handoff(self):
         with patch.object(ui, "measure", return_value="CELL_2") as measure:
             with self.assertRaisesRegex(RuntimeError, "recreated"):
                 ui.verify_path("CELL", None, "1")
             measure.assert_called_once_with("STATE")
-        with patch.object(ui, "measure", return_value="WIFI_1"):
+        with patch.object(ui, "measure", return_value="WIFI_1"), patch("builtins.print"):
             with self.assertRaisesRegex(RuntimeError, "Expected CELL"):
                 ui.wait_state("CELL", timeout=0)
+
+    def test_baseline_requires_an_independent_non_vpn_default(self):
+        for observed in ("WIFI", "ABSENT", "VPN", "CELL_1", "BOTH"):
+            with patch.object(ui, "measure", return_value=observed), patch("builtins.print"):
+                with self.assertRaisesRegex(RuntimeError, "Expected CELL"):
+                    ui.wait_state("CELL", timeout=0, baseline=True)
+        with patch.object(ui, "measure", return_value="CELL") as measure:
+            self.assertEqual(ui.wait_state("CELL", timeout=0, baseline=True), "CELL")
+            measure.assert_called_once_with("DEFAULT")
 
 
 if __name__ == "__main__":
