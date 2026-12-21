@@ -137,30 +137,36 @@ def radio_state():
           "data connected", bool(data and data[1] == "2"), flush=True)
 
 
-def prepare_networks():
-    # Do not mistake an enabled radio for a usable cellular data network.
-    # Exercise both default paths with no VPN before measuring either handoff.
-    phone.adb("shell", "svc", "wifi", "disable")
-    phone.adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
-    sleep(3)
-    phone.adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+def enable_mobile():
     for radio in ("voice", "data"):
         phone.adb("emu", "gsm", radio, "home")
     status = phone.adb("emu", "gsm", "status").lower()
     print("Emulated modem registered:", "home" in status, flush=True)
     phone.adb("shell", "settings", "put", "global", "mobile_data_always_on", "1")
     phone.adb("shell", "svc", "data", "enable")
-    radio_state()
-    try:
-        wait_state("CELL", timeout=55, baseline=True)
+
+
+def prepare_networks():
+    # Do not reset the modem mid-boot. Give the default data subscription
+    # time to initialize before a single recovery attempt on a missing path.
+    phone.adb("shell", "svc", "wifi", "disable")
+    mobile = False
+    for attempt in range(2):
+        if attempt:
+            phone.adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+            sleep(3)
+            phone.adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+        enable_mobile()
+        try:
+            wait_state("CELL", timeout=45, baseline=True)
+        except RuntimeError:
+            if measure("DEFAULT") != "ABSENT":
+                raise
+            radio_state()
+            continue
         print("Android baseline CELL", measure("PATHS"), flush=True)
         mobile = True
-    except RuntimeError:
-        if measure("DEFAULT") != "ABSENT":
-            raise
-        # Continue independent lifecycle checks, but fail the handoff gate below.
-        radio_state()
-        mobile = False
+        break
     phone.adb("shell", "svc", "wifi", "enable")
     wait_state("WIFI", timeout=55, baseline=True)
     print("Android baseline WIFI", measure("PATHS"), flush=True)
@@ -183,16 +189,19 @@ def verify_path(want, peer, handle=None):
 
 
 def selection(root, selected, status):
-    # Both names can be visible even when the wrong server is active. Only
-    # the unselected profile has a quick-switch action with its exact name.
+    # Both rows can be clickable. Require the selected name above the
+    # quick-choice heading and a distinct actionable row below it.
     other = SECOND_LABEL if selected == LABEL else LABEL
-    if (phone.matching_node(root, status) is None or
-            phone.matching_node(root, "БЫСТРЫЙ ВЫБОР") is None or
-            phone.matching_node(root, selected) is None or
-            phone.matching_node(root, "Сменить сервер?") is not None or
-            exact_button(root, selected) is not None):
+    if phone.matching_node(root, status) is None or phone.matching_node(root, "Сменить сервер?") is not None:
         return None
-    return exact_button(root, other)
+    nodes = list(root.iter("node"))
+    active = phone.matching_node(root, selected)
+    heading = phone.matching_node(root, "БЫСТРЫЙ ВЫБОР")
+    shortcut = phone.matching_node(root, other, clickable=True)
+    if (active is not None and heading is not None and shortcut is not None and
+            nodes.index(active) < nodes.index(heading) < nodes.index(shortcut)):
+        return shortcut
+    return None
 
 
 def home(selected, status="VPN подключён", timeout=22):
@@ -203,6 +212,10 @@ def home(selected, status="VPN подключён", timeout=22):
                        "Смена отменена", "Новый выбор не сохранён", "Ошибка подключения"):
             if phone.matching_node(root, marker) is not None:
                 seen.add(marker)
+        for index, node in enumerate(root.iter("node")):
+            for name in (LABEL, SECOND_LABEL, "БЫСТРЫЙ ВЫБОР"):
+                if name.casefold() in (node.get("text", "") + node.get("content-desc", "")).casefold():
+                    seen.add(f"{index} {name} tap={node.get('clickable') == 'true'}")
         return selection(root, selected, status)
     try:
         return phone.wait_for(check, "selected profile and alternate shortcut", timeout=timeout)

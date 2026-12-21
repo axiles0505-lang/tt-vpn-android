@@ -104,10 +104,11 @@ class TunnelFixture(unittest.TestCase):
 
     def test_switch_requires_the_alternate_shortcut_and_warning(self):
         root = ET.Element("hierarchy")
-        for label in ("VPN подключён", "БЫСТРЫЙ ВЫБОР", "СЕРВЕР\n" + f.LABEL + "\nVLESS"):
-            ET.SubElement(root, "node", package=ui.phone.APP, text=label)
         props = {"package": ui.phone.APP, "clickable": "true", "enabled": "true"}
-        shortcut = ET.SubElement(root, "node", props, text=f.SECOND_LABEL)
+        ET.SubElement(root, "node", package=ui.phone.APP, text="VPN подключён")
+        ET.SubElement(root, "node", props, text=f.LABEL)
+        ET.SubElement(root, "node", package=ui.phone.APP, text="БЫСТРЫЙ ВЫБОР")
+        shortcut = ET.SubElement(root, "node", props, text=f.SECOND_LABEL + "\nVLESS")
         self.assertIs(ui.selection(root, f.LABEL, "VPN подключён"), shortcut)
         self.assertIsNone(ui.selection(root, f.SECOND_LABEL, "VPN подключён"))
         self.assertIsNone(ui.selection(root, f.LABEL, "VPN отключён"))
@@ -117,7 +118,22 @@ class TunnelFixture(unittest.TestCase):
         self.assertIsNone(ui.switch_button(root, "Переподключиться"))
         ET.SubElement(root, "node", package=ui.phone.APP, text="VPN будет временно отключён.")
         self.assertIs(ui.switch_button(root, "Переподключиться"), button)
-        self.assertIsNone(ui.switch_button(root, f.SECOND_LABEL))
+        self.assertIsNone(ui.switch_button(root, f.LABEL))
+
+    def test_mobile_recovery_only_before_consent_and_only_for_an_absent_network(self):
+        for missing in (False, True):
+            with patch.object(ui, "wait_state", side_effect=[RuntimeError(), "CELL", "WIFI"]
+                              if missing else ["CELL", "WIFI"]) as wait, \
+                    patch.object(ui, "measure", return_value="ABSENT"), patch.object(ui, "radio_state"), \
+                    patch.object(ui.phone, "adb") as adb, patch.object(ui, "sleep"), patch("builtins.print"):
+                self.assertTrue(ui.prepare_networks())
+                self.assertEqual(wait.call_count, 3 if missing else 2)
+                self.assertEqual(call("shell", "cmd", "connectivity", "airplane-mode", "enable")
+                                 in adb.call_args_list, missing)
+        with patch.object(ui, "wait_state", side_effect=RuntimeError), patch("builtins.print"), \
+                patch.object(ui, "measure", return_value="VPN"), patch.object(ui.phone, "adb"):
+            with self.assertRaises(RuntimeError):
+                ui.prepare_networks()
 
     def test_switch_rejects_late_success_wrong_network_and_reuse(self):
         for read, handle, passed in (("OK_WIFI_1", "2", False), ("CLOSED_WIFI_9", "2", False),
