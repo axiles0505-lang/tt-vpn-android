@@ -18,6 +18,13 @@ SubscriptionWarning? expiryWarning(SavedSubscription source, DateTime now) {
       : null;
 }
 
+/// Only retry a recorded attempt. Never include a new or never-started source.
+bool refreshUnfinished(SavedSubscription source) {
+  final attempt = source.lastAttempt;
+  final success = source.lastSuccess;
+  return attempt != null && (success == null || attempt.isAfter(success));
+}
+
 List<SubscriptionWarning> subscriptionWarnings(
     SavedSubscription source, DateTime now) {
   final warnings = <SubscriptionWarning>[];
@@ -32,9 +39,7 @@ List<SubscriptionWarning> subscriptionWarnings(
       warnings.add(SubscriptionWarning.lowQuota);
     }
   }
-  final attempt = source.lastAttempt;
-  final success = source.lastSuccess;
-  if (attempt != null && (success == null || attempt.isAfter(success))) {
+  if (refreshUnfinished(source)) {
     warnings.add(SubscriptionWarning.refreshFailed);
   }
   return warnings;

@@ -170,6 +170,157 @@ void main() {
   });
 
   final endpoint = Uri.parse('https://unit.invalid/sub/0');
+  test('classify HTTP failures before reading or exposing the response', () async {
+    for (final (status, issue) in [
+      (401, SubscriptionIssue.access), (403, SubscriptionIssue.access),
+      (404, SubscriptionIssue.missing), (410, SubscriptionIssue.missing),
+      (429, SubscriptionIssue.rateLimited),
+      (500, SubscriptionIssue.unavailable), (503, SubscriptionIssue.unavailable),
+    ]) {
+      final client = _Client();
+      var read = false;
+      final body = StreamController<List<int>>(onListen: () => read = true);
+      client.reply.complete(_Reply(status, '', stream: body.stream));
+      await HttpOverrides.runZoned(() async {
+        await expectLater(fetchSubscriptionBatch(endpoint),
+          throwsA(isA<SubscriptionHttpException>()
+              .having((e) => e.issue, 'category', issue)
+              .having((e) => e.uri, 'private URI', isNull)
+              .having((e) => e.message, 'message', 'Subscription request rejected')));
+      }, createHttpClient: (_) => client);
+      expect(read, isFalse);
+      expect(client.forcedCloses, 1);
+      unawaited(body.close());
+    }
+  });
+
+  testWidgets('retry only visible incomplete sources across a restart and an access denial',
+      (tester) async {
+    final original = jsonDecode(fixture);
+    final groups = original['subscriptions'] as List;
+    final hidden = jsonDecode(jsonEncode(groups.last));
+    hidden['source']['url'] = 'https://unit.invalid/sub/2';
+    hidden['source']['title'] = 'Hidden';
+    hidden['source']['lastSuccess'] = null;
+    for (final group in groups) {
+      group['source']['usage']['expire'] = 1;
+    }
+    groups.first['source']['lastAttempt'] = '2025-01-02T00:00:00.000Z';
+    groups.add(hidden);
+    var stored = jsonEncode(original);
+    var starts = 0, checks = 0, requests = 0;
+    final clients = List.generate(8, (_) => _Client());
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    messenger.setMockMethodCallHandler(native, (call) async {
+      if (call.method == 'getVersion') return 'synthetic';
+      if (call.method == 'getStatus') return {'state': 'disconnected'};
+      if (call.method == 'start' || call.method == 'requestPermission') starts++;
+      if (call.method == 'checkConfig') checks++;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'loadProfiles') return stored;
+      if (call.method == 'saveProfiles') stored = call.arguments as String;
+      if (call.method == 'listApps') return <Object>[];
+      if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
+      if (call.method == 'readTraffic') return null;
+      return true;
+    });
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.view.physicalSize = const Size(360, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      for (final channel in [native, events, bridge]) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    const hint = 'Доступ к списку закрыт';
+    const retry = 'Повторить незавершённые · ';
+    await HttpOverrides.runZoned(() async {
+      for (var pass = 0; pass < 2; pass++) {
+        await tester.pumpWidget(const TTApp());
+        await tester.pumpAndSettle();
+        await tap(find.byIcon(Icons.layers_outlined).last);
+        expect(find.textContaining(hint), findsNothing);
+        expect(find.text('${retry}2'), findsOneWidget);
+        await tap(find.text('Проверить срок · 2'));
+        expect(find.text('Hidden'), findsNothing);
+        clients[pass].reply.complete(_Reply(pass == 0 ? 403 : 200, link));
+        await tap(find.text('${retry}1'));
+        expect(requests, pass + 1);
+        expect(clients[pass].requested, [endpoint]);
+        final snapshot = jsonDecode(stored);
+        final saved = snapshot['subscriptions'] as List;
+        expect(saved[1], groups[1]);
+        expect(saved[2], hidden);
+        expect(snapshot['library']['selected'], original['library']['selected']);
+        if (pass == 0) {
+          expect(checks, 0);
+          expect(find.textContaining(hint), findsOneWidget);
+          expect(find.textContaining('Delta'), findsNothing);
+          expect(find.text('${retry}1'), findsOneWidget);
+          expect(snapshot['library'], original['library']);
+          expect(saved.first['source']['lastAttempt'], isNot(groups.first['source']['lastAttempt']));
+          saved.first['source']['lastAttempt'] = groups.first['source']['lastAttempt'];
+          expect(saved.first, groups.first);
+          await tester.pumpWidget(const SizedBox.shrink());
+        } else {
+          expect(checks, 1);
+          expect(saved.first['members'], [3]);
+          expect(find.textContaining(hint), findsNothing);
+          expect(find.textContaining(retry), findsNothing);
+          await tap(find.byType(FilterChip));
+          expect(find.text('${retry}1'), findsOneWidget);
+        }
+      }
+      // Two different failures in the same batch must stay with their own
+      // groups. A successful third provider must not be queried on retry.
+      clients[2].reply.complete(_Reply(410, link));
+      clients[3].reply.complete(_Reply(503, link));
+      clients[4].reply.complete(_Reply(200, second));
+      await tap(find.text('Обновить все'));
+      expect(requests, 5);
+      expect(find.textContaining('Полностью обновлено 1 из 3'), findsOneWidget);
+      expect(find.descendant(of: find.widgetWithText(ExpansionTile, 'Source 0'),
+        matching: find.textContaining('Список не найден')), findsOneWidget);
+      expect(find.descendant(of: find.widgetWithText(ExpansionTile, 'Source 1'),
+        matching: find.textContaining('Поставщик временно недоступен')), findsOneWidget);
+      final third = jsonDecode(stored)['subscriptions'][2];
+      clients[5].reply.complete(_Reply(200, link));
+      clients[6].reply.complete(_Reply(200, second));
+      await tap(find.text('${retry}2'));
+      expect(requests, 7);
+      expect(clients[5].requested, [endpoint]);
+      expect(clients[6].requested, [Uri.parse('https://unit.invalid/sub/1')]);
+      expect(jsonDecode(stored)['subscriptions'][2], third);
+      expect(find.textContaining(retry), findsNothing);
+      expect(find.textContaining('Список не найден'), findsNothing);
+      expect(find.textContaining('Поставщик временно недоступен'), findsNothing);
+      final beforeImport = stored;
+      await tap(find.text('Добавить').first);
+      await tester.enterText(find.byType(TextField), 'https://unit.invalid/new');
+      await tap(find.text('Далее'));
+      clients.last.reply.complete(_Reply(429, 'untrusted-response'));
+      await tap(find.text('Импортировать'));
+      await tester.pumpAndSettle();
+      expect(requests, 8);
+      expect(find.textContaining('Слишком много запросов'), findsWidgets);
+      expect(find.textContaining('untrusted-response'), findsNothing);
+      expect(stored, beforeImport);
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, createHttpClient: (_) => clients[requests++]);
+  });
+
   test('stop during connection setup never sends a late request', () async {
     final client = _Client()..resolving = Completer<void>();
     final stop = Completer<void>();

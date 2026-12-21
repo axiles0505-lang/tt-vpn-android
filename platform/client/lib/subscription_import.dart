@@ -22,9 +22,25 @@ Uri validateSubscriptionUrl(String input) {
 
 typedef _Download = ({String body, SubscriptionUsage? usage});
 
+enum SubscriptionIssue { access, missing, rateLimited, unavailable }
+
+/// Never carry a provider-controlled response, reason phrase or URL to the UI.
+final class SubscriptionHttpException extends HttpException {
+  const SubscriptionHttpException(this.issue) : super('Subscription request rejected');
+  final SubscriptionIssue issue;
+}
+
 /// A subscription is a full list. Even a syntactically valid final line
 /// cannot make a byte range or a truncated body authoritative.
 int? _expectedSize(HttpClientResponse response) {
+  final issue = switch (response.statusCode) {
+    401 || 403 => SubscriptionIssue.access,
+    404 || 410 => SubscriptionIssue.missing,
+    429 => SubscriptionIssue.rateLimited,
+    >= 500 && < 600 => SubscriptionIssue.unavailable,
+    _ => null,
+  };
+  if (issue != null) throw SubscriptionHttpException(issue);
   if (response.statusCode != HttpStatus.ok ||
       response.headers[HttpHeaders.contentRangeHeader] != null) {
     throw const HttpException('Incomplete subscription');

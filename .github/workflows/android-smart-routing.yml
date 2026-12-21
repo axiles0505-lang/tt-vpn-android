@@ -123,7 +123,7 @@ jobs:
           print("Live VPN traffic counters unavailable on pinned native core")
           PY
       - name: Android optimized release-mode development APK
-        run: flutter build apk --no-pub --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview53
+        run: flutter build apk --no-pub --release --target-platform android-arm64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview54
       - name: Verify APK contents and size
         shell: bash
         run: |
@@ -166,8 +166,8 @@ jobs:
           test -x "$apksigner"
           apk=build/app/outputs/flutter-apk/app-release.apk
           "$(dirname "$apksigner")/aapt" dump badging "$apk" > /tmp/tt-apk-badging.txt
-          grep -F "package: name='com.ttvpn.platform.preview53'" /tmp/tt-apk-badging.txt
-          grep -F "application-label:'TT VPN Test 53'" /tmp/tt-apk-badging.txt
+          grep -F "package: name='com.ttvpn.platform.preview54'" /tmp/tt-apk-badging.txt
+          grep -F "application-label:'TT VPN Test 54'" /tmp/tt-apk-badging.txt
           sha256sum "$apk" >> apk-size-report.txt
           "$apksigner" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
@@ -186,7 +186,7 @@ jobs:
           TT_CI_X64: '1'
         run: |
           set -euo pipefail
-          flutter build apk --no-pub --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview53
+          flutter build apk --no-pub --release --target-platform android-x64 --dart-define=TT_VPN_TRAFFIC_AVAILABLE=false --dart-define=TT_APP_ID=com.ttvpn.platform.preview54
           apk=build/app/outputs/flutter-apk/app-release.apk
           sha256sum "$apk" > emulator.sha256
           python - <<'PY'

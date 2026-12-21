@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.17 · TEST 53';
+const _version = '0.15.18 · TEST 54';
 
 void main() => runApp(const TTApp());
 
@@ -127,6 +127,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   NetworkOptions _networkOptions = const NetworkOptions();
   ExtraNetwork _extraNetwork = const ExtraNetwork();
   var _subscriptions = SubscriptionCatalog();
+  // Only for the lifetime of this exact attempt. No URLs or error text in
+  // history, backups or diagnostics. A new snapshot falls back to timestamps.
+  final _refreshIssues = Expando<SubscriptionIssue>();
   bool _deadlinesOnly = false;
 
   // A filter that disappeared after renewal must not silently return when
@@ -987,7 +990,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview53';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview54';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1509,6 +1512,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  String _subscriptionHint(SubscriptionIssue issue) => switch (issue) {
+    SubscriptionIssue.access => tt(
+      'Доступ к списку закрыт. Проверьте ссылку и статус подписки в кабинете. После продления дождитесь активации.',
+      'Access denied. Check the link and subscription status in your account. After renewal, wait for activation.'),
+    SubscriptionIssue.missing => tt('Список не найден. Запросите актуальную ссылку у поставщика.',
+      'List not found. Ask your provider for a current link.'),
+    SubscriptionIssue.rateLimited => tt('Слишком много запросов. Подождите перед следующей попыткой.',
+      'Too many requests. Wait before trying again.'),
+    SubscriptionIssue.unavailable => tt('Поставщик временно недоступен. Повторите позже.',
+      'Provider temporarily unavailable. Try again later.'),
+  };
+
   Future<void> _importSubscriptionUrl(Uri uri) async {
     if (!_canManageSubscriptions) return;
     final confirmed = await showDialog<bool>(context: context,
@@ -1527,6 +1542,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (confirmed != true || !_canManageSubscriptions) return;
     final SubscriptionBatch batch;
     try { batch = await fetchSubscriptionBatch(uri); }
+    on SubscriptionHttpException catch (error) {
+      if (mounted) _showNotice(_subscriptionHint(error.issue));
+      return;
+    }
     on FormatException {
       if (mounted) _showNotice(tt('Формат подписки не поддерживается или ответ слишком большой.', 'Unsupported subscription format or oversized response.'));
       return;
@@ -1631,6 +1650,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         return null;
       }
       return (added: added, skipped: skipped);
+    } on SubscriptionHttpException catch (error) {
+      if (current()) setState(() {
+        _refreshIssues[attempted] = error.issue;
+        _message = tt('Не удалось обновить подписку. Прежние серверы сохранены.',
+          'Subscription refresh failed. Existing servers retained.');
+      });
+      return null;
     } catch (_) {
       if (current()) setState(() => _message = tt('Не удалось обновить подписку. Прежние серверы сохранены; проверьте доступность источника и свободное место.',
         'Subscription refresh failed. Existing servers retained; check source availability and library capacity.'));
@@ -1823,6 +1849,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final canFilter = sources.length > 1 && urgent.isNotEmpty;
     final filtered = canFilter && _deadlinesOnly;
     final visible = filtered ? urgent : sources;
+    final unfinished = visible.where(refreshUnfinished).toList();
+    final canRefresh = _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed;
     return _panel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(tt('Подписки · ${sources.length}', 'Subscriptions · ${sources.length}'),
         style: Theme.of(context).textTheme.titleLarge),
@@ -1849,8 +1877,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (_refreshProgress == null)
           TextButton.icon(icon: const Icon(Icons.sync), label: Text(filtered
               ? tt('Обновить показанные', 'Refresh shown') : tt('Обновить все', 'Refresh all')),
-            onPressed: _canRefreshSubscription && !_writeFailed && !_resumeStatusUnconfirmed ?
-              () => _run(() => _refreshAll(visible)) : null),
+            onPressed: canRefresh ? () => _run(() => _refreshAll(visible)) : null),
+        if (_refreshProgress == null && unfinished.isNotEmpty && unfinished.length < visible.length)
+          TextButton.icon(icon: const Icon(Icons.replay),
+            label: Text(tt('Повторить незавершённые · ${unfinished.length}',
+              'Retry unfinished · ${unfinished.length}')),
+            onPressed: canRefresh ? () => _run(() => _refreshAll(unfinished)) : null),
       ]),
       if (_connected)
         Text(tt('Для обновления списка серверов отключите VPN.', 'Disconnect VPN to refresh the server list.')),
@@ -1863,13 +1895,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ]));
   }
 
-  Widget _warning(SubscriptionWarning warning) {
+  Widget _warning(SubscriptionWarning warning, SavedSubscription source) {
+    final issue = _refreshIssues[source];
     final text = switch (warning) {
       SubscriptionWarning.expired => tt('Срок подписки истёк', 'Subscription expired'),
       SubscriptionWarning.exhausted => tt('Лимит трафика исчерпан', 'Traffic limit reached'),
       SubscriptionWarning.dueSoon => tt('До окончания подписки не более 72 часов', 'Subscription expires within 72 hours'),
       SubscriptionWarning.lowQuota => tt('Осталось не более 10% трафика', '10% of quota or less remaining'),
-      SubscriptionWarning.refreshFailed => tt('Последнее обновление не завершено', 'Last refresh incomplete'),
+      SubscriptionWarning.refreshFailed => issue == null
+          ? tt('Последнее обновление не завершено', 'Last refresh incomplete')
+          : _subscriptionHint(issue),
     };
     final deadline = warning == SubscriptionWarning.expired || warning == SubscriptionWarning.dueSoon;
     return Semantics(liveRegion: deadline && _tab == 2 && _foreground,
@@ -1952,7 +1987,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         Text('${serverCount(members.length)} · ${source.uri.host}'),
         if (usage != null) SubscriptionSummary(usage),
         for (final warning in subscriptionWarnings(source, now))
-          if (warning != SubscriptionWarning.refreshFailed || !_busy) _warning(warning),
+          if (warning != SubscriptionWarning.refreshFailed || !_busy) _warning(warning, source),
       ]),
       children: [
         Wrap(alignment: WrapAlignment.end, children: [

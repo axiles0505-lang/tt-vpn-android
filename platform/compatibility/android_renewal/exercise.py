@@ -94,10 +94,13 @@ def exercise(s):
 
     refresh(1)
     visible("Не удалось обновить подписку. Прежние серверы сохранены")
+    visible("Поставщик временно недоступен")
     restart()
     print("Android ignored a valid profile and renewed deadline in HTTP 503 across restart", flush=True)
 
-    refresh(1)
+    # All three groups are visible again. Only the unfinished one may be
+    # requested, even though its status code was deliberately not persisted.
+    press("Повторить незавершённые · 1")
     visible("Новых серверов — 1")
     visible("Обновить все", True)
     restart()
@@ -141,6 +144,7 @@ def exercise(s):
     s.order()
     press("Обновить показанные")
     visible("Полностью обновлено 0 из 2")
+    visible("Доступ к списку закрыт")
     visible("Проверить срок · 2")
     visible("Обновить показанные", True)
     restart()

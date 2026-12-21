@@ -43,4 +43,14 @@ void main() {
             source.succeeded(now.add(const Duration(hours: 2))), now),
         isEmpty);
   });
+  test('retry ignores untouched sources, successes and older attempts', () {
+    final fresh = SavedSubscription(url);
+    expect(refreshUnfinished(fresh), isFalse);
+    expect(refreshUnfinished(fresh.attempted(now)), isTrue);
+    final done = fresh.attempted(now).succeeded(now);
+    expect(refreshUnfinished(done), isFalse);
+    expect(refreshUnfinished(done.attempted(now.subtract(const Duration(minutes: 1)))), isFalse);
+    final interrupted = done.attempted(now.add(const Duration(seconds: 1)));
+    expect(refreshUnfinished(SavedSubscription.fromJson(interrupted.toJson())), isTrue);
+  });
 }
