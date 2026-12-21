@@ -92,7 +92,7 @@ class RenewalConflict {
   }
 }
 
-const _splitPhases = {'returning', 'web_only', 'both_again'};
+const _splitPhases = {'returning', 'web_only', 'both_again', 'imported'};
 const _livePhases = {'due', 'pending', 'renewed', ..._splitPhases};
 
 // Check the previously saved profiles as well as both live feeds. Only the
@@ -100,8 +100,8 @@ const _livePhases = {'due', 'pending', 'renewed', ..._splitPhases};
 void _checkLive(Map fixture, List items, List groups) {
   final phase = fixture['phase'];
   final activated = phase == 'renewed' || _splitPhases.contains(phase);
-  final webConfirmed = phase == 'web_only' || phase == 'both_again';
-  final miniConfirmed = phase == 'both_again';
+  final miniConfirmed = phase == 'both_again' || phase == 'imported';
+  final webConfirmed = phase == 'web_only' || miniConfirmed;
   final renewed = fixture['renewed'] as List;
   final terms = fixture['terms'] as List;
   _check(renewed.length == (activated ? 2 : 0));
@@ -116,6 +116,7 @@ void _checkLive(Map fixture, List items, List groups) {
     ('epsilon', 'Epsilon'),
     ('ams', 'Нидерланды'),
     ('fra', 'Германия'),
+    ('zeta', 'Zeta'),
   ];
   for (var i = 3; i < items.length; i++) {
     final (host, label) = profiles[i - 3];
@@ -123,6 +124,31 @@ void _checkLive(Map fixture, List items, List groups) {
       'hy2://synthetic@$host.invalid:443#${Uri.encodeComponent(label)}',
     ).profiles.single;
     _check(_same(items[i], {'label': label, 'config': expected.config}));
+  }
+  if (phase == 'imported') {
+    final success = groups[3]['source']['lastSuccess'];
+    _check(
+      success is String &&
+          DateTime.parse(success).millisecondsSinceEpoch >=
+              (terms[1] + 89 * 86400) * 1000 &&
+          _same(groups[3], {
+            'members': [7],
+            'source': {
+              'url': 'https://127.0.0.1/new',
+              'title': '',
+              'autoRefresh': false,
+              'refreshHours': 24,
+              'lastAttempt': success,
+              'lastSuccess': success,
+              'usage': {
+                'upload': 1,
+                'download': 2,
+                'total': 50,
+                'expire': renewed[1],
+              },
+            },
+          }),
+    );
   }
   for (var i = 0; i < 2; i++) {
     final source = groups[i]['source'];
@@ -171,7 +197,7 @@ Future<Map?> prepareStore(Map fixture) async {
     'background' => 0,
     'stopped' || 'offline' => 1,
     'complete' || 'due' || 'pending' => 2,
-    'renewed' || 'returning' || 'web_only' || 'both_again' => 4,
+    'renewed' || 'returning' || 'web_only' || 'both_again' || 'imported' => 4,
     _ => throw StateError('Unknown QA phase'),
   };
   final saved = jsonDecode(raw!);
@@ -184,10 +210,11 @@ Future<Map?> prepareStore(Map fixture) async {
   if (phase != 'background') {
     expected[1] = {...expected[1] as Map, 'favorite': true};
   }
+  final added = phase == 'imported' ? 1 : 0;
   _check(
-    items.length == 3 + updated && _same(items.take(3).toList(), expected),
+    items.length == 3 + updated + added && _same(items.take(3).toList(), expected),
   );
-  _check(groups.length == 3 && _same(groups[2], original[2]));
+  _check(groups.length == 3 + added && _same(groups[2], original[2]));
   if (_livePhases.contains(phase)) _checkLive(fixture, items, groups);
   if (updated == 0) _check(_same(groups[0], original[0]));
   for (var i = 0; i < 2; i++) {

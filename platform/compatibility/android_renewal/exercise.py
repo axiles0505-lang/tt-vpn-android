@@ -43,14 +43,14 @@ def exercise(s):
     def press(label):
         phone.tap_node(visible(label, True))
 
-    def restart(*, favorite=True):
+    def restart(*, favorite=True, count=3):
         phone.adb("shell", "am", "force-stop", APP)
         phone.launch_preview()
         visible("VPN отключён")
         visible("Demo beta")
         visible("Убрать из избранного" if favorite else "В избранное", True)
         press("Подписки")
-        visible("Подписки · 3")
+        visible(f"Подписки · {count}")
 
     def refresh(count):
         press(f"Проверить срок · {count}")
@@ -183,9 +183,50 @@ def exercise(s):
     visible("Обновить все", True)
     restart()
     visible("Обновить все", True)
-    s.verify()
     print("Android retried only the Mini App feed after restart and kept seven distinct profiles, "
           "both deadlines, hidden group, selection and favorites", flush=True)
+
+    def download():
+        press("Добавить")
+        field = phone.wait_for(lambda root: phone.import_field(root, "Ссылка или JSON"),
+                               "private subscription input", recover_launcher_anr=True)
+        phone.tap_node(field)
+        phone.adb("shell", "input", "text", "https://127.0.0.1/new")
+        press("Далее")
+        visible("Загрузить профиль?")
+        press("Импортировать")
+
+    for step in ("import_stop", "import_background"):
+        pid = phone.adb("shell", "pidof", APP)
+        download()
+        if not s.started[step].wait(10):
+            raise RuntimeError("Missing initial TLS read")
+        stop = visible("Стоп", True, timeout=8)
+        if step == "import_stop":
+            phone.tap_node(stop)
+        else:
+            phone.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        if not s.closed[step].wait(6):
+            raise RuntimeError("Import did not close the unfinished TLS response")
+        if step == "import_background":
+            phone.launch_preview()
+        visible("Импорт остановлен")
+        if not pid or phone.adb("shell", "pidof", APP) != pid:
+            raise RuntimeError("Unexpected restart during first download")
+    restart()
+    print("Android stopped initial HTTPS imports manually and on background, "
+          "kept seven profiles and three groups after restart", flush=True)
+    download()
+    visible("Импорт серверов")
+    visible("Zeta")
+    press("Добавить")
+    visible("Сохранить источник подписки?")
+    press("Сохранить")
+    visible("Подписки · 4")
+    restart(count=4)
+    s.verify()
+    print("Android imported an eighth profile and saved its fourth source separately, "
+          "verified selection, favorites and manual refresh after restart", flush=True)
 
 
 def main(apk, tls):

@@ -29,6 +29,7 @@ void main() {
   int loads = 0;
   int writes = 0;
   final widgetSelections = <Object?>[];
+  final screenProtection = <bool>[];
   setUp(() {
     saved = null;
     starts = 0;
@@ -40,6 +41,7 @@ void main() {
     loads = 0;
     writes = 0;
     widgetSelections.clear();
+    screenProtection.clear();
     appLanguage.value = AppLanguage.ru;
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(native, (call) async {
@@ -49,6 +51,7 @@ void main() {
       return null;
     });
     messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'protectScreen') screenProtection.add(call.arguments as bool);
       if (call.method == 'loadProfiles') {
         loads++;
         if (failRead) throw PlatformException(code: 'profile_storage');
@@ -659,6 +662,133 @@ void main() {
     });
   }
 
+  Future<void> roundTrip(WidgetTester tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+  }
+
+  testWidgets('private input and review stay usable with a keyboard and double text size',
+      (tester) async {
+    saved = jsonEncode(snapshot());
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(tester.view.resetViewInsets);
+    await start(tester);
+    tester.view.physicalSize = const Size(320, 640);
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    await tapSetting(tester, 'Добавить');
+    final field = find.byType(TextField);
+    await tester.ensureVisible(field);
+    await tester.enterText(field, 'hy2://synthetic@new.invalid:443#Trial');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.ensureVisible(field);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(field.hitTestable(), findsOneWidget);
+    expect(find.text('Далее').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Далее'));
+    tester.view.resetViewInsets();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Импорт серверов'), findsOneWidget);
+    await tester.ensureVisible(find.text('Trial'));
+    await tester.pump();
+    expect(find.text('Trial').hitTestable(), findsOneWidget);
+    expect(find.text('Отмена').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(writes, 0);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('subscription input reviews long JSON locally and preserves the previous selection',
+      (tester) async {
+    final original = snapshot();
+    saved = jsonEncode(original);
+    await start(tester);
+    await tester.tap(find.byIcon(Icons.layers_outlined).last);
+    await tester.pumpAndSettle();
+    final json = parseSubscriptionBatch('hy2://synthetic@new.invalid:443#Trial')
+        .profiles.single.config.replaceFirst('{', '{${' ' * 4300}');
+    for (final decision in ['Отмена', 'Добавить']) {
+      await tapSetting(tester, 'Добавить');
+      final field = find.byType(TextField);
+      expect(tester.widget<TextField>(field).obscureText, isTrue);
+      await tester.enterText(field, json);
+      await tapSetting(tester, 'Далее');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('Импорт серверов'), findsOneWidget);
+      expect(find.text('Загрузить профиль?'), findsNothing);
+      expect(writes, 0);
+      final action = find.descendant(of: find.byType(AlertDialog), matching: find.text(decision));
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+    }
+    expect(screenProtection, [true, false, true, false]);
+    expect(writes, 1);
+    final restored = jsonDecode(saved!);
+    expect(restored['library']['items'].length, 2);
+    expect(restored['library']['selected'], 0);
+    expect(restored['library']['items'][0]['favorite'], isTrue);
+    expect(restored['subscriptions'], original['subscriptions']);
+    expect(starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final action in ['import', 'forget', 'edit']) {
+    testWidgets('returning to an old $action confirmation cannot change the library',
+        (tester) async {
+      final before = jsonEncode(snapshot());
+      saved = before;
+      await start(tester);
+      await tester.tap(find.byIcon(Icons.layers_outlined).last);
+      await tester.pumpAndSettle();
+      String confirm;
+      switch (action) {
+        case 'import':
+          await tapSetting(tester, 'Добавить');
+          await tester.enterText(find.byType(TextField), 'hy2://synthetic@new.invalid:443#Trial');
+          await tapSetting(tester, 'Далее');
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
+          expect(find.text('Импорт серверов'), findsOneWidget);
+          confirm = 'Добавить';
+        case 'edit':
+          final edit = find.byTooltip('Редактировать');
+          await tester.ensureVisible(edit);
+          await tester.tap(edit);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
+          await tester.enterText(find.byType(TextFormField).last, 'https://unit.invalid/other');
+          confirm = 'Сохранить';
+        default:
+          await tapSetting(tester, 'Забыть подписку');
+          confirm = 'Забыть';
+      }
+      await roundTrip(tester);
+      if (action == 'import') {
+        await tester.tap(find.descendant(
+            of: find.byType(AlertDialog), matching: find.text(confirm)));
+      } else {
+        await tapSetting(tester, confirm);
+      }
+      await tester.pumpAndSettle();
+      expect(writes, 0);
+      expect(saved == before, isTrue);
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('manual import publishes only after a successful storage write',
       (tester) async {
     await start(tester);
@@ -667,6 +797,9 @@ void main() {
       await tapSetting(tester, 'Ввести вручную');
       await tester.enterText(find.byType(TextField), 'hy2://synthetic@demo.invalid:443#Trial');
       await tester.tap(find.text('Далее'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      // The secure input route stays protected until its exit animation ends.
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
       expect(find.text('Импорт серверов'), findsOneWidget);

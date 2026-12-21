@@ -321,6 +321,128 @@ void main() {
     }, createHttpClient: (_) => clients[requests++]);
   });
 
+  testWidgets('first download requires current consent and can stop or resume without losing old servers',
+      (tester) async {
+    const url = 'https://unit.invalid/new';
+    final old = jsonDecode(fixture);
+    for (final group in old['subscriptions']) {
+      group['source']['autoRefresh'] = false;
+    }
+    final before = jsonEncode(old);
+    var stored = before;
+    var writes = 0, checks = 0, starts = 0;
+    final clients = <_Client>[];
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    messenger.setMockMethodCallHandler(native, (call) async {
+      if (call.method == 'getVersion') return 'synthetic';
+      if (call.method == 'getStatus') return {'state': 'disconnected'};
+      if (call.method == 'start' || call.method == 'requestPermission') starts++;
+      if (call.method == 'checkConfig') checks++;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'loadProfiles') return stored;
+      if (call.method == 'saveProfiles') {
+        writes++;
+        stored = call.arguments as String;
+      }
+      if (call.method == 'listApps') return <Object>[];
+      if (call.method == 'vpnProtectionStatus') return <String, bool?>{};
+      if (call.method == 'readTraffic') return null;
+      return true;
+    });
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      for (final channel in [native, events, bridge]) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    Future<void> tap(Finder item) async {
+      await tester.ensureVisible(item);
+      await tester.tap(item);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+    Future<void> enter([String address = url]) async {
+      await tap(find.text('Добавить').first);
+      await tester.enterText(find.byType(TextField), address);
+      await tap(find.text('Далее'));
+    }
+    Future<void> resume() async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+    }
+    await HttpOverrides.runZoned(() async {
+      await tester.pumpWidget(const TTApp());
+      await tester.pumpAndSettle();
+      await tap(find.byIcon(Icons.layers_outlined).last);
+      await enter('$url/${'x' * 4096}');
+      expect(find.textContaining('Запрос не отправлен'), findsWidgets);
+      expect(find.text('Импортировать'), findsNothing);
+      await enter();
+      await resume();
+      await tap(find.text('Импортировать'));
+      expect(clients, isEmpty);
+      for (final stop in [true, false]) {
+        await enter();
+        await tap(find.text('Импортировать'));
+        final client = clients.last;
+        expect(client.request.sent, isTrue);
+        expect(find.text('Стоп'), findsOneWidget);
+        if (stop) {
+          await tap(find.text('Стоп'));
+        } else {
+          await resume();
+        }
+        client.reply.complete(_Reply(200, link));
+        await tester.pumpAndSettle();
+        expect(client.forcedCloses, 1);
+        expect(find.text('Стоп'), findsNothing);
+        expect(find.text('Импорт серверов'), findsNothing);
+        expect(stored, before);
+      }
+      expect(writes, 0);
+      expect(checks, 0);
+      for (final stale in [true, false]) {
+        await enter();
+        await tap(find.text('Импортировать'));
+        clients.last.reply.complete(_Reply(200, link));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        if (stale) {
+          expect(writes, 0);
+          await tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Добавить')));
+        }
+        expect(find.text('Сохранить источник подписки?'), findsOneWidget);
+        if (stale) await resume();
+        await tap(find.text('Сохранить'));
+        final saved = jsonDecode(stored);
+        expect(writes, stale ? 1 : 2);
+        expect(saved['library']['items'], hasLength(4));
+        expect(saved['library']['selected'], old['library']['selected']);
+        expect(saved['subscriptions'], hasLength(stale ? 2 : 3));
+        expect(saved['subscriptions'].take(2).toList(), old['subscriptions']);
+        if (!stale) {
+          expect(saved['subscriptions'].last['source']['autoRefresh'], isFalse);
+          expect(saved['subscriptions'].last['members'], [3]);
+        }
+      }
+      expect(clients, hasLength(4));
+      expect(starts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, createHttpClient: (_) {
+      clients.add(_Client());
+      return clients.last;
+    });
+  });
+
   test('stop during connection setup never sends a late request', () async {
     final client = _Client()..resolving = Completer<void>();
     final stop = Completer<void>();

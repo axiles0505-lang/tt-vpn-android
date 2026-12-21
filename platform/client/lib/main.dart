@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.18 · TEST 54';
+const _version = '0.15.19 · TEST 55';
 
 void main() => runApp(const TTApp());
 
@@ -367,7 +367,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!_foreground && wasForeground && mounted) {
       setState(() {
         _foregroundEpoch++;
-        _stopRefresh();
+        _stopSubscriptionReads();
         _stopTraffic();
         _clearProbe();
       });
@@ -693,7 +693,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             _writeFailed = false;
             _clearProbe();
             _cancelRecovery();
-            _stopRefresh();
+            _stopSubscriptionReads();
           });
           unawaited(_syncWidgetProfile());
         }
@@ -912,12 +912,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _events = _vpn.status.listen((value) {
       // An unsolicited event supersedes the revision captured at download.
       // The refresh's own final status read does not come through this listener.
-      _stopRefresh();
+      _stopSubscriptionReads();
       _applyStatus(value);
     }, onError: (Object _) {
       if (mounted) setState(() {
         streamFailed = true;
-        _stopRefresh();
+        _stopSubscriptionReads();
         _nativeStatusRevision++;
         _cancelPermissionRequest();
         _ready = false;
@@ -990,7 +990,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview54';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview55';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1245,20 +1245,44 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _manualProfile() async {
+  Future<void> _manualProfile() => _promptServerInput(subscription: false);
+  Future<void> _importSubscription() => _promptServerInput(subscription: true);
+
+  Future<void> _promptServerInput({required bool subscription, bool emptyClipboard = false}) async {
     if (!_canManageSubscriptions) return;
     String entered = '';
-    final raw = await showDialog<String>(context: context, builder: (context) => AlertDialog(
-      title: Text(tt('Добавить сервер', 'Add server')),
-      content: TextField(obscureText: true, autocorrect: false, enableSuggestions: false,
-        maxLength: 1048576, onChanged: (value) => entered = value,
-        decoration: const InputDecoration(labelText: 'HTTPS / VLESS / Hysteria 2 / JSON')),
+    final raw = await _privateDialog<String>((context) => AlertDialog(
+      scrollable: true,
+      title: Text(subscription ? tt('Ссылка или JSON', 'Link or JSON') : tt('Добавить сервер', 'Add server')),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (emptyClipboard) ...[
+          Text(tt('Буфер пуст или недоступен. Удерживайте поле и выберите «Вставить».',
+            'Clipboard empty or unavailable. Long-press the field and choose Paste.')),
+          const SizedBox(height: 12),
+        ] else if (subscription) ...[
+          Text(tt('Вставьте HTTPS-ссылку на подписку или JSON. Перед добавлением вы увидите список серверов. Не передавайте данные другим.',
+            'Paste a subscription HTTPS link or JSON. Review the servers before adding them. Keep these details private.')),
+          const SizedBox(height: 12),
+        ],
+        TextField(obscureText: true, autocorrect: false, enableSuggestions: false,
+          enableIMEPersonalizedLearning: false, keyboardType: TextInputType.visiblePassword,
+          onChanged: (value) => entered = value,
+          decoration: InputDecoration(labelText: subscription
+            ? tt('HTTPS-ссылка или JSON', 'HTTPS link or JSON') : 'HTTPS / VLESS / Hysteria 2 / JSON')),
+      ]),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: Text(tt('Отмена', 'Cancel'))),
         FilledButton(onPressed: () => Navigator.pop(context, entered), child: Text(tt('Далее', 'Next'))),
       ]));
     entered = '';
-    if (raw == null || !_canManageSubscriptions) return;
+    if (raw == null || raw.trim().isEmpty || !_canManageSubscriptions || !_foreground) return;
+    // Reject oversized pasted values intact. Truncating a link in the field
+    // could send an unintended request to a different resource.
+    if (raw.length > 1024 * 1024 || utf8.encode(raw).length > 1024 * 1024) {
+      _showNotice(tt('Текст больше 1 МиБ. Для большого списка используйте импорт файла.',
+          'Text exceeds 1 MiB. Use file import for a large list.'));
+      return;
+    }
     await _importServerText(raw);
   }
 
@@ -1309,7 +1333,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final revision = _nativeStatusRevision;
     final epoch = _foregroundEpoch;
     bool current() => _canManageSubscriptions && !_writeFailed && save == _saveRevision &&
-        (!demo || (_canPair && epoch == _foregroundEpoch)) &&
+        epoch == _foregroundEpoch && (!demo || _canPair) &&
         revision == _nativeStatusRevision && identical(selectedBefore, _profiles.selected);
     if (batch.profiles.isEmpty) {
       _showNotice(tt('Совместимые серверы не найдены. Проверьте протокол и формат ссылки или JSON.', 'No compatible servers found. Check the protocol and link or JSON format.'));
@@ -1372,7 +1396,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Добавить', 'Add'))),
         ]));
-    if (confirmed != true || !current() || !_foreground) return false;
+    if (confirmed != true) return false;
+    if (!current() || !_foreground) {
+      _importInterrupted();
+      return false;
+    }
     if (selectedBefore != null && !identical(staged.selected, selectedBefore)) return false;
     if (_connected && selectedBefore == null) return false;
     try {
@@ -1412,21 +1440,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try { input = (await Clipboard.getData(Clipboard.kTextPlain))?.text; } catch (_) {}
     if (!_canManageSubscriptions) return;
     if (input == null || input.trim().isEmpty) {
-      var entered = '';
-      input = await showDialog<String>(context: context, builder: (context) => AlertDialog(
-        title: Text(tt('Вставьте подписку', 'Paste subscription')),
-        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(tt('Буфер пуст или недоступен. Удерживайте поле и выберите «Вставить».',
-            'Clipboard empty or unavailable. Long-press the field and choose Paste.')),
-          TextField(obscureText: true, autocorrect: false, enableSuggestions: false,
-            maxLength: 8192, onChanged: (v) => entered = v,
-            decoration: const InputDecoration(labelText: 'HTTPS / VLESS / Hysteria 2')),
-        ])),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: Text(tt('Отмена', 'Cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(context, entered), child: Text(tt('Добавить', 'Add'))),
-        ]));
-      if (!_canManageSubscriptions || input == null || input.trim().isEmpty) return;
+      return _promptServerInput(subscription: false, emptyClipboard: true);
     }
     await _importServerText(input);
   }
@@ -1435,6 +1449,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!_canManageSubscriptions) return;
     final input = raw.trim().replaceFirst(RegExp(r'^\uFEFF'), '').trim();
     if (input.toLowerCase().startsWith('https:')) {
+      if (input.length > 4096) {
+        _showNotice(tt('Ссылка длиннее 4096 символов. Запрос не отправлен.',
+            'The link exceeds 4096 characters. No request was sent.'));
+        return;
+      }
       final Uri uri;
       try { uri = validateSubscriptionUrl(input); }
       catch (_) {
@@ -1461,34 +1480,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     await _acceptBatch(batch);
-  }
-
-  Future<void> _importSubscription() async {
-    if (!_canManageSubscriptions) return;
-    String entered = '';
-    final input = await showDialog<String>(context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(tt('Импорт по ссылке', 'Import from link')),
-        content: SingleChildScrollView(child: Column(
-          mainAxisSize: MainAxisSize.min, children: [
-          Text(tt('Вставьте HTTPS-ссылку на список серверов или JSON-профиль. '
-            'Ссылка может содержать секретный токен. Не передавайте её другим.', 'Enter an HTTPS link to a server list or JSON profile. It may contain a secret token. Do not share it.')),
-          const SizedBox(height: 12),
-          TextField(obscureText: true, autocorrect: false,
-            enableSuggestions: false, maxLength: 4096,
-            decoration: InputDecoration(labelText: tt('Ссылка подписки', 'Subscription URL')),
-            onChanged: (value) => entered = value),
-        ])),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext),
-            child: Text(tt('Отмена', 'Cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, entered),
-            child: Text(tt('Далее', 'Next'))),
-        ],
-      ));
-    entered = '';
-    if (input == null || !_canManageSubscriptions) return;
-    await _importSubscriptionUrl(validateSubscriptionUrl(input));
   }
 
   Future<void> _scanQr() async {
@@ -1524,10 +1515,38 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       'Provider temporarily unavailable. Try again later.'),
   };
 
+  // Each decision belongs to one foreground visit and one library snapshot.
+  // Capture a fresh guard after a successful import before offering URL storage.
+  bool Function() _subscriptionGuard() {
+    final epoch = _foregroundEpoch, save = _saveRevision, status = _nativeStatusRevision;
+    return () => _canManageSubscriptions && _foreground && !_writeFailed &&
+        epoch == _foregroundEpoch && save == _saveRevision && status == _nativeStatusRevision;
+  }
+
+  void _importInterrupted() {
+    if (!_canManageSubscriptions || _writeFailed) return;
+    final message = tt('Импорт остановлен. Прежние серверы сохранены.',
+        'Import stopped. Existing servers retained.');
+    if (_foreground) {
+      _showNotice(message);
+    } else {
+      setState(() => _message = message);
+    }
+  }
+
+  Completer<void>? _importRead;
+
+  void _stopImportRead() {
+    final read = _importRead;
+    if (read != null && !read.isCompleted) read.complete();
+  }
+
   Future<void> _importSubscriptionUrl(Uri uri) async {
-    if (!_canManageSubscriptions) return;
+    if (!_canManageSubscriptions || _writeFailed) return;
+    final current = _subscriptionGuard();
     final confirmed = await showDialog<bool>(context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: true,
         title: Text(tt('Загрузить профиль?', 'Download profile?')),
         content: Text(tt('Источник: ${uri.host}\n\nЗагружайте конфигурации только '
           'от доверенного поставщика. Профиль может управлять маршрутизацией '
@@ -1539,30 +1558,38 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: Text(tt('Импортировать', 'Import'))),
         ],
       ));
-    if (confirmed != true || !_canManageSubscriptions) return;
+    if (confirmed != true) return;
+    if (!current()) return _importInterrupted();
+    final stop = Completer<void>();
+    setState(() => _importRead = stop);
     final SubscriptionBatch batch;
-    try { batch = await fetchSubscriptionBatch(uri); }
-    on SubscriptionHttpException catch (error) {
-      if (mounted) _showNotice(_subscriptionHint(error.issue));
+    try {
+      batch = await fetchSubscriptionBatch(uri, cancelled: stop.future);
+    } catch (error) {
+      if (stop.isCompleted || !current()) return _importInterrupted();
+      _showNotice(switch (error) {
+        SubscriptionHttpException() => _subscriptionHint(error.issue),
+        FormatException() => tt('Формат подписки не поддерживается или ответ слишком большой.', 'Unsupported subscription format or oversized response.'),
+        _ => tt('Не удалось загрузить подписку по HTTPS. Проверьте адрес и интернет.', 'Could not load subscription over HTTPS. Check URL and internet.'),
+      });
       return;
+    } finally {
+      if (mounted) setState(() => _importRead = null);
     }
-    on FormatException {
-      if (mounted) _showNotice(tt('Формат подписки не поддерживается или ответ слишком большой.', 'Unsupported subscription format or oversized response.'));
-      return;
-    } catch (_) {
-      if (mounted) _showNotice(tt('Не удалось загрузить подписку по HTTPS. Проверьте адрес и интернет.', 'Could not load subscription over HTTPS. Check URL and internet.'));
-      return;
-    }
-    if (!_canManageSubscriptions) return;
+    if (stop.isCompleted || !current()) return _importInterrupted();
+    final epoch = _foregroundEpoch;
     var members = <LocalProfile>[];
     final imported = await _acceptBatch(batch, onAccepted: (items) => members = items);
-    if (!imported || !_android || !_canManageSubscriptions) return;
+    if (!imported || !_android || !_canManageSubscriptions || !_foreground ||
+        epoch != _foregroundEpoch || _writeFailed) return;
     if (!_subscriptions.canAdd(uri)) {
       setState(() => _message = tt('Лимит: 32 подписки. Серверы добавлены без сохранения источника.', 'Limit: 32 subscriptions. Servers added without saving the source.'));
       return;
     }
+    final canRemember = _subscriptionGuard();
     final remember = await showDialog<bool>(context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(tt('Сохранить источник подписки?', 'Save subscription source?')),
         content: Text(tt('Ссылка будет храниться в защищённом хранилище отдельной группой. Другие подписки сохранятся. Для новой подписки автообновление выключено.',
           'The URL is kept in encrypted storage in its own group. Other subscriptions are retained. Auto-refresh is off for new subscriptions.')),
@@ -1570,7 +1597,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Нет', 'No'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Сохранить', 'Save'))),
         ]));
-    if (remember != true || !_canManageSubscriptions) return;
+    if (remember != true) return;
+    if (!canRemember()) {
+      if (mounted && _foreground && !_writeFailed && !_storeFailed) {
+        _showNotice(tt('Серверы в библиотеке. Ссылка не сохранена. Повторите импорт, чтобы сохранить её.',
+          'Servers are in your library. Import again to save the link.'));
+      }
+      return;
+    }
     final now = widget.now().toUtc();
     final existing = _subscriptions.get(uri);
     final sources = _subscriptions.fork()..put((existing ?? SavedSubscription(uri)).attempted(now)
@@ -1701,6 +1735,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _editSubscription(SavedSubscription source) async {
     if (!mounted || !_subscriptions.isCurrent(source) || _storeFailed || !_idle) return;
+    final current = _subscriptionGuard();
     var title = source.title;
     var replacement = '';
     var hours = source.refreshHours;
@@ -1718,7 +1753,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 decoration: InputDecoration(labelText: tt('Название', 'Title'), hintText: source.uri.host),
                 onChanged: (v) => title = v),
               TextFormField(obscureText: true, autocorrect: false, enableSuggestions: false,
-                maxLength: 4096,
+                enableIMEPersonalizedLearning: false, keyboardType: TextInputType.visiblePassword,
+                maxLength: 4096, maxLengthEnforcement: MaxLengthEnforcement.none,
                 decoration: InputDecoration(labelText: tt('Новый URL (необязательно)', 'New URL (optional)'),
                   helperText: tt('Пусто — сохранить адрес', 'Blank keeps current URL')),
                 onChanged: (v) => replacement = v),
@@ -1746,7 +1782,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           )),
         ),
       )));
-    if (!mounted || !_idle || edited == null || !_subscriptions.isCurrent(source)) return;
+    if (edited != null) await _applySubscriptionDecision(current, source, edited);
+  }
+
+  Future<void> _applySubscriptionDecision(bool Function() current, SavedSubscription source,
+      SavedSubscription? edited) async {
+    if (!current() || !_subscriptions.isCurrent(source) || (edited != null && !_idle)) {
+      if (mounted && _foreground && !_writeFailed && !_storeFailed) {
+        _showNotice(tt('Состояние изменилось. Подписка не изменена. Повторите действие.',
+            'State changed. Subscription unchanged. Please try again.'));
+      }
+      return;
+    }
     await _saveSource(source, edited);
   }
 
@@ -1755,7 +1802,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? _refreshProgress;
   Completer<void>? _refreshRead;
 
-  void _stopRefresh() {
+  void _stopSubscriptionReads() {
+    _stopImportRead();
     if (_refreshProgress == null || _cancelRefresh) return;
     _cancelRefresh = true;
     _refreshRead?.complete();
@@ -1827,8 +1875,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           Text(tt('Выберите способ добавления. Сначала вы увидите список серверов.',
               'Choose a method. You can review servers before adding them.')),
           const SizedBox(height: 8),
-          option(Icons.link, tt('По ссылке', 'From a link'),
-              tt('HTTPS-адрес от поставщика', 'Provider HTTPS address'),
+          option(Icons.link, tt('По ссылке или из JSON', 'From a link or JSON'),
+              tt('Вставьте адрес подписки или профиль', 'Paste a subscription link or profile'),
               canAdd ? () => _run(_importSubscription) : null),
           if (_android) option(Icons.qr_code_scanner, tt('Сканировать QR-код', 'Scan QR code'),
               tt('Открыть камеру', 'Open camera'), canAdd ? () => _run(_scanQr) : null),
@@ -2025,14 +2073,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               'HTTPS: ${_smartHistory.median(item)!.inMilliseconds} ms'),
             onTap: _canManageSubscriptions && !_busy ? () => _selectProfileFromList(item) : null),
         TextButton(onPressed: _busy || _writeFailed || !_canManageSubscriptions ? null : () => _run(() async {
+          final current = _subscriptionGuard();
           final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+            scrollable: true,
             title: Text(tt('Забыть подписку?', 'Forget subscription?')),
             content: Text(tt('Ссылка и настройки подписки удалятся. Серверы останутся в библиотеке.', 'The URL and settings will be removed. Servers remain in the library.')),
             actions: [
               TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tt('Отмена', 'Cancel'))),
               FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tt('Забыть', 'Forget'))),
             ]));
-          if (confirmed == true) await _saveSource(source, null);
+          if (confirmed == true) await _applySubscriptionDecision(current, source, null);
         }), child: Text(tt('Забыть подписку', 'Forget subscription'))),
         Text(tt('Обновление добавляет новые серверы, старые сохраняются.', 'Refresh adds new servers and retains existing ones.')),
       ]);
@@ -2491,7 +2541,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _clearProbe();
-    _stopRefresh();
+    _stopSubscriptionReads();
     _cancelPermissionRequest();
     _finishPermissionWait();
     _stopTraffic();
@@ -2623,12 +2673,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             'Changes not saved. Retry before leaving.')),
           actions: [TextButton(onPressed: _busy ? null : () => _run(() => _saveProfiles()),
             child: Text(tt('Повторить', 'Retry')))]),
+        if (_importRead != null) ListTile(
+          title: Semantics(liveRegion: true, child: Text(tt('Загрузка списка…', 'Downloading list…'))),
+          trailing: TextButton(onPressed: _stopImportRead, child: Text(tt('Стоп', 'Stop')))),
         if (_refreshProgress != null) ListTile(
           title: Semantics(liveRegion: true, child: Text(_refreshSaving
               ? tt('Сохранение серверов…', 'Saving servers…')
               : _cancelRefresh ? tt('Остановка…', 'Stopping…') : _refreshProgress!)),
           trailing: _refreshSaving ? null : TextButton(
-            onPressed: _cancelRefresh ? null : () => setState(_stopRefresh),
+            onPressed: _cancelRefresh ? null : () => setState(_stopSubscriptionReads),
             child: Text(tt('Стоп', 'Stop')))),
         Expanded(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),

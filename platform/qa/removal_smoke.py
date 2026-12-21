@@ -117,12 +117,24 @@ def import_demo():
         raise RuntimeError("Demo file transfer mismatch")
     adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
         "-d", "file://" + target)
-    for action, count in (("Отмена", 0), ("Добавить", 2)):
+    for action, count in (("Отмена", 0), ("stale", 0), ("Добавить", 2)):
         tap("Из файла")
         pick_download(sample.name)
         find_text("Импорт серверов")
         find_text("TT Demo · Нидерланды")
         find_text("TT Demo · Германия")
+        if action == "stale":
+            adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            sleep(1)
+            launch_preview()
+            find_text("Импорт серверов")
+            tap("Добавить")
+            find_text("Импорт остановлен")
+            adb("shell", "am", "force-stop", APP)
+            launch_preview()
+            wait_for(lambda root: expected_home(root, 0), "stale import blocked on disk")
+            print("Android declined stale JSON import approval after resume", flush=True)
+            continue
         tap(action)
         wait_for(lambda root: expected_home(root, count), "library after demo preview")
     adb("shell", "am", "force-stop", APP)

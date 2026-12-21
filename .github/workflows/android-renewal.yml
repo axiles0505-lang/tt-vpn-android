@@ -102,8 +102,8 @@ jobs:
           bash ../qa/install_emulator_sdk.sh
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           bash ../qa/start_avd.sh
-      - name: Exercise filtered web and Mini App renewals, recovery and local diagnostics
-        timeout-minutes: 12
+      - name: Exercise renewals, interrupted HTTPS imports and local diagnostics
+        timeout-minutes: 16
         run: python -B "$QA/exercise.py" "$RUNNER_TEMP/renewal/qa.apk" "$RUNNER_TEMP/renewal"
       - name: Discard the test device and temporary TLS material
         if: always()

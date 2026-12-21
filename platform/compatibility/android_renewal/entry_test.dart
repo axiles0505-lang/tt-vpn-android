@@ -323,6 +323,26 @@ void main() {
       await reject(
         (s) => s['subscriptions'][1]['source']['lastSuccess'] = date(89),
       );
+      fixture['phase'] = 'imported';
+      add('zeta', 'Zeta');
+      groups.add({
+        'members': [7],
+        'source': {
+          'url': 'https://127.0.0.1/new',
+          'autoRefresh': false,
+          'refreshHours': 24,
+          'title': '',
+          'lastAttempt': date(179),
+          'lastSuccess': date(179),
+          'usage': {'upload': 1, 'download': 2, 'total': 50, 'expire': epoch(270)},
+        },
+      });
+      await check();
+      await reject((s) => s['subscriptions'][3]['source']['autoRefresh'] = true);
+      await reject((s) => s['subscriptions'][3]['members'] = [6, 7]);
+      await reject((s) => s['library']['items'][7]['config'] = items[6]['config']);
+      await reject((s) => s['subscriptions'].removeAt(3));
+      await reject((s) => s['subscriptions'][1]['members'] = [7]);
       renewed[1] = mini['usage']['expire'] = epoch(269);
       stored = jsonEncode(state);
       await expectLater(qa.prepareStore(fixture), throwsStateError);

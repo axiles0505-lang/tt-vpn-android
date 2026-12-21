@@ -12,7 +12,7 @@ from time import monotonic, monotonic_ns, sleep
 from shlex import quote
 from xml.etree import ElementTree
 
-APP = "com.ttvpn.platform.preview54"
+APP = "com.ttvpn.platform.preview55"
 OUT = Path("smoke-results")
 PIXEL_LAUNCHER_ANR = re.compile(
     r"^\s*mCurrentFocus=Window\{[0-9a-f]+ u0 Application Not Responding: "
@@ -44,11 +44,11 @@ def matching_node(root, expected, clickable=False):
     return None
 
 
-def import_field(root):
+def import_field(root, title="Добавить сервер"):
     # On modern Android, Flutter stores the field label as hintText.
     # uiautomator may omit hints on an empty obscured EditText. Require
     # the correct dialog and one enabled, private field in our package.
-    if matching_node(root, "Добавить сервер") is None:
+    if matching_node(root, title) is None:
         return None
     fields = [node for node in root.iter("node") if node.get("package") == APP
               and node.get("class") == "android.widget.EditText"

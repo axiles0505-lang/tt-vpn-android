@@ -27,6 +27,12 @@ class TestProvider(unittest.TestCase):
                         "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
         return cert, key, ssl.create_default_context(cafile=str(cert))
 
+    def test_import_must_disconnect_before_retry_or_snapshot(self):
+        for step in ("import_stop", "import_background"):
+            self.s.index = self.s.steps.index(("/new", step)) + 1
+            with self.assertRaises(ValueError):
+                self.s.next_step(self.s.steps[self.s.index][0])
+
     def test_unfinished_handshake_does_not_block_the_next_client(self):
         cert, key, ctx = self.certificates()
         with serve(self.s, cert, key) as port:
@@ -81,7 +87,7 @@ class TestProvider(unittest.TestCase):
                     self.assertEqual(self.s.terms[1] - self.s.terms[0], 60 * 86400)
                     self.assertGreater(groups[2]["source"]["usage"]["expire"], self.s.terms[1] + 3 * 86400)
                     offset = {"renewed": (89, 90), "returning": (89, 90),
-                              "web_only": (179, 90), "both_again": (179, 180)}
+                              "web_only": (179, 90), "both_again": (179, 180), "imported": (179, 180)}
                     expected = [self.s.terms[i] + days * 86400
                                 for i, days in enumerate(offset.get(step, ()))]
                     self.assertEqual(data["renewed"], expected)
@@ -95,8 +101,8 @@ class TestProvider(unittest.TestCase):
                     self.assertTrue(res.read() == self.s.cabinets[i].expected)
                 else:
                     self.assertEqual(json.loads(res.read())["remarks"], step)
-                    self.assertIn(f"expire={self.s.terms[int(path == '/second')]}",
-                                  res.getheader("Subscription-Userinfo"))
+                    expiry = self.s.renewed[1] if path == "/new" else self.s.terms[int(path == "/second")]
+                    self.assertIn(f"expire={expiry}", res.getheader("Subscription-Userinfo"))
                 conn.close()
             self.s.verify()
 

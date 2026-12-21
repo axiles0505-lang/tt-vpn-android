@@ -138,14 +138,16 @@ class Scenario:
              ("/fixture", "renewed"), ("/fixture", "returning"),
              ("/second", "pending_auto"), ("/first", "active_again_web"),
              ("/second", "pending_again_mini"), ("/fixture", "web_only"),
-             ("/second", "active_again_mini"), ("/fixture", "both_again"))
+             ("/second", "active_again_mini"), ("/fixture", "both_again"),
+             ("/new", "import_stop"), ("/new", "import_background"),
+             ("/fixture", "both_again"), ("/new", "Zeta"), ("/fixture", "imported"))
 
     def __init__(self, directory):
         self.lock = Lock()
         self.index = 0
         self.failed = Event()
         self.retry_ready = Event()
-        self.started = {k: Event() for k in ("automatic", "manual", "probe")}
+        self.started = {k: Event() for k in ("automatic", "manual", "probe", "import_stop", "import_background")}
         self.closed = {k: Event() for k in self.started}
         self.seed = json.loads((HERE.parent / "profiles-0.14.3.json").read_text())
         self.seed.update(autoProbe=False, autoRecovery=False)
@@ -224,6 +226,10 @@ class Scenario:
             if step == "probe_retry" and not self.closed["probe"].is_set():
                 self.failed.set()
                 raise ValueError("Previous check still open")
+            previous = self.steps[self.index - 1][1] if self.index else ""
+            if previous.startswith("import_") and not self.closed[previous].is_set():
+                self.failed.set()
+                raise ValueError("Previous import still open")
             self.index += 1
             return step
 
@@ -272,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
             status, usage, body = cabinet.feed(step.startswith("pending_"))
         else:
             body = profile("Partial" if stall else step)
-            expiry = s.terms[int(self.path == "/second")]
+            expiry = s.renewed[1] if self.path == "/new" else s.terms[int(self.path == "/second")]
             usage = f"upload=1; download=2; total=50; expire={expiry}"
         self.send_response(status)
         if usage is not None:
