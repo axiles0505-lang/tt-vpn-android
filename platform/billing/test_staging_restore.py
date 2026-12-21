@@ -12,7 +12,7 @@ from remnawave_adapter import GatewayBinding
 from renewal import Order, Plan, VerifiedPayment
 from sqlite_ledger import SQLiteLedger
 from staging_restore import restored_copy
-from trial_peer_revocations import TrialPeerRevocations
+from trial_peer_revocations import PeerObservation, TrialPeerRevocations
 
 
 class RestoreTest(unittest.TestCase):
@@ -147,6 +147,136 @@ class RestoreTest(unittest.TestCase):
             self.assertTrue(worker.resume_reviewed("demo", 1))
             self.assertEqual(worker.verify_next(self.panel, self.clock), "confirmed")
             self.assertIsNone(queue.claim(self.now))
+
+    def pending_device(self):
+        sessions = DeviceSessions(self.ledger, self.clock, 2)
+        peers = TrialPeerRevocations(sessions)
+        handle, _ = sessions.issue("demo")
+        lost = peers.bind_for_trial("demo", handle)
+        self.assertEqual(peers.revoke_for_verified_account("demo", handle), "pending")
+        return peers, lost
+
+    def test_session_cleanup_must_leave_review_and_device_events_intact(self):
+        queue = self.queue()
+        queue.defer(queue.claim(self.now), self.now, review=True)
+        peers, lost = self.pending_device()
+        _, token = peers.sessions.issue("demo")
+        # All three damaged results still pass SQLite integrity and foreign
+        # key checks. No extra effect is allowed during the cleanup.
+        for action in ("DELETE FROM activation_claims",
+                       "DELETE FROM trial_peer_revoke_outbox",
+                       "UPDATE trial_peer_revoke_outbox SET confirmed=requested"):
+            with self.subTest(action=action):
+                with self.ledger.transaction() as db:
+                    db.execute(f"""CREATE TRIGGER damage_cleanup AFTER DELETE ON sessions_v1
+                                   BEGIN {action}; END""")
+                try:
+                    with self.assertRaises(ValueError):
+                        with restored_copy(self.ledger):
+                            self.fail("Side effects during the restore went unnoticed")
+                finally:
+                    with self.ledger.transaction() as db:
+                        db.execute("DROP TRIGGER damage_cleanup")
+        self.assertEqual(peers.sessions.resolve(token), "demo")
+        self.assertEqual(peers.pending(), [lost])
+        self.assertIsNone(queue.claim(self.now + timedelta(hours=1)))
+        with restored_copy(self.ledger) as restored:
+            copy = TrialPeerRevocations(DeviceSessions(restored, self.clock, 2))
+            self.assertEqual(copy.pending(), [lost])
+            self.assertTrue(ActivationQueue(restored).resume_reviewed("demo", 1))
+
+    def test_lost_attempt_during_logout_cannot_count_as_a_lease_reset(self):
+        queue = self.queue()
+        queue.claim(self.now)
+        sessions = DeviceSessions(self.ledger, self.clock, 2)
+        sessions.issue("demo")
+        # A deletion here and a missing update later balance each other
+        # when only the total number of changes is checked.
+        with self.ledger.transaction() as db:
+            db.execute("""CREATE TRIGGER lose_attempt AFTER DELETE ON sessions_v1
+                          BEGIN DELETE FROM activation_claims; END""")
+        with self.assertRaises(ValueError):
+            with restored_copy(self.ledger):
+                self.fail("An abandoned claim lost its attempt counter")
+        self.assertIsNone(queue.claim(self.now))
+
+    def test_refuse_invalid_queue_history_but_keep_valid_retry_delays(self):
+        queue = self.queue()
+        queue.defer(queue.claim(self.now), self.now)
+        peers, lost = self.pending_device()
+        self.assertEqual(peers.process_next(lambda _: None, lambda _: None), "pending")
+        for sql in ("UPDATE activation_claims SET retry_at='later'",
+                    "UPDATE activation_claims SET revision=2",
+                    "UPDATE activation_claims SET attempts=0",
+                    "UPDATE activation_claims SET blocked=2",
+                    "DELETE FROM gateway_bindings",
+                    "UPDATE trial_peer_attempts SET available='later'",
+                    "UPDATE trial_peer_revoke_outbox SET requested='yesterday'",
+                    "UPDATE trial_peer_revoke_outbox SET confirmed=requested"):
+            with self.subTest(sql=sql), restored_copy(self.ledger) as broken:
+                with broken.transaction() as db:
+                    db.execute(sql)
+                with self.assertRaises(ValueError):
+                    with restored_copy(broken):
+                        self.fail("Invalid retry or completion state reached the worker")
+        with restored_copy(self.ledger) as restored:
+            copy = TrialPeerRevocations(DeviceSessions(restored, self.clock, 2))
+            self.assertEqual(copy.pending(), [lost])
+            self.assertEqual(copy.process_next(self.fail, self.fail), "pending")
+            self.assertIsNone(ActivationQueue(restored).claim(self.now))
+        self.assertEqual(peers.pending(), [lost])
+
+    def test_device_confirmation_must_not_predate_the_request(self):
+        peers, lost = self.pending_device()
+        self.assertEqual(peers.process_next(lambda _: None, lambda peer: PeerObservation(peer, False, 0)),
+                         "confirmed")
+        with restored_copy(self.ledger) as clean:
+            copy = TrialPeerRevocations(DeviceSessions(clean, self.clock, 2))
+            self.assertEqual(copy.revoke_for_verified_account("demo", lost.handle), "confirmed")
+            self.assertEqual(copy.process_next(self.fail, self.fail), "idle")
+            with clean.transaction() as db:
+                db.execute("UPDATE trial_peer_revoke_outbox SET confirmed=?",
+                           ((self.now - timedelta(microseconds=1)).isoformat(),))
+            with self.assertRaises(ValueError):
+                with restored_copy(clean):
+                    self.fail("A backdated confirmation reached the worker")
+
+    def test_session_cleanup_must_not_hide_a_conflicting_device_owner(self):
+        sessions = DeviceSessions(self.ledger, self.clock, 2)
+        handle, _ = sessions.issue("demo")
+        TrialPeerRevocations(sessions).bind_for_trial("demo", handle)
+        with self.ledger.transaction() as db:
+            db.execute("UPDATE sessions_v1 SET account='other'")
+        with self.assertRaises(ValueError):
+            with restored_copy(self.ledger):
+                self.fail("Conflicting device reached the restored queue")
+
+    def test_legacy_device_queue_without_attempts_can_be_processed(self):
+        peers, lost = self.pending_device()
+        with self.ledger.transaction() as db:
+            db.execute("DROP TABLE trial_peer_attempts")
+        with restored_copy(self.ledger) as restored:
+            worker = TrialPeerRevocations(DeviceSessions(restored, self.clock, 2))
+            self.assertEqual(worker.pending(), [lost])
+            self.assertEqual(worker.process_next(lambda _: None,
+                                                lambda peer: PeerObservation(peer, False, 0)),
+                             "confirmed")
+        self.assertEqual(peers.pending(), [lost])
+
+    def test_a_newer_paid_term_can_supersede_an_old_claim_across_two_restores(self):
+        queue = self.queue()
+        old = queue.claim(self.now)
+        self.ledger.add_order(Order("next", "demo", Plan("plan", 30, 100)))
+        event = VerifiedPayment("next-receipt", "next", 100, "RUB", True)
+        expected = self.ledger.apply_verified_payment(event, self.now)
+        with restored_copy(self.ledger) as first, restored_copy(first) as second:
+            worker = ActivationQueue(second)
+            self.assertEqual(second.apply_verified_payment(event, self.now), expected)
+            with self.assertRaises(ValueError):
+                worker.defer(old, self.now)
+            self.assertEqual(worker.claim(self.now).revision, 2)
+            self.assertIsNone(worker.claim(self.now))
+            self.assertEqual(second.pending_jobs(), [("demo", 2, expected.expires_at)])
 
     def test_legacy_ledger_without_session_or_claim_tables(self):
         self.ledger.confirm_gateway_activation("demo", 1, self.paid.expires_at, self.now)

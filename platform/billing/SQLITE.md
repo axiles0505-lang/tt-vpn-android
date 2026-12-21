@@ -78,6 +78,14 @@ no session, delegated feed access, recovery challenge or worker lease remains
 and rechecks the subscription records. Pending work requires a fresh read-back. Transport
 backoff and manual review remain in force. The source is opened read-only.
 
+The rehearsal checks activation bindings, retry timestamps and counters,
+device ownership and the order of revocation requests and confirmations.
+A newer paid term may supersede an earlier activation claim. Old device
+queues without a lease table can still be processed. Every cleanup statement
+must account for its own writes, including the expected foreign key cascades.
+Unexpected changes to a review hold, pending revocation or retry record
+abort recovery even if the remaining rows still satisfy foreign keys.
+
 This test has no restore-in-place command. It does not reconcile events after
 the snapshot, provide encrypted long-term storage or authorize a deployment.
 

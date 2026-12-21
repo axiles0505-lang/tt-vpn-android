@@ -187,13 +187,14 @@ def preview_control(label, *, existing=False):
     return wait_for(select, "restore preview with matching counts and enabled action")
 
 
-def restored_home(root):
+def restored_home(root, expected_count=1):
     # A snackbar can disappear while UIAutomator waits for an idle screen.
     # Require the selected server, count, and disconnected state together.
     if matching_node(root, "Первое подключение") is not None:
         return None
-    count = matching_node(root, "Все серверы · 1")
-    if count is None or not any(re.search(r"Все серверы · 1(?![0-9])", count.get(a, ""), re.I)
+    label = f"Все серверы · {expected_count}"
+    count = matching_node(root, label)
+    if count is None or not any(re.search(re.escape(label) + r"(?![0-9])", count.get(a, ""), re.I)
                                 for a in ("text", "content-desc")):
         return None
     if all(matching_node(root, label) is not None for label in ("TTDemo", "VPN отключён")):
@@ -201,8 +202,9 @@ def restored_home(root):
     return None
 
 
-def require_restored_home():
-    wait_for(restored_home, "one restored TTDemo profile with VPN off")
+def require_restored_home(expected_count=1):
+    wait_for(lambda root: restored_home(root, expected_count),
+             f"TTDemo selected with VPN off and {expected_count} profiles")
 
 
 def favorite_button(root, marked):

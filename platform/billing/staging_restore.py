@@ -83,6 +83,56 @@ def _check_checkouts(db, tables):
         _check_time(received)
 
 
+def _check_workers(db, tables):
+    # An earlier claim may legitimately remain until the next paid revision
+    # is collected. Only the current outbox revision can ever be confirmed.
+    if "activation_claims" in tables:
+        if "gateway_bindings" not in tables:
+            raise ValueError("Missing activation bindings")
+        for revision, latest, bound, attempts, blocked, retry, leased in db.execute("""
+            SELECT c.revision, o.revision, b.account IS NOT NULL, c.attempts,
+                   c.blocked, c.retry_at, c.token<>''
+            FROM activation_claims c
+            LEFT JOIN outbox o ON o.account=c.account
+            LEFT JOIN gateway_bindings b ON b.account=c.account
+        """):
+            if (not bound or type(latest) is not int or type(revision) is not int
+                    or not 1 <= revision <= latest or type(attempts) is not int
+                    or attempts < 1 or blocked not in (0, 1) or (leased and blocked)):
+                raise ValueError("Inconsistent activation claim")
+            # A previous restore can make an abandoned lease due immediately.
+            if retry != "" or leased or blocked:
+                _check_time(retry)
+
+    peers = {"trial_peer_bindings", "trial_peer_revoke_outbox"}
+    if not tables.intersection(peers | {"trial_peer_attempts"}):
+        return
+    if not peers <= tables:
+        raise ValueError("Incomplete device queue")
+    # Expired logins may already be gone. An explicit ownership conflict
+    # must be detected before session cleanup removes the conflicting row.
+    if "sessions_v1" in tables and db.execute("""
+        SELECT 1 FROM trial_peer_bindings b JOIN sessions_v1 s ON s.handle=b.handle
+        WHERE s.account<>b.account LIMIT 1
+    """).fetchone():
+        raise ValueError("Device owner mismatch")
+    for requested, confirmed in db.execute("SELECT requested,confirmed FROM trial_peer_revoke_outbox"):
+        _check_time(requested)
+        if confirmed is not None:
+            _check_time(confirmed)
+            if confirmed < requested:
+                raise ValueError("Device confirmation predates its request")
+    if "trial_peer_attempts" in tables:  # Older device queues had no leases.
+        for attempt, available, leased, confirmed in db.execute("""
+            SELECT a.attempt, a.available, a.leased, q.confirmed
+            FROM trial_peer_attempts a JOIN trial_peer_revoke_outbox q ON q.peer=a.peer
+        """):
+            if type(attempt) is not int or attempt < 1 or confirmed is not None:
+                raise ValueError("Inconsistent device retry")
+            if available != "" or leased:
+                _check_time(available)
+
+
 def _check_state(db, tables):
     if (db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
             or db.execute("PRAGMA foreign_key_check").fetchone()):
@@ -113,12 +163,26 @@ def _check_state(db, tables):
     for expiry, in db.execute("SELECT expiry FROM accounts"):
         _check_time(expiry)
     _check_checkouts(db, tables)
+    _check_workers(db, tables)
+
+
+_SESSION_TABLES = ("sessions_v1", "mini_sessions", "feed_pairing", "device_recovery_v1")
+
+
+def _cleanup(db, sql, cascades=0):
+    # rowcount excludes trigger and FK changes, total_changes includes them.
+    # Check every statement separately. A job lost while deleting sessions
+    # cannot count as a successful lease reset later in the transaction.
+    before = db.total_changes
+    direct = db.execute(sql).rowcount
+    if db.total_changes - before != direct + cascades:
+        raise ValueError("Unexpected change during recovery")
 
 
 def _check_reset(db, tables):
     # Check the result of the cleanup, including tables normally emptied by
     # cascades. Keep replay nonces, retry delays and operator holds intact.
-    for table in ("sessions_v1", "mini_sessions", "feed_pairing", "device_recovery_v1"):
+    for table in _SESSION_TABLES:
         if table in tables and db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
             raise ValueError("Restored copy retained account access")
     if "activation_claims" in tables and db.execute(
@@ -146,16 +210,18 @@ def restored_copy(ledger):
                 _check_state(copy, tables)
                 # Sessions may have been revoked since a snapshot was made.
                 if "sessions_v1" in tables:
-                    copy.execute("DELETE FROM sessions_v1")
+                    dependents = sum(copy.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                                     for table in _SESSION_TABLES if table != "sessions_v1" and table in tables)
+                    _cleanup(copy, "DELETE FROM sessions_v1", dependents)
                 if "trial_peer_attempts" in tables:
                     # The original workers cannot finish on the restored copy.
                     # Make abandoned attempts due, but preserve transport backoff.
-                    copy.execute("UPDATE trial_peer_attempts SET leased=0,available='' WHERE leased=1")
+                    _cleanup(copy, "UPDATE trial_peer_attempts SET leased=0,available='' WHERE leased=1")
                 if "activation_claims" in tables:
                     # Invalidate outstanding leases from the previous process.
                     # Retain transport backoff, manual holds and attempt counts.
-                    copy.execute("""UPDATE activation_claims SET token='', retry_at=''
-                                 WHERE blocked=0 AND token<>''""")
+                    _cleanup(copy, """UPDATE activation_claims SET token='', retry_at=''
+                                      WHERE blocked=0 AND token<>''""")
                 _check_reset(copy, tables)
                 _check_state(copy, tables)
         yield SQLiteLedger(path)

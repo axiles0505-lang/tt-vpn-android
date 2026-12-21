@@ -13,7 +13,6 @@ from backup_smoke import check_device, require_restored_home
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "billing"))
 from feed_pairing import FeedPairing
-from shop_browser_check import check
 from store_demo import ACCOUNT, Trial, device_bridge
 from storefront import Buyer
 
@@ -63,21 +62,21 @@ def expired_after_clock_correction(trial, issue, mode):
     print(mode, "Android rejected expired code again after clock correction", flush=True)
 
 
-def web_failures(trial, issue, expanded):
+def failed_previews(trial, mode, issue, expanded):
     code = issue()
     enter(code)
     find_text("Проверка серверов")
     tap("Отмена")
     enter(code)
     rejected("Код недействителен")
-    print("Android cancelled preview and rejected replay", flush=True)
+    print(mode, "Android cancelled preview and rejected replay", flush=True)
 
     enter(issue())
     find_text("Проверка серверов")
     issue()  # A new grant invalidates the previously previewed feed.
     tap("Импортировать")
     rejected("Код недействителен")
-    print("Android rejected expired code and revoked access", flush=True)
+    print(mode, "Android rejected revoked access at confirmation", flush=True)
 
     enter(issue())
     find_text("Проверка серверов")
@@ -86,7 +85,7 @@ def web_failures(trial, issue, expanded):
         trial.inventory = expanded
         tap("Импортировать")
         rejected("Список изменился")
-        print("Android rejected a changed feed at confirmation", flush=True)
+        print(mode, "Android rejected a changed feed at confirmation", flush=True)
         trial.inventory = inventory
         enter(issue())
         find_text("Проверка серверов")
@@ -95,42 +94,52 @@ def web_failures(trial, issue, expanded):
         rejected("Стенд недоступен")
     finally:
         trial.inventory = inventory
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    require_restored_home()
-    print("Unavailable feed preserved original selection and count", flush=True)
-    tap("Подписки")
+    print(mode, "Android rejected unavailable inventory at confirmation", flush=True)
 
 
-def exercise(trial, mode, issue):
+def paired(trial, mode, issue):
     check_device()
     inventory = trial.inventory
+    before = {"web": 1, "mini": 2}[mode]
     try:
         # Distinct fixtures let us check additive persistence across both modes.
         trial.inventory = lambda: inventory()[:1] if mode == "web" else inventory()[1:]
+        require_restored_home(before)
         tap("Подписки")
-        expired_after_clock_correction(trial, issue, mode)
-        if mode == "web":
-            web_failures(trial, issue, inventory)
-        enter(issue())
-        find_text("Проверка серверов")
-        find_text("TT Demo · Нидерланды" if mode == "web" else "TT Demo · Германия")
-        find_text("Новых серверов 1")
+        with forward_to_device(trial):
+            expired_after_clock_correction(trial, issue, mode)
+            failed_previews(trial, mode, issue, inventory)
+            enter(issue())
+            find_text("Проверка серверов")
+            find_text("Новых серверов 1")
+        # Stop the loopback server and remove the private adb mapping.
+        # A cached preview alone must never authorize the import.
         tap("Импортировать")
-        find_text("Тестовые серверы добавлены")
+        rejected("Стенд недоступен")
         adb("shell", "am", "force-stop", APP)
         launch_preview()
-        find_text("TTDemo")
-        find_text("VPN отключён")
-        find_text("Все серверы · 2" if mode == "web" else "Все серверы · 3")
-        print(mode, "Android import persisted with original selection and VPN off", flush=True)
-        if mode == "web":
+        require_restored_home(before)
+        print(mode, "Android rejected disconnected bridge and retained all prior profiles after restart",
+              flush=True)
+        with forward_to_device(trial):
+            tap("Подписки")
+            enter(issue())
+            find_text("Проверка серверов")
+            find_text("TT Demo · Нидерланды" if mode == "web" else "TT Demo · Германия")
+            find_text("Новых серверов 1")
+            tap("Импортировать")
+            find_text("Тестовые серверы добавлены")
+            adb("shell", "am", "force-stop", APP)
+            launch_preview()
+            require_restored_home(before + 1)
+            print(mode, "Android import persisted with original selection and VPN off", flush=True)
             tap("Подписки")
             enter(issue())
             find_text("Новых серверов 0")
             tap("Закрыть")
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
-            find_text("Все серверы · 2")
-            print("Fresh code for a known server did not create a duplicate", flush=True)
+            require_restored_home(before + 1)
+            print(mode, "Android fresh code for a known server did not create a duplicate", flush=True)
     finally:
         trial.inventory = inventory
 
@@ -172,12 +181,9 @@ def renewed_during_preview():
               flush=True)
 
 
-def paired(trial, mode, issue):
-    with forward_to_device(trial):
-        exercise(trial, mode, issue)
-
-
 if __name__ == "__main__":
+    from shop_browser_check import check
+
     check_device()
     require_restored_home()
     renewed_during_preview()

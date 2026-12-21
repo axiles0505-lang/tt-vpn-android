@@ -94,6 +94,12 @@ class BackupChecks(unittest.TestCase):
         self.assertTrue(restored_home(tree))
         tree[2].set("text", "Все серверы · 10")
         self.assertIsNone(restored_home(tree))
+        for expected in (2, 3):
+            tree[2].set("text", f"Все серверы · {expected}")
+            self.assertTrue(restored_home(tree, expected))
+            self.assertIsNone(restored_home(tree))
+            tree[2].set("text", f"Все серверы · {expected}0")
+            self.assertIsNone(restored_home(tree, expected))
         tree[2].set("text", "Все серверы · 1")
         tree[1].set("text", "VPN подключён")
         self.assertIsNone(restored_home(tree))
