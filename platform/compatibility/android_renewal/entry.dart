@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tt_vpn/main.dart' as app;
+import 'package:tt_vpn/subscription_batch.dart';
 
 const qaPackage = 'com.ttvpn.platform.renewalqa';
 const _bridge = MethodChannel('com.ttvpn.platform/widget');
@@ -91,6 +92,55 @@ class RenewalConflict {
   }
 }
 
+const _livePhases = {'due', 'pending', 'renewed'};
+
+// Check the previously saved profiles as well as both live feeds. Only the
+// original group members can remain in the catalog while activation is pending.
+void _checkLive(Map fixture, List items, List groups) {
+  final phase = fixture['phase'];
+  final activated = phase == 'renewed';
+  final renewed = fixture['renewed'] as List;
+  final terms = fixture['terms'] as List;
+  _check(renewed.length == (activated ? 2 : 0));
+  if (activated) {
+    _check(
+      renewed[0] == terms[0] + 89 * 86400 &&
+          renewed[1] == terms[1] + 90 * 86400,
+    );
+  }
+  const profiles = [
+    ('delta', 'Delta'),
+    ('epsilon', 'Epsilon'),
+    ('ams', 'Нидерланды'),
+    ('fra', 'Германия'),
+  ];
+  for (var i = 3; i < items.length; i++) {
+    final (host, label) = profiles[i - 3];
+    final expected = parseSubscriptionBatch(
+      'hy2://synthetic@$host.invalid:443#${Uri.encodeComponent(label)}',
+    ).profiles.single;
+    _check(_same(items[i], {'label': label, 'config': expected.config}));
+  }
+  for (var i = 0; i < 2; i++) {
+    final source = groups[i]['source'];
+    final attempt = DateTime.parse(source['lastAttempt'])
+        .millisecondsSinceEpoch;
+    final success = DateTime.parse(source['lastSuccess'])
+        .millisecondsSinceEpoch;
+    final firstEnd = terms[0] * 1000;
+    _check(
+      (phase == 'due' ? attempt < firstEnd : attempt > firstEnd) &&
+          (activated ? success > firstEnd : success < firstEnd) &&
+          _same(source['usage'], {
+            'upload': activated ? null : 1,
+            'download': activated ? null : 2,
+            'total': activated ? null : 50,
+            'expire': activated ? renewed[i] : terms[i],
+          }),
+    );
+  }
+}
+
 Future<Map?> prepareStore(Map fixture) async {
   final seed = fixture['seed'];
   final phase = fixture['phase'];
@@ -106,7 +156,8 @@ Future<Map?> prepareStore(Map fixture) async {
   final updated = switch (phase) {
     'background' => 0,
     'stopped' || 'offline' => 1,
-    'complete' => 2,
+    'complete' || 'due' || 'pending' => 2,
+    'renewed' => 4,
     _ => throw StateError('Unknown QA phase'),
   };
   final saved = jsonDecode(raw!);
@@ -123,6 +174,7 @@ Future<Map?> prepareStore(Map fixture) async {
     items.length == 3 + updated && _same(items.take(3).toList(), expected),
   );
   _check(groups.length == 3 && _same(groups[2], original[2]));
+  if (_livePhases.contains(phase)) _checkLive(fixture, items, groups);
   if (updated == 0) _check(_same(groups[0], original[0]));
   for (var i = 0; i < 2; i++) {
     final source = groups[i]['source'];
@@ -130,6 +182,7 @@ Future<Map?> prepareStore(Map fixture) async {
     _check(
       source['url'] == previous['url'] &&
           source['autoRefresh'] == previous['autoRefresh'] &&
+          source['refreshHours'] == previous['refreshHours'] &&
           source['title'] == previous['title'],
     );
     if (i == 1 || i < updated) {
@@ -146,9 +199,10 @@ Future<Map?> prepareStore(Map fixture) async {
       );
     } else {
       _check(
-        _same(groups[i]['members'], [3 + i]) &&
+        _same(groups[i]['members'], [(phase == 'renewed' ? 5 : 3) + i]) &&
             items[3 + i]['label'] == ['Delta', 'Epsilon'][i] &&
-            source['usage']['expire'] == fixture['terms'][i] &&
+            (phase == 'renewed' ||
+                source['usage']['expire'] == fixture['terms'][i]) &&
             source['lastSuccess'] != null &&
             source['lastSuccess'] != previous['lastSuccess'],
       );
@@ -226,7 +280,17 @@ Future<void> main() async {
         beforeFirstSource: RenewalConflict(saved!).beforeFirstSource,
       );
     }
-    app.main();
+    if (_livePhases.contains(fixture['phase'])) {
+      // Only the app's subscription clock moves. Keep TLS, Android's clock
+      // and the production entry point untouched.
+      runApp(
+        app.TTApp(
+          now: () => DateTime.now().toUtc().add(const Duration(days: 89)),
+        ),
+      );
+    } else {
+      app.main();
+    }
   } catch (_) {
     // Don't print native or HTTP exceptions, saved settings or fixture values.
     runApp(Text('QA failed: $stage', textDirection: TextDirection.ltr));

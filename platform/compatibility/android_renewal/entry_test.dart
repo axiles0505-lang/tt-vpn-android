@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tt_vpn/connectivity_probe.dart';
+import 'package:tt_vpn/subscription_batch.dart';
 import 'package:tt_vpn/subscription_import.dart';
 
 import '../loopback_https.dart';
@@ -176,6 +177,121 @@ void main() {
     await race.beforeFirstSource();
     expect(writes, 3);
   });
+
+  test(
+    'live renewals require both confirmed terms and exact group contents',
+    () async {
+      const bridge = MethodChannel('com.ttvpn.platform/widget');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late String stored;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method != 'loadProfiles') throw StateError('Unexpected write');
+        return stored;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      final seed = jsonDecode(
+        File('../compatibility/profiles-0.14.3.json').readAsStringSync(),
+      );
+      final sources = seed['subscriptions'] as List;
+      sources.add(jsonDecode(jsonEncode(sources.last)));
+      sources[2]['source']['url'] = 'https://127.0.0.1/hidden';
+      final state = jsonDecode(jsonEncode(seed));
+      final items = state['library']['items'];
+      items[1]['favorite'] = true;
+      final groups = state['subscriptions'];
+      final base = DateTime.utc(2027);
+      String date(int days) => base.add(Duration(days: days)).toIso8601String();
+      int epoch(int days) =>
+          DateTime.parse(date(days)).millisecondsSinceEpoch ~/ 1000;
+      final terms = [epoch(30), epoch(90)];
+      final renewed = [epoch(119), epoch(180)];
+      final fixture = <String, dynamic>{
+        'phase': 'due',
+        'seed': seed,
+        'terms': terms,
+        'renewed': <int>[],
+      };
+      void add(String host, String label) {
+        final item = parseSubscriptionBatch(
+          'hy2://synthetic@$host.invalid:443#${Uri.encodeComponent(label)}',
+        ).profiles.single;
+        items.add({'label': item.label, 'config': item.config});
+      }
+
+      Future<void> check() async {
+        stored = jsonEncode(state);
+        await qa.prepareStore(fixture);
+      }
+
+      Future<void> reject(void Function(dynamic) mutate) async {
+        final dirty = jsonDecode(jsonEncode(state));
+        mutate(dirty);
+        stored = jsonEncode(dirty);
+        await expectLater(qa.prepareStore(fixture), throwsStateError);
+      }
+
+      add('delta', 'Delta');
+      add('epsilon', 'Epsilon');
+      for (final i in [0, 1]) {
+        groups[i]['members'] = [3 + i];
+        final source = groups[i]['source'];
+        source['lastAttempt'] = source['lastSuccess'] = date(0);
+        source['usage'] = {
+          'upload': 1,
+          'download': 2,
+          'total': 50,
+          'expire': terms[i],
+        };
+      }
+      await check();
+      fixture['phase'] = 'pending';
+      for (final i in [0, 1]) {
+        groups[i]['source']['lastAttempt'] = date(89);
+      }
+      await check();
+      await reject(
+        (s) => s['subscriptions'][0]['source']['usage']['expire'] = renewed[0],
+      );
+      await reject(
+        (s) => s['subscriptions'][1]['source']['lastSuccess'] = date(89),
+      );
+      await reject((s) => s['subscriptions'][1]['members'] = []);
+      fixture['phase'] = 'renewed';
+      fixture['renewed'] = renewed;
+      add('ams', 'Нидерланды');
+      add('fra', 'Германия');
+      for (final i in [0, 1]) {
+        groups[i]['members'] = [5 + i];
+        final source = groups[i]['source'];
+        source['lastSuccess'] = date(89);
+        source['usage'] = {
+          'upload': null,
+          'download': null,
+          'total': null,
+          'expire': renewed[i],
+        };
+      }
+      await check();
+      await reject((s) => s['subscriptions'][1]['members'] = [5]);
+      await reject(
+        (s) => s['subscriptions'][2]['source']['lastAttempt'] = date(89),
+      );
+      await reject(
+        (s) => s['library']['items'][3]['config'] = items[4]['config'],
+      );
+      await reject(
+        (s) => s['library']['items'][5]['config'] = items[6]['config'],
+      );
+      await reject((s) => s['library']['items'][1].remove('favorite'));
+      await reject((s) => s['library']['selected'] = 5);
+      // Both the host receipt and stored data agree on a wrong term. Reject
+      // even this case when it silently drops the customer's remaining day.
+      renewed[1] = groups[1]['source']['usage']['expire'] = epoch(179);
+      stored = jsonEncode(state);
+      await expectLater(qa.prepareStore(fixture), throwsStateError);
+    },
+  );
 
   test(
     'cold checks never re-seed, hide damage or accept an incomplete membership',

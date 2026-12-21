@@ -1,3 +1,4 @@
+from datetime import timedelta
 from http.client import HTTPSConnection
 from pathlib import Path
 import json
@@ -45,11 +46,18 @@ class TestProvider(unittest.TestCase):
             for path, step in self.s.steps:
                 if step == "Delta":
                     self.s.retry_ready.set()
+                if step == "pending_web":
+                    self.s.order()
+                if step == "active_web":
+                    self.s.activate()
                 conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
                 host = "api64.ipify.org" if path == PROBE_PATH else "127.0.0.1"
                 conn.request("GET", path, headers={"Host": host})
                 res = conn.getresponse()
-                self.assertEqual(res.status, 503 if step == "unavailable" else 200)
+                expected = 503 if step in ("unavailable", "due_auto") else 200
+                self.assertEqual(res.status, 403 if step.startswith("pending_") else expected)
+                self.assertEqual(res.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(res.getheader("Set-Cookie"))
                 if step in self.s.started:
                     self.assertTrue(self.s.started[step].wait(2))
                     self.assertTrue(res.read(1))
@@ -61,17 +69,99 @@ class TestProvider(unittest.TestCase):
                     self.assertIsNone(res.getheader("Subscription-Userinfo"))
                 elif path == "/fixture":
                     data = json.loads(res.read())
+                    self.assertEqual(set(data), {"phase", "seed", "terms", "renewed"})
                     self.assertEqual(data["phase"], step)
                     groups = data["seed"]["subscriptions"]
                     self.assertEqual([g["source"]["autoRefresh"] for g in groups], [False, True, False])
                     self.assertLess(groups[0]["source"]["usage"]["expire"], self.s.terms[0])
                     self.assertEqual(self.s.terms[1] - self.s.terms[0], 60 * 86400)
+                    self.assertGreater(groups[2]["source"]["usage"]["expire"], self.s.terms[1] + 3 * 86400)
+                    self.assertEqual(data["renewed"], self.s.renewed if step == "renewed" else [])
+                elif step.startswith("pending_") or step == "due_auto":
+                    self.assertIsNone(res.getheader("Subscription-Userinfo"))
+                    self.assertEqual(json.loads(res.read()), {} if step == "due_auto" else {"error": "access_denied"})
+                elif step.startswith("active_"):
+                    i = int(path == "/second")
+                    self.assertEqual(res.getheader("Content-Type"), "text/plain")
+                    self.assertEqual(res.getheader("Subscription-Userinfo"), f"expire={self.s.renewed[i]}")
+                    self.assertTrue(res.read() == self.s.cabinets[i].expected)
                 else:
                     self.assertEqual(json.loads(res.read())["remarks"], step)
                     self.assertIn(f"expire={self.s.terms[int(path == '/second')]}",
                                   res.getheader("Subscription-Userinfo"))
                 conn.close()
             self.s.verify()
+
+    def test_orders_replay_once_and_each_activation_controls_only_its_own_feed(self):
+        web, mini = self.s.cabinets
+        for cabinet in (web, mini):
+            cabinet.advance()
+            cabinet.order()
+            self.assertEqual(cabinet.feed(True)[0], 403)
+            ledger = cabinet.trial.store.ledger
+            with ledger.transaction() as db:
+                # The two original terms plus one renewal, despite a retry.
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM payments").fetchone(), (3,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM checkouts_v1").fetchone(), (3,))
+            self.assertEqual(len(ledger.pending_jobs()), 1)
+        first = web.activate()
+        self.assertEqual(web.feed(False)[0], 200)
+        self.assertEqual(mini.feed(True)[0], 403)
+        second = mini.activate()
+        self.assertEqual(mini.feed(False)[0], 200)
+        self.assertEqual(first - int(web.now.timestamp()), 30 * 86400)
+        self.assertEqual(second - int(mini.now.timestamp()), 91 * 86400)
+        for cabinet in (web, mini):
+            self.assertEqual(cabinet.trial.store.ledger.pending_jobs(), [])
+
+    def test_cannot_read_before_order_or_skip_pending_restart(self):
+        with self.assertRaises(RuntimeError):
+            self.s.order()
+        self.s.index = self.s.steps.index(("/fixture", "due"))
+        self.s.next_step("/fixture")
+        self.s.next_step("/second")
+        with self.assertRaises(ValueError):
+            self.s.next_step("/first")
+        self.assertTrue(self.s.failed.is_set())
+        self.s.order()
+        with self.assertRaises(RuntimeError):
+            self.s.order()
+        self.s.next_step("/first")
+        self.s.next_step("/second")
+        with self.assertRaises(RuntimeError):
+            self.s.activate()
+        self.s.next_step("/fixture")
+        with self.assertRaises(ValueError):
+            self.s.next_step("/first")
+        self.s.activate()
+        with self.assertRaises(RuntimeError):
+            self.s.activate()
+
+    def test_deny_a_swapped_region_or_a_feed_with_an_unexpected_deadline(self):
+        web, mini = self.s.cabinets
+        web.advance()
+        web.order()
+        web.activate()
+        with patch.object(web.trial, "inventory", return_value=mini.trial.inventory()):
+            with self.assertRaises(RuntimeError):
+                web.feed(False)
+        with patch.object(web, "deadline", web.deadline - timedelta(days=1)):
+            with self.assertRaises(RuntimeError):
+                web.feed(False)
+
+    def test_device_cannot_call_the_internal_cabinet(self):
+        cert, key, ctx = self.certificates()
+        with serve(self.s, cert, key) as port:
+            for path in ("/sample/session", "/v1/me/store", "/v1/me/checkout", "/v1/me/feed"):
+                conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
+                try:
+                    conn.request("GET", path, headers={"Host": "127.0.0.1"})
+                    with self.assertRaises(ConnectionError):
+                        conn.getresponse()
+                finally:
+                    conn.close()
+            self.assertTrue(self.s.failed.is_set())
+            self.assertEqual(self.s.index, 0)
 
     def test_conflict_requires_an_explicit_retry_before_either_source(self):
         for path in ("/first", "/second"):

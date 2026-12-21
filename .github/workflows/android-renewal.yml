@@ -6,6 +6,14 @@ on:
       - '.github/workflows/android-renewal.yml'
       - 'platform/compatibility/android_renewal/**'
       - 'platform/compatibility/profiles-0.14.3.json'
+      - 'platform/billing/activation_queue.py'
+      - 'platform/billing/gateway_catalog.py'
+      - 'platform/billing/mini_auth.py'
+      - 'platform/billing/sqlite_ledger.py'
+      - 'platform/billing/store_api.py'
+      - 'platform/billing/store_demo.py'
+      - 'platform/billing/storefront.py'
+      - 'platform/billing/telegram_events.py'
       - 'platform/client/lib/main.dart'
       - 'platform/client/lib/connectivity_probe.dart'
       - 'platform/client/lib/*subscription*.dart'
@@ -94,8 +102,8 @@ jobs:
           bash ../qa/install_emulator_sdk.sh
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           bash ../qa/start_avd.sh
-      - name: Verify filtered renewal recovery and cancel a local diagnostic request
-        timeout-minutes: 9
+      - name: Exercise filtered web and Mini App renewals, recovery and local diagnostics
+        timeout-minutes: 12
         run: python -B "$QA/exercise.py" "$RUNNER_TEMP/renewal/qa.apk" "$RUNNER_TEMP/renewal"
       - name: Discard the test device and temporary TLS material
         if: always()

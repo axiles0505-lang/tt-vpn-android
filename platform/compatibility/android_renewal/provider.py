@@ -3,11 +3,13 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 from pathlib import Path
 import ssl
 import sys
 from threading import Event, Lock, Thread
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "billing"))
@@ -17,21 +19,95 @@ from storefront import Buyer
 PROBE_PATH = "/?format=json"
 
 
-def renewed_terms(path, plan):
-    # Only the demo ledger's clock advances. Never adjust the device clock.
-    now = datetime.now(timezone.utc) - timedelta(days=31)
-    trial = Trial(path, lambda: now)
-    ends = []
-    for revision, code in enumerate(("d30", plan)):
-        trial.begin(trial.store.create(Buyer(ACCOUNT), code, f"renewal-fixture-{revision}", revision))
-        if trial.verify() != "confirmed":
-            raise RuntimeError("Demo activation failed")
-        state = trial.store.ledger.account_state(ACCOUNT)
-        if state.revision != revision + 1 or state.provisioning_pending:
-            raise RuntimeError("Unconfirmed demo term")
-        ends.append(int(state.expires_at.timestamp()))
-        now += timedelta(days=31)
-    return ends
+class Cabinet:
+    """Keep the original demo ledger open for a second, interactive renewal."""
+
+    def __init__(self, path, start, channel, days, region, label):
+        self.channel, self.days = channel, days
+        self.now = start - timedelta(days=31)
+        self.trial = Trial(path, lambda: self.now)
+        inventory = self.trial.inventory
+        self.trial.inventory = lambda: [n for n in inventory() if n.region == region]
+        self.expected = f"hy2://synthetic@{region}.invalid:443#{quote(label)}".encode()
+        self._session = None
+        self.terms = []
+        for revision, code in enumerate(("d30", f"d{days}")):
+            self.trial.begin(self.trial.store.create(
+                Buyer(ACCOUNT), code, f"renewal-fixture-{revision}", revision))
+            if self.trial.verify() != "confirmed":
+                raise RuntimeError("Demo activation failed")
+            state = self.trial.store.ledger.account_state(ACCOUNT)
+            if state.revision != revision + 1 or state.provisioning_pending:
+                raise RuntimeError("Unconfirmed demo term")
+            self.terms.append(int(state.expires_at.timestamp()))
+            self.now = start
+
+    def _request(self, path, data=None):
+        # In-process WSGI only. No account route, session or checkout ID is
+        # sent to the device. Never include request or response data in errors.
+        payload = json.dumps(data).encode() if data is not None else b""
+        env = {"PATH_INFO": path, "REQUEST_METHOD": "POST" if data is not None else "GET",
+               "SERVER_PORT": "38741", "REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:38741",
+               "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(payload)),
+               "wsgi.input": BytesIO(payload)}
+        if self._session:
+            env["HTTP_AUTHORIZATION"] = "Bearer " + self._session
+        reply = []
+        body = b"".join(self.trial(env, lambda status, headers: reply.append(
+            (int(status[:3]), dict(headers)))))
+        (status, headers), = reply
+        if headers.get("Cache-Control") != "no-store" or headers.get("X-TT-VPN-Mode") != "demo":
+            raise RuntimeError("Unexpected cabinet response")
+        return status, headers, body
+
+    def _json(self, path, data=None):
+        status, _, body = self._request(path, data)
+        if status != 200:
+            raise RuntimeError("Cabinet operation failed")
+        return json.loads(body)
+
+    def _state(self, expected, revision, deadline):
+        info = self._json("/v1/me/store")
+        if (info["channel"] != self.channel or info["state"] != expected or
+                info["revision"] != revision or
+                datetime.fromisoformat(info["expires_at"]) != deadline):
+            raise RuntimeError("Unexpected cabinet term or channel")
+
+    def advance(self):
+        self.now += timedelta(days=89)
+        login = self._json("/sample/session", {"channel": self.channel})
+        if self.channel == "mini":
+            login = self._json("/v1/mini/session", login)
+        self._session = login["token"]
+        end = datetime.fromtimestamp(self.terms[1], timezone.utc)
+        self._state("expired" if self.channel == "web" else "active", 2, end)
+        # A renewal before expiry must keep the remaining day.
+        self.deadline = max(end, self.now) + timedelta(days=self.days)
+
+    def order(self):
+        request = {"code": f"d{self.days}", "request": "fixture-live-renewal", "revision": 2}
+        first = self._json("/v1/me/checkout", request)
+        if not first.get("id") or self._json("/v1/me/checkout", request) != first:
+            raise RuntimeError("Checkout was not idempotent")
+        self._state("pending_activation", 3, self.deadline)
+
+    def activate(self):
+        if self.trial.verify() != "confirmed" or self.trial.verify() != "idle":
+            raise RuntimeError("Expected exactly one activation")
+        self._state("active", 3, self.deadline)
+        return int(self.deadline.timestamp())
+
+    def feed(self, pending):
+        status, headers, body = self._request("/v1/me/feed")
+        usage = headers.get("Subscription-Userinfo")
+        if pending:
+            self._state("pending_activation", 3, self.deadline)
+            if status != 403 or usage is not None or json.loads(body) != {"error": "access_denied"}:
+                raise RuntimeError("Unconfirmed feed was not withheld")
+        elif (status != 200 or body != self.expected or
+              usage != f"expire={int(self.deadline.timestamp())}"):
+            raise RuntimeError("Unexpected activated feed")
+        return status, usage, body
 
 
 def profile(name):
@@ -50,7 +126,11 @@ class Scenario:
              ("/first", "Delta"), ("/second", "manual"),
              ("/fixture", "stopped"), ("/second", "unavailable"),
              ("/fixture", "offline"), ("/second", "Epsilon"), ("/fixture", "complete"),
-             (PROBE_PATH, "probe"), (PROBE_PATH, "probe_retry"))
+             (PROBE_PATH, "probe"), (PROBE_PATH, "probe_retry"),
+             ("/fixture", "due"), ("/second", "due_auto"),
+             ("/first", "pending_web"), ("/second", "pending_mini"),
+             ("/fixture", "pending"), ("/first", "active_web"), ("/second", "active_mini"),
+             ("/fixture", "renewed"))
 
     def __init__(self, directory):
         self.lock = Lock()
@@ -63,17 +143,37 @@ class Scenario:
         self.seed.update(autoProbe=False, autoRecovery=False)
         groups = self.seed["subscriptions"]
         groups.append(deepcopy(groups[1]))
-        self.terms = []
+        start = datetime.now(timezone.utc).replace(microsecond=0)
+        self.cabinets = [Cabinet(directory / "first.db", start, "web", 30, "ams", "Нидерланды"),
+                         Cabinet(directory / "second.db", start, "mini", 90, "fra", "Германия")]
+        self.terms = [c.terms[1] for c in self.cabinets]
+        self.renewed = []
+        self.ordered = False
         for i, path in enumerate(("first", "second", "hidden")):
             source = groups[i]["source"]
             source.update(url="https://127.0.0.1/" + path, title="Group " + str(i),
                           autoRefresh=i == 1)
             if i < 2:
-                old, new = renewed_terms(directory / (path + ".db"), ("d30", "d90")[i])
-                source["usage"]["expire"] = old
-                self.terms.append(new)
+                source["usage"]["expire"] = self.cabinets[i].terms[0]
             else:
-                source["usage"]["expire"] = self.terms[1]
+                source["usage"]["expire"] = int((start + timedelta(days=365)).timestamp())
+
+    def _waiting_for(self, step):
+        return self.index < len(self.steps) and self.steps[self.index][1] == step
+
+    def order(self):
+        with self.lock:
+            if self.ordered or not self._waiting_for("pending_web"):
+                raise RuntimeError("Order outside the filtered renewal")
+            for cabinet in self.cabinets:
+                cabinet.order()
+            self.ordered = True
+
+    def activate(self):
+        with self.lock:
+            if not self.ordered or self.renewed or not self._waiting_for("active_web"):
+                raise RuntimeError("Activation outside the filtered renewal")
+            self.renewed = [cabinet.activate() for cabinet in self.cabinets]
 
     def next_step(self, path):
         with self.lock:
@@ -81,6 +181,13 @@ class Scenario:
                 self.failed.set()
                 raise ValueError("Unexpected provider request")
             step = self.steps[self.index][1]
+            if step == "due":
+                for cabinet in self.cabinets:
+                    cabinet.advance()
+            if ((step.startswith("pending_") and not self.ordered) or
+                    (step.startswith("active_") and not self.renewed)):
+                self.failed.set()
+                raise ValueError("Renewal request before user action")
             if step == "Delta" and not self.retry_ready.is_set():
                 self.failed.set()
                 raise ValueError("Unexpected retry before user confirmation")
@@ -91,7 +198,7 @@ class Scenario:
             return step
 
     def verify(self):
-        if self.failed.is_set() or self.index != len(self.steps) or not all(
+        if self.failed.is_set() or len(self.renewed) != 2 or self.index != len(self.steps) or not all(
                 event.is_set() for event in self.closed.values()):
             raise RuntimeError("Provider did not observe the expected refreshes and cancellations")
 
@@ -119,17 +226,27 @@ class Handler(BaseHTTPRequestHandler):
         stall = step in s.started
         # A failed provider may still return valid-looking data and a new
         # expiry. Neither is authoritative without a successful response.
-        self.send_response(503 if step == "unavailable" else 200)
+        status = 503 if step in ("unavailable", "due_auto") else 200
+        usage = None
         if self.path == "/fixture":
-            body = json.dumps(dict(phase=step, seed=s.seed, terms=s.terms)).encode()
+            body = json.dumps(dict(phase=step, seed=s.seed, terms=s.terms, renewed=s.renewed)).encode()
         elif self.path == PROBE_PATH:
             body = json.dumps({"ip": "203.0.113.1" if stall else "203.0.113.2"}).encode()
+        elif step == "due_auto":
+            # The time shift makes the second source due for an automatic
+            # attempt. Keep the two original terms until explicit refresh.
+            body = b"{}"
+        elif step.startswith(("pending_", "active_")):
+            cabinet = s.cabinets[int(self.path == "/second")]
+            status, usage, body = cabinet.feed(step.startswith("pending_"))
         else:
             body = profile("Partial" if stall else step)
             expiry = s.terms[int(self.path == "/second")]
-            self.send_header("Subscription-Userinfo",
-                             f"upload=1; download=2; total=50; expire={expiry}")
-        self.send_header("Content-Type", "application/json")
+            usage = f"upload=1; download=2; total=50; expire={expiry}"
+        self.send_response(status)
+        if usage is not None:
+            self.send_header("Subscription-Userinfo", usage)
+        self.send_header("Content-Type", "text/plain" if step.startswith("active_") else "application/json")
         self.send_header("Content-Length", str(len(body) + (200 if stall else 0)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")

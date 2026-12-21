@@ -130,8 +130,33 @@ def exercise(s):
     phone.adb("shell", "input", "keyevent", "KEYCODE_BACK")
     visible("VPN отключён")
     visible("Demo beta")
-    s.verify()
     print("Android cancelled a stalled loopback HTTPS check before timeout and displayed only the retry result", flush=True)
+
+    # Advance only the disposable app's injected clock and the two demo
+    # ledgers. The original, encrypted library stays on the same device.
+    restart()
+    visible("Не удалось обновить подписку. Прежние серверы сохранены")
+    press("Проверить срок · 2")
+    visible("Обновить показанные", True)
+    s.order()
+    press("Обновить показанные")
+    visible("Полностью обновлено 0 из 2")
+    visible("Проверить срок · 2")
+    visible("Обновить показанные", True)
+    restart()
+    print("Android retained both groups after pending web and simulated Mini App renewals returned 403",
+          flush=True)
+    press("Проверить срок · 2")
+    visible("Обновить показанные", True)
+    s.activate()
+    press("Обновить показанные")
+    visible("Полностью обновлено 2 из 2")
+    visible("Обновить все", True)
+    restart()
+    visible("Обновить все", True)
+    s.verify()
+    print("Android refreshed both activated feeds in one filtered batch, preserved the remaining day, "
+          "hidden group, selection and favorites across restart", flush=True)
 
 
 def main(apk, tls):
