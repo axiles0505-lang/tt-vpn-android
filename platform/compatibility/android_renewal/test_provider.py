@@ -50,6 +50,10 @@ class TestProvider(unittest.TestCase):
                     self.s.order()
                 if step == "active_web":
                     self.s.activate()
+                if step == "returning":
+                    self.s.reorder()
+                if step.startswith("active_again_"):
+                    self.s.activate_next(step.removeprefix("active_again_"))
                 conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=3)
                 host = "api64.ipify.org" if path == PROBE_PATH else "127.0.0.1"
                 conn.request("GET", path, headers={"Host": host})
@@ -76,7 +80,11 @@ class TestProvider(unittest.TestCase):
                     self.assertLess(groups[0]["source"]["usage"]["expire"], self.s.terms[0])
                     self.assertEqual(self.s.terms[1] - self.s.terms[0], 60 * 86400)
                     self.assertGreater(groups[2]["source"]["usage"]["expire"], self.s.terms[1] + 3 * 86400)
-                    self.assertEqual(data["renewed"], self.s.renewed if step == "renewed" else [])
+                    offset = {"renewed": (89, 90), "returning": (89, 90),
+                              "web_only": (179, 90), "both_again": (179, 180)}
+                    expected = [self.s.terms[i] + days * 86400
+                                for i, days in enumerate(offset.get(step, ()))]
+                    self.assertEqual(data["renewed"], expected)
                 elif step.startswith("pending_") or step == "due_auto":
                     self.assertIsNone(res.getheader("Subscription-Userinfo"))
                     self.assertEqual(json.loads(res.read()), {} if step == "due_auto" else {"error": "access_denied"})
@@ -91,6 +99,48 @@ class TestProvider(unittest.TestCase):
                                   res.getheader("Subscription-Userinfo"))
                 conn.close()
             self.s.verify()
+
+    def test_retry_after_split_activation_cannot_request_another_group(self):
+        self.s.index = self.s.steps.index(("/fixture", "due"))
+        with self.assertRaises(RuntimeError):
+            self.s.reorder()
+        self.s.next_step("/fixture")
+        self.s.next_step("/second")
+        self.s.order()
+        for path in ("/first", "/second", "/fixture"):
+            self.s.next_step(path)
+        self.s.activate()
+        for path in ("/first", "/second", "/fixture"):
+            self.s.next_step(path)
+        self.s.reorder()
+        with self.assertRaises(RuntimeError):
+            self.s.reorder()
+        self.s.next_step("/fixture")
+        self.s.next_step("/second")
+        with self.assertRaises(RuntimeError):
+            self.s.activate_next("mini")
+        self.s.activate_next("web")
+        with self.assertRaises(RuntimeError):
+            self.s.activate_next("web")
+        self.assertEqual(self.s.cabinets[0].feed(False)[0], 200)
+        self.assertEqual(self.s.cabinets[1].feed(True)[0], 403)
+        self.s.next_step("/first")
+        self.s.next_step("/second")
+        with self.assertRaises(RuntimeError):
+            self.s.activate_next("mini")
+        self.s.next_step("/fixture")
+        self.s.activate_next("mini")
+        for path in ("/first", "/hidden"):
+            with self.assertRaises(ValueError):
+                self.s.next_step(path)
+        self.assertTrue(self.s.failed.is_set())
+        self.assertEqual(self.s.next_step("/second"), "active_again_mini")
+        for cabinet in self.s.cabinets:
+            ledger = cabinet.trial.store.ledger
+            with ledger.transaction() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM payments").fetchone(), (4,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM checkouts_v1").fetchone(), (4,))
+            self.assertEqual(ledger.pending_jobs(), [])
 
     def test_orders_replay_once_and_each_activation_controls_only_its_own_feed(self):
         web, mini = self.s.cabinets

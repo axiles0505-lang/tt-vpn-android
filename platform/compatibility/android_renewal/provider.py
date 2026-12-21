@@ -74,34 +74,39 @@ class Cabinet:
             raise RuntimeError("Unexpected cabinet term or channel")
 
     def advance(self):
-        self.now += timedelta(days=89)
+        # Stop one day before the Mini App term expires in each round.
+        self.now += timedelta(days=89 if len(self.terms) == 2 else 90)
+        self._session = None
         login = self._json("/sample/session", {"channel": self.channel})
         if self.channel == "mini":
             login = self._json("/v1/mini/session", login)
         self._session = login["token"]
-        end = datetime.fromtimestamp(self.terms[1], timezone.utc)
-        self._state("expired" if self.channel == "web" else "active", 2, end)
+        end = datetime.fromtimestamp(self.terms[-1], timezone.utc)
+        self._state("expired" if self.channel == "web" else "active", len(self.terms), end)
         # A renewal before expiry must keep the remaining day.
         self.deadline = max(end, self.now) + timedelta(days=self.days)
 
     def order(self):
-        request = {"code": f"d{self.days}", "request": "fixture-live-renewal", "revision": 2}
+        revision = len(self.terms)
+        request = {"code": f"d{self.days}", "request": f"fixture-live-renewal-{revision}",
+                   "revision": revision}
         first = self._json("/v1/me/checkout", request)
         if not first.get("id") or self._json("/v1/me/checkout", request) != first:
             raise RuntimeError("Checkout was not idempotent")
-        self._state("pending_activation", 3, self.deadline)
+        self._state("pending_activation", revision + 1, self.deadline)
 
     def activate(self):
         if self.trial.verify() != "confirmed" or self.trial.verify() != "idle":
             raise RuntimeError("Expected exactly one activation")
-        self._state("active", 3, self.deadline)
-        return int(self.deadline.timestamp())
+        self._state("active", len(self.terms) + 1, self.deadline)
+        self.terms.append(int(self.deadline.timestamp()))
+        return self.terms[-1]
 
     def feed(self, pending):
         status, headers, body = self._request("/v1/me/feed")
         usage = headers.get("Subscription-Userinfo")
         if pending:
-            self._state("pending_activation", 3, self.deadline)
+            self._state("pending_activation", len(self.terms) + 1, self.deadline)
             if status != 403 or usage is not None or json.loads(body) != {"error": "access_denied"}:
                 raise RuntimeError("Unconfirmed feed was not withheld")
         elif (status != 200 or body != self.expected or
@@ -130,7 +135,10 @@ class Scenario:
              ("/fixture", "due"), ("/second", "due_auto"),
              ("/first", "pending_web"), ("/second", "pending_mini"),
              ("/fixture", "pending"), ("/first", "active_web"), ("/second", "active_mini"),
-             ("/fixture", "renewed"))
+             ("/fixture", "renewed"), ("/fixture", "returning"),
+             ("/second", "pending_auto"), ("/first", "active_again_web"),
+             ("/second", "pending_again_mini"), ("/fixture", "web_only"),
+             ("/second", "active_again_mini"), ("/fixture", "both_again"))
 
     def __init__(self, directory):
         self.lock = Lock()
@@ -149,6 +157,7 @@ class Scenario:
         self.terms = [c.terms[1] for c in self.cabinets]
         self.renewed = []
         self.ordered = False
+        self.reordered = False
         for i, path in enumerate(("first", "second", "hidden")):
             source = groups[i]["source"]
             source.update(url="https://127.0.0.1/" + path, title="Group " + str(i),
@@ -175,6 +184,24 @@ class Scenario:
                 raise RuntimeError("Activation outside the filtered renewal")
             self.renewed = [cabinet.activate() for cabinet in self.cabinets]
 
+    def reorder(self):
+        with self.lock:
+            if self.reordered or len(self.renewed) != 2 or not self._waiting_for("returning"):
+                raise RuntimeError("Unexpected second renewal")
+            for cabinet in self.cabinets:
+                cabinet.advance()
+                cabinet.order()
+            self.reordered = True
+
+    def activate_next(self, channel):
+        with self.lock:
+            i = ("web", "mini").index(channel)
+            cabinet = self.cabinets[i]
+            if (not self.reordered or len(cabinet.terms) != 3 or
+                    not self._waiting_for("active_again_" + channel)):
+                raise RuntimeError("Activation outside its own retry window")
+            self.renewed[i] = cabinet.activate()
+
     def next_step(self, path):
         with self.lock:
             if self.index >= len(self.steps) or path != self.steps[self.index][0]:
@@ -184,7 +211,10 @@ class Scenario:
             if step == "due":
                 for cabinet in self.cabinets:
                     cabinet.advance()
-            if ((step.startswith("pending_") and not self.ordered) or
+            if ((step == "returning" and not self.reordered) or
+                    (step.startswith("active_again_") and
+                     len(self.cabinets[int(path == "/second")].terms) != 4) or
+                    (step.startswith("pending_") and not self.ordered) or
                     (step.startswith("active_") and not self.renewed)):
                 self.failed.set()
                 raise ValueError("Renewal request before user action")
@@ -198,8 +228,9 @@ class Scenario:
             return step
 
     def verify(self):
-        if self.failed.is_set() or len(self.renewed) != 2 or self.index != len(self.steps) or not all(
-                event.is_set() for event in self.closed.values()):
+        if (self.failed.is_set() or self.index != len(self.steps) or
+                not all(len(c.terms) == 4 for c in self.cabinets) or
+                not all(event.is_set() for event in self.closed.values())):
             raise RuntimeError("Provider did not observe the expected refreshes and cancellations")
 
 

@@ -290,6 +290,42 @@ void main() {
       renewed[1] = groups[1]['source']['usage']['expire'] = epoch(179);
       stored = jsonEncode(state);
       await expectLater(qa.prepareStore(fixture), throwsStateError);
+      renewed[1] = groups[1]['source']['usage']['expire'] = epoch(180);
+      fixture['phase'] = 'returning';
+      await check();
+
+      fixture['phase'] = 'web_only';
+      for (final i in [0, 1]) {
+        groups[i]['source']['lastAttempt'] = date(179);
+      }
+      final web = groups[0]['source'], mini = groups[1]['source'];
+      renewed[0] = web['usage']['expire'] = epoch(209);
+      web['lastSuccess'] = date(179);
+      await check();
+      await reject(
+        (s) => s['subscriptions'][0]['source']['lastSuccess'] = date(89),
+      );
+      await reject(
+        (s) => s['subscriptions'][1]['source']['lastAttempt'] = date(89),
+      );
+      await reject(
+        (s) => s['subscriptions'][1]['source']['lastSuccess'] = date(179),
+      );
+      await reject(
+        (s) => s['subscriptions'][1]['source']['usage']['expire'] = epoch(270),
+      );
+      await reject((s) => s['library']['items'].add(items[6]));
+
+      fixture['phase'] = 'both_again';
+      renewed[1] = mini['usage']['expire'] = epoch(270);
+      mini['lastSuccess'] = date(179);
+      await check();
+      await reject(
+        (s) => s['subscriptions'][1]['source']['lastSuccess'] = date(89),
+      );
+      renewed[1] = mini['usage']['expire'] = epoch(269);
+      stored = jsonEncode(state);
+      await expectLater(qa.prepareStore(fixture), throwsStateError);
     },
   );
 

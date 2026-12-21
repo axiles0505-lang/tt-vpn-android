@@ -158,9 +158,34 @@ def exercise(s):
     visible("Обновить все", True)
     restart()
     visible("Обновить все", True)
-    s.verify()
     print("Android refreshed both activated feeds in one filtered batch, preserved the remaining day, "
           "hidden group, selection and favorites across restart", flush=True)
+
+    # A second pair of orders in the same ledgers. Only the website has
+    # been activated when the user requests both lists this time.
+    s.reorder()
+    restart()
+    visible("Не удалось обновить подписку. Прежние серверы сохранены")
+    press("Проверить срок · 2")
+    visible("Обновить показанные", True)
+    s.activate_next("web")
+    press("Обновить показанные")
+    visible("Полностью обновлено 1 из 2")
+    visible("Проверить срок · 1")
+    visible("Доступ к списку закрыт")
+    restart()
+    retry = visible("Повторить незавершённые · 1", True)
+    print("Android retained the pending Mini App group while updating only the active web term",
+          flush=True)
+    s.activate_next("mini")
+    phone.tap_node(retry)
+    visible("Новых серверов — 0")
+    visible("Обновить все", True)
+    restart()
+    visible("Обновить все", True)
+    s.verify()
+    print("Android retried only the Mini App feed after restart and kept seven distinct profiles, "
+          "both deadlines, hidden group, selection and favorites", flush=True)
 
 
 def main(apk, tls):

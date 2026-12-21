@@ -92,20 +92,23 @@ class RenewalConflict {
   }
 }
 
-const _livePhases = {'due', 'pending', 'renewed'};
+const _splitPhases = {'returning', 'web_only', 'both_again'};
+const _livePhases = {'due', 'pending', 'renewed', ..._splitPhases};
 
 // Check the previously saved profiles as well as both live feeds. Only the
 // original group members can remain in the catalog while activation is pending.
 void _checkLive(Map fixture, List items, List groups) {
   final phase = fixture['phase'];
-  final activated = phase == 'renewed';
+  final activated = phase == 'renewed' || _splitPhases.contains(phase);
+  final webConfirmed = phase == 'web_only' || phase == 'both_again';
+  final miniConfirmed = phase == 'both_again';
   final renewed = fixture['renewed'] as List;
   final terms = fixture['terms'] as List;
   _check(renewed.length == (activated ? 2 : 0));
   if (activated) {
     _check(
-      renewed[0] == terms[0] + 89 * 86400 &&
-          renewed[1] == terms[1] + 90 * 86400,
+      renewed[0] == terms[0] + (webConfirmed ? 179 : 89) * 86400 &&
+          renewed[1] == terms[1] + (miniConfirmed ? 180 : 90) * 86400,
     );
   }
   const profiles = [
@@ -128,6 +131,17 @@ void _checkLive(Map fixture, List items, List groups) {
     final success = DateTime.parse(source['lastSuccess'])
         .millisecondsSinceEpoch;
     final firstEnd = terms[0] * 1000;
+    if (_splitPhases.contains(phase)) {
+      // Round two starts on day 179. Before the Mini App is confirmed,
+      // only its attempt can change. A reused response must not count.
+      final roundTwo = (terms[1] + 89 * 86400) * 1000;
+      final confirmed = i == 0 ? webConfirmed : miniConfirmed;
+      _check(
+        (attempt >= roundTwo) == webConfirmed &&
+            (success >= roundTwo) == confirmed &&
+            (success >= attempt) == (phase != 'web_only' || i == 0),
+      );
+    }
     _check(
       (phase == 'due' ? attempt < firstEnd : attempt > firstEnd) &&
           (activated ? success > firstEnd : success < firstEnd) &&
@@ -157,7 +171,7 @@ Future<Map?> prepareStore(Map fixture) async {
     'background' => 0,
     'stopped' || 'offline' => 1,
     'complete' || 'due' || 'pending' => 2,
-    'renewed' => 4,
+    'renewed' || 'returning' || 'web_only' || 'both_again' => 4,
     _ => throw StateError('Unknown QA phase'),
   };
   final saved = jsonDecode(raw!);
@@ -199,9 +213,9 @@ Future<Map?> prepareStore(Map fixture) async {
       );
     } else {
       _check(
-        _same(groups[i]['members'], [(phase == 'renewed' ? 5 : 3) + i]) &&
+        _same(groups[i]['members'], [(updated == 4 ? 5 : 3) + i]) &&
             items[3 + i]['label'] == ['Delta', 'Epsilon'][i] &&
-            (phase == 'renewed' ||
+            (updated == 4 ||
                 source['usage']['expire'] == fixture['terms'][i]) &&
             source['lastSuccess'] != null &&
             source['lastSuccess'] != previous['lastSuccess'],
@@ -283,10 +297,9 @@ Future<void> main() async {
     if (_livePhases.contains(fixture['phase'])) {
       // Only the app's subscription clock moves. Keep TLS, Android's clock
       // and the production entry point untouched.
+      final days = _splitPhases.contains(fixture['phase']) ? 179 : 89;
       runApp(
-        app.TTApp(
-          now: () => DateTime.now().toUtc().add(const Duration(days: 89)),
-        ),
+        app.TTApp(now: () => DateTime.now().toUtc().add(Duration(days: days))),
       );
     } else {
       app.main();
