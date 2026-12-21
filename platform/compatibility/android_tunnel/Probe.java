@@ -122,14 +122,17 @@ public final class Probe extends BroadcastReceiver {
             socket.getOutputStream().write(request);
             DataInputStream in = new DataInputStream(socket.getInputStream());
             byte[] answer = new byte[9];
-            in.readFully(answer);
-            if (!Arrays.equals(answer, new byte[]{'T','T','-','R','E','P','L','Y','-'})
-                    || in.readUnsignedByte() != family || in.readLong() != sequence) return "MISMATCH";
-        } catch (SocketTimeoutException e) {
-            return pending ? "EXPIRED_" + status : "READ_TIMEOUT";
-        } catch (EOFException | SocketException e) {
-            if (pending) return "CLOSED_" + status;
-            throw e;
+            // Count read failures only after the request was sent. The host
+            // separately requires a matching receipt from the chosen peer.
+            try {
+                in.readFully(answer);
+                if (!Arrays.equals(answer, new byte[]{'T','T','-','R','E','P','L','Y','-'})
+                        || in.readUnsignedByte() != family || in.readLong() != sequence) return "MISMATCH";
+            } catch (SocketTimeoutException e) {
+                return (pending ? "EXPIRED_" : "READ_TIMEOUT_") + status;
+            } catch (EOFException | SocketException e) {
+                return "CLOSED_" + status;
+            }
         }
         return "OK_" + status;
     }

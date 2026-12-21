@@ -74,6 +74,14 @@ class Reply(BaseRequestHandler):
             else:
                 delayed = self.server.hold_next.is_set()
                 family, sequence = receive(self.request, delayed=delayed)
+                # Only a complete, validated request counts as a peer outage.
+                # Return without a response and let TCPServer close this stream.
+                if self.server.disconnect.is_set():
+                    if delayed:
+                        raise ValueError("Overlapping peer faults")
+                    self.server.phase = "disconnected"
+                    self.server.receipts.put(("disconnect", family))
+                    return
                 reply = b"\0\0TT-REPLY-" + bytes([family]) + sequence
                 if delayed:
                     self.server.hold_next.clear()
@@ -103,6 +111,7 @@ def responder(*, control=False):
     with TCPServer(("127.0.0.1", 0), Reply) as server:
         server.phase = "idle"
         server.control = control
+        server.disconnect = Event()
         server.hold_next = Event()
         server.waiting = Event()
         server.release = Event()

@@ -188,6 +188,36 @@ def verify_path(want, peer, handle=None):
     return state.split("_")[1]
 
 
+def peer_outage(peer, alternate, handle):
+    """Distinguish a live Android VPN from a reachable server."""
+    state = "WIFI_" + handle
+    pid = phone.adb("shell", "pidof", phone.APP)
+    if not pid or not peer.receipts.empty() or not alternate.receipts.empty():
+        raise RuntimeError("Expected an idle peer and a running preview")
+    peer.disconnect.set()
+    try:
+        for family in (4, 6):
+            outcome = measure("V" + str(family))
+            if outcome not in ("CLOSED_" + state, "READ_TIMEOUT_" + state):
+                raise RuntimeError(f"Unexpected IPv{family} outage result: {outcome}")
+            if peer.receipts.get(timeout=3) != ("disconnect", family):
+                raise RuntimeError("Peer did not close the expected stream")
+            if measure("STATE") != state or not alternate.receipts.empty():
+                raise RuntimeError("VPN or peer changed during outage")
+            print(f"Android peer outage IPv{family}", outcome.removesuffix("_" + state),
+                  "with the same VPN network", flush=True)
+        home(LABEL)
+    finally:
+        peer.disconnect.clear()
+    # No tap, reimport or service restart before testing the next two requests.
+    verify_path("WIFI", peer, handle)
+    home(LABEL)
+    if (phone.adb("shell", "pidof", phone.APP) != pid or
+            not peer.receipts.empty() or not alternate.receipts.empty()):
+        raise RuntimeError("Unexpected restart or extra peer traffic during recovery")
+    print("Android peer recovery passed on both families without changing process or profile", flush=True)
+
+
 def selection(root, selected, status):
     # Flutter on Android 15 can merge the quick-choice heading into its
     # button. The selected card must still be a distinct preceding node.
@@ -370,6 +400,7 @@ def run(peer, second):
         raise RuntimeError("Preview restarted in background")
     event = "handoff" if mobile else "Wi-Fi loss and return"
     print("Android background", event, "preserved VPN handle and process", flush=True)
+    peer_outage(peer, second, handle)
     phone.tap("Отключиться")
     phone.find_text("VPN отключён")
     wait_state("OFF")

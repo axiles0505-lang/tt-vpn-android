@@ -78,6 +78,67 @@ class TunnelFixture(unittest.TestCase):
                 self.assertEqual(sock.recv(1), b"")
                 self.assertEqual(receipts.get(timeout=2), 0)
 
+    def test_outage_and_recovery_use_real_loopback_streams_and_the_same_handle(self):
+        with f.responder() as peer, f.responder() as alternate, \
+                patch.object(ui.phone, "adb", return_value="42"), patch.object(ui, "home") as home, \
+                patch("builtins.print"):
+            requests = []
+
+            def probe(action):
+                if action == "STATE":
+                    return "WIFI_1"
+                family = {"V4": 4, "V6": 6}[action]
+                requests.append((family, peer.disconnect.is_set()))
+                with socket.create_connection(peer.server_address, timeout=3) as sock:
+                    sock.sendall(query(family))
+                    if peer.disconnect.is_set():
+                        self.assertEqual(sock.recv(1), b"")
+                        return "CLOSED_WIFI_1"
+                    self.assertEqual(f.read_exact(sock, 20),
+                                     b"\0\0TT-REPLY-" + bytes([family]) + b"12345678")
+                    return "OK_WIFI_1"
+
+            with patch.object(ui, "measure", side_effect=probe):
+                ui.peer_outage(peer, alternate, "1")
+            self.assertEqual(requests, [(4, True), (6, True), (4, False), (6, False)])
+            self.assertEqual(home.call_args_list, [call(f.LABEL), call(f.LABEL)])
+            self.assertFalse(peer.disconnect.is_set())
+            self.assertTrue(peer.receipts.empty() and alternate.receipts.empty())
+
+    def test_bad_frame_during_outage_does_not_count_as_a_lost_reply(self):
+        with f.responder() as peer:
+            peer.disconnect.set()
+            with socket.create_connection(peer.server_address, timeout=3) as sock:
+                sock.sendall(query(4)[:-1])
+                sock.shutdown(socket.SHUT_WR)
+                self.assertEqual(sock.recv(1), b"")
+                self.assertEqual(peer.receipts.get(timeout=2), 0)
+
+    def test_outage_rejects_success_connect_failure_wrong_peer_or_network_and_restarts(self):
+        for problem in ("success", "connect", "wrong_network", "wrong_family", "alternate",
+                        "lost", "restart", "recovery_failed", None):
+            with self.subTest(problem=problem), patch.object(ui, "home"), patch("builtins.print"), \
+                    patch.object(ui.phone, "adb", side_effect=["42", "43" if problem == "restart" else "42"]), \
+                    patch.object(ui, "verify_path") as verify:
+                peer, alternate = unittest.mock.Mock(), unittest.mock.Mock()
+                peer.receipts.empty.return_value = True
+                alternate.receipts.empty.side_effect = [True, problem != "alternate", True, True]
+                peer.receipts.get.side_effect = [("disconnect", 6 if problem == "wrong_family" else 4),
+                                                  ("disconnect", 6)]
+                outcome = {"success": "OK_WIFI_1", "connect": "CONNECT_TIMEOUT",
+                           "wrong_network": "CLOSED_WIFI_2"}.get(problem, "READ_TIMEOUT_WIFI_1")
+                if problem == "recovery_failed":
+                    verify.side_effect = RuntimeError("no response after recovery")
+                with patch.object(ui, "measure", side_effect=[outcome, "OFF" if problem == "lost" else
+                                                              "WIFI_1", "CLOSED_WIFI_1", "WIFI_1"]):
+                    if problem is None:
+                        ui.peer_outage(peer, alternate, "1")
+                        verify.assert_called_once_with("WIFI", peer, "1")
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            ui.peer_outage(peer, alternate, "1")
+                peer.disconnect.clear.assert_called_once_with()
+
     def test_pending_request_cannot_be_a_regular_probe_or_receive_an_early_reply(self):
         frame = query(4).replace(b"TT-PATH-", b"TT-LATE-")
         with self.assertRaises(ValueError):
@@ -328,7 +389,7 @@ class TunnelFixture(unittest.TestCase):
         with patch.object(ui, "prepare_networks", return_value=False), \
                 patch.object(ui, "measure", return_value="LOCAL"), \
                 patch.object(ui, "import_pair"), patch.object(ui, "connected"), \
-                patch.object(ui, "switch_profile"), patch.object(ui, "home"), \
+                patch.object(ui, "switch_profile"), patch.object(ui, "home"), patch.object(ui, "peer_outage"), \
                 patch.object(ui, "consent"), patch.object(ui, "sleep"), \
                 patch.object(ui, "phone") as phone, patch("builtins.print"), \
                 patch.object(ui, "widget_cycle"), patch.object(ui, "widgets"), \
