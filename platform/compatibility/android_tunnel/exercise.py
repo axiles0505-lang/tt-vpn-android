@@ -189,8 +189,8 @@ def verify_path(want, peer, handle=None):
 
 
 def selection(root, selected, status):
-    # Both rows can be clickable. Require the selected name above the
-    # quick-choice heading and a distinct actionable row below it.
+    # Flutter on Android 15 can merge the quick-choice heading into its
+    # button. The selected card must still be a distinct preceding node.
     other = SECOND_LABEL if selected == LABEL else LABEL
     if phone.matching_node(root, status) is None or phone.matching_node(root, "Сменить сервер?") is not None:
         return None
@@ -199,7 +199,7 @@ def selection(root, selected, status):
     heading = phone.matching_node(root, "БЫСТРЫЙ ВЫБОР")
     shortcut = phone.matching_node(root, other, clickable=True)
     if (active is not None and heading is not None and shortcut is not None and
-            nodes.index(active) < nodes.index(heading) < nodes.index(shortcut)):
+            nodes.index(active) < nodes.index(heading) <= nodes.index(shortcut)):
         return shortcut
     return None
 
@@ -212,10 +212,6 @@ def home(selected, status="VPN подключён", timeout=22):
                        "Смена отменена", "Новый выбор не сохранён", "Ошибка подключения"):
             if phone.matching_node(root, marker) is not None:
                 seen.add(marker)
-        for index, node in enumerate(root.iter("node")):
-            for name in (LABEL, SECOND_LABEL, "БЫСТРЫЙ ВЫБОР"):
-                if name.casefold() in (node.get("text", "") + node.get("content-desc", "")).casefold():
-                    seen.add(f"{index} {name} tap={node.get('clickable') == 'true'}")
         return selection(root, selected, status)
     try:
         return phone.wait_for(check, "selected profile and alternate shortcut", timeout=timeout)

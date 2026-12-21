@@ -120,6 +120,21 @@ class TunnelFixture(unittest.TestCase):
         self.assertIs(ui.switch_button(root, "Переподключиться"), button)
         self.assertIsNone(ui.switch_button(root, f.LABEL))
 
+    def test_android_15_merges_heading_with_alternate_but_not_selected_card(self):
+        root = ET.Element("hierarchy")
+        props = {"package": ui.phone.APP, "clickable": "true", "enabled": "true"}
+        ET.SubElement(root, "node", package=ui.phone.APP, text="VPN ПОДКЛЮЧЁН")
+        card = ET.SubElement(root, "node", props)
+        shortcut = ET.SubElement(root, "node", props)
+        for selected, other in ((f.LABEL, f.SECOND_LABEL), (f.SECOND_LABEL, f.LABEL)):
+            card.set("content-desc", "СЕРВЕР\n" + selected + "\nVLESS")
+            shortcut.set("content-desc", "БЫСТРЫЙ ВЫБОР\n" + other)
+            self.assertIs(ui.selection(root, selected, "VPN подключён"), shortcut)
+            self.assertIsNone(ui.selection(root, other, "VPN подключён"))
+            card.set("content-desc", "")
+            shortcut.set("content-desc", selected + "\nБЫСТРЫЙ ВЫБОР\n" + other)
+            self.assertIsNone(ui.selection(root, selected, "VPN подключён"))
+
     def test_mobile_recovery_only_before_consent_and_only_for_an_absent_network(self):
         for missing in (False, True):
             with patch.object(ui, "wait_state", side_effect=[RuntimeError(), "CELL", "WIFI"]
