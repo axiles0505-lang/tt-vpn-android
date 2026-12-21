@@ -70,6 +70,14 @@ class WidgetGeneratorTests(unittest.TestCase):
             self.assertIn("TTWidgetRuntime.toggle(app)", kotlin)
             self.assertNotIn("startActivity(", kotlin)
             activity_source = activity.read_text(encoding="utf-8")
+            writer = activity.parents[4] / "java/com/ttvpn/backup/TTDocumentWriter.java"
+            self.assertEqual(writer.read_bytes(),
+                             (Path(__file__).parent / "backup/TTDocumentWriter.java").read_bytes())
+            self.assertIn("TTDocumentWriter.save", activity_source)
+            self.assertIn('resolver.openOutputStream(uri, "wt")', activity_source)
+            self.assertIn('resolver.openInputStream(uri)', activity_source)
+            self.assertIn('TTDocumentWriter.Result.VERIFIED -> pending.second.success(true)', activity_source)
+            self.assertIn('pendingExport?.first?.fill(0)', activity_source)
             store = (activity.parent / "TTProfileStore.kt").read_text(encoding="utf-8")
             self.assertTrue(store.startswith("package com.ttvpn.tt_vpn\n"))
             self.assertIn("val profiles = TTProfileStore()", activity_source)

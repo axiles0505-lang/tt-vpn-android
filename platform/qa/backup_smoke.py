@@ -19,7 +19,7 @@ FIXTURE = "sampleonly987654"
 
 def check_device():
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("TT_BACKUP_AVD") != "tt_smoke"
-            or APP != "com.ttvpn.platform.preview52"
+            or APP != "com.ttvpn.platform.preview53"
             or not re.fullmatch(r"emulator-[0-9]+", adb("get-serialno"))
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("emu", "avd", "name").splitlines()[:1] != ["tt_smoke"]):
@@ -252,7 +252,9 @@ def main():
     picker_tap(wait_for(lambda root: picker_target(root, "save"), "save synthetic backup"))
     check_file()
     find_text("Резервная копия")
-    print("Android document picker created the encrypted fixture", flush=True)
+    tap("Подписки")
+    find_text("Зашифрованная копия сохранена и проверена")
+    print("Android document picker created the encrypted fixture and the client verified readback", flush=True)
 
     # The preceding test refused a pre-existing install. Only the newly
     # installed, isolated preview can be reset here, never the main package.

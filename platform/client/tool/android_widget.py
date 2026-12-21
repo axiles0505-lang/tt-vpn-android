@@ -16,10 +16,11 @@ def install_widget(target):
     package = match.group(1)
     java = source / "java/com/ttvpn/backup"
     java.mkdir(parents=True, exist_ok=True)
-    (java / "TTBackupCipher.java").write_bytes(
-        (Path(__file__).parent / "backup/TTBackupCipher.java").read_bytes())
+    for name in ("TTBackupCipher.java", "TTDocumentWriter.java"):
+        (java / name).write_bytes((Path(__file__).parent / "backup" / name).read_bytes())
     activity.write_text("package " + package + "\n" + """
 import android.content.Intent
+import com.ttvpn.backup.TTDocumentWriter
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -38,17 +39,43 @@ class MainActivity : FlutterActivity() {
         pendingExport = null
         val uri = data?.data
         if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
+            pending.first.fill(0)
             pending.second.success(false)
             return
         }
+        if (uri.scheme != "content") {
+            pending.first.fill(0)
+            pending.second.error("export_failed", "Invalid document", null)
+            return
+        }
+        val resolver = applicationContext.contentResolver
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        // A provider can stall even after close. Complete the Flutter call
+        // only once, without blocking navigation or claiming success on timeout.
+        var replied = false
+        val timeout = Runnable {
+            replied = true
+            pending.second.error("export_unverified", "Document not verified", null)
+        }
+        main.postDelayed(timeout, 30000L)
         Thread {
-            try {
-                contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write(pending.first)
-                } ?: error("No document stream")
-                runOnUiThread { pending.second.success(true) }
-            } catch (_: Exception) {
-                runOnUiThread { pending.second.error("export_failed", "Could not save JSON", null) }
+            val status = TTDocumentWriter.save(object : TTDocumentWriter.Document {
+                override fun openWrite() = resolver.openOutputStream(uri, "wt")
+                override fun openRead() = resolver.openInputStream(uri)
+            }, pending.first)
+            main.post {
+                main.removeCallbacks(timeout)
+                if (!replied) {
+                    replied = true
+                    when (status) {
+                        TTDocumentWriter.Result.VERIFIED -> pending.second.success(true)
+                        TTDocumentWriter.Result.MISMATCH ->
+                            pending.second.error("export_mismatch", "Document differs", null)
+                        TTDocumentWriter.Result.UNVERIFIED ->
+                            pending.second.error("export_unverified", "Document not verified", null)
+                        else -> pending.second.error("export_failed", "Could not write document", null)
+                    }
+                }
             }
         }.start()
     }
@@ -209,7 +236,10 @@ class MainActivity : FlutterActivity() {
                                 putExtra(Intent.EXTRA_TITLE, name)
                             }, 7041)
                         } catch (_: Exception) {
-                            if (pendingExport?.second === result) pendingExport = null
+                            if (pendingExport?.second === result) {
+                                pendingExport?.first?.fill(0)
+                                pendingExport = null
+                            }
                             result.error("export_failed", "Could not open document picker", null)
                         }
                     }
@@ -225,6 +255,7 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         TTTrafficReader.stop()
+        pendingExport?.first?.fill(0)
         pendingExport?.second?.success(false)
         pendingExport = null
         widgetChannel?.setMethodCallHandler(null)

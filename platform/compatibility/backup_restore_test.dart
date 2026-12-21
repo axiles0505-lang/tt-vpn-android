@@ -49,6 +49,98 @@ void main() {
   final fixture = File('../compatibility/profiles-0.14.3.json')
       .readAsStringSync();
 
+  for (final outcome in <String, String>{
+    'verified': 'Зашифрованная копия сохранена и проверена',
+    'export_mismatch': 'Содержимое файла не совпало',
+    'export_unverified': 'Не удалось проверить файл',
+    'export_failed': 'Не удалось записать файл',
+    'cancelled': '',
+  }.entries) {
+    testWidgets('save backup with a 0.14.3 library: ${outcome.key}', (
+      tester,
+    ) async {
+      const success = 'Зашифрованная копия сохранена и проверена';
+      var attempts = 0, writes = 0;
+      final envelope = Uint8List.fromList([
+        ...ascii.encode('TTVPN01\n'),
+        ...List.filled(64, 0),
+      ]);
+      messenger.setMockMethodCallHandler(events, (_) async => null);
+      messenger.setMockMethodCallHandler(native, (call) async {
+        if (call.method == 'getVersion') return 'fixture';
+        if (call.method == 'getStatus') return {'state': 'disconnected'};
+        if (call.method == 'start') writes++;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        switch (call.method) {
+          case 'loadProfiles':
+            return fixture;
+          case 'listApps':
+            return [];
+          case 'vpnProtectionStatus':
+            return <String, bool?>{};
+          case 'saveProfiles':
+            writes++;
+            return true;
+          case 'sealBackup':
+            return envelope;
+          case 'exportBackup':
+            attempts++;
+            final args = call.arguments as Map;
+            expect(args.keys.toSet(), {'name', 'data'});
+            expect(args['name'], 'TT-VPN.ttvpn');
+            expect(args['data'], envelope);
+            if (outcome.key == 'verified') return true;
+            if (outcome.key == 'cancelled') return false;
+            throw PlatformException(
+              code: outcome.key,
+              message: 'private-provider-details',
+            );
+          default:
+            return true;
+        }
+      });
+      addTearDown(() {
+        for (final channel in [native, events, bridge]) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      tester.view.physicalSize = const Size(412, 918);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(const TTApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.tune).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Создать'));
+      // The busy indicator keeps animating while the password form is open.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump();
+      final fields = find.byType(TextFormField);
+      expect(fields, findsNWidgets(2));
+      for (final field in [fields.first, fields.last]) {
+        await tester.enterText(field, 'only-test-fixture');
+      }
+      await tester.tap(find.text('Продолжить'));
+      await tester.pumpAndSettle();
+      expect(attempts, 1);
+      expect(writes, 0);
+      expect(find.textContaining('private-provider-details'), findsNothing);
+      if (outcome.value.isNotEmpty) {
+        expect(find.textContaining(outcome.value), findsWidgets);
+      }
+      if (outcome.key != 'verified')
+        expect(find.textContaining(success), findsNothing);
+      if (outcome.key == 'cancelled')
+        expect(find.byType(SnackBar), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final scenario in _Case.values) {
     testWidgets('merge protected backup into 0.14.3: ${scenario.name}', (
       tester,

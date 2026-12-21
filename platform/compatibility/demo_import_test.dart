@@ -86,6 +86,7 @@ void main() {
         var saved = initial;
         int starts = 0, writes = 0, widgetConfigs = 0;
         final exported = <bool>[];
+        var damaged = false;
         messenger.setMockMethodCallHandler(events, (_) async => null);
         messenger.setMockMethodCallHandler(native, (call) async {
           if (call.method == 'getVersion') return 'fixture';
@@ -100,6 +101,8 @@ void main() {
             final args = call.arguments as Map;
             exported.add(args['name'] == 'tt-vpn-servers.json' &&
                 args['data'] == utf8.decode(bytes).trim());
+            if (damaged) throw PlatformException(code: 'export_mismatch', message: 'provider-private');
+            return true;
           }
           if (call.method == 'selectProfile' && call.arguments != null) widgetConfigs++;
           if (call.method == 'saveProfiles') {
@@ -216,7 +219,9 @@ void main() {
           expect(widgetConfigs, 0);
           if (offline) {
             final before = saved;
-            for (final step in ['cancel', 'interrupted', 'save']) {
+            for (final step in ['cancel', 'interrupted', 'mismatch', 'save']) {
+              damaged = step == 'mismatch';
+              exported.clear();
               await tester.pump(const Duration(seconds: 5));
               await tester.pumpAndSettle();
               tester.semantics.tap(find.semantics.byLabel('Действия с серверами'));
@@ -256,7 +261,14 @@ void main() {
               await tester.pump(const Duration(milliseconds: 250));
               tester.semantics.tap(find.semantics.byLabel(action));
               await tester.pumpAndSettle();
-              expect(exported, step == 'save' ? [true] : isEmpty);
+              expect(exported, step == 'save' || damaged ? [true] : isEmpty);
+              if (damaged) {
+                expect(find.textContaining('Содержимое файла не совпало'), findsWidgets);
+                expect(find.textContaining('provider-private'), findsNothing);
+                expect(find.textContaining('JSON сохранён'), findsNothing);
+              } else if (step == 'save') {
+                expect(find.textContaining('Файл JSON сохранён и проверен'), findsWidgets);
+              }
               expect(saved == before, isTrue);
             }
           }

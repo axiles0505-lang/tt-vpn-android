@@ -179,7 +179,11 @@ def export_demo():
         else:
             raise RuntimeError("Server-only export did not match the two offline fixtures")
         wait_for(lambda root: expected_home(root, 2), "same library after approved JSON export")
-        print("Android JSON export matched the two synthetic servers byte for byte", flush=True)
+        tap("Подписки")
+        find_text("Файл JSON сохранён и проверен")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_for(lambda root: expected_home(root, 2), "same library after JSON readback")
+        print("Android JSON export matched both demo servers and the client verified readback", flush=True)
 
 
 def routing_save(root):

@@ -43,7 +43,7 @@ import 'extra_network_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _appId = String.fromEnvironment('TT_APP_ID', defaultValue: 'com.ttvpn.platform');
-const _version = '0.15.16 · TEST 52';
+const _version = '0.15.17 · TEST 53';
 
 void main() => runApp(const TTApp());
 
@@ -987,7 +987,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return true;
   }
 
-  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview52';
+  bool get _trialBuild => _android && _appId == 'com.ttvpn.platform.preview53';
   bool get _canPair => _trialBuild &&
       _canManageSubscriptions && _idle && _foreground && !_writeFailed && !_resumeStatusUnconfirmed;
 
@@ -1061,11 +1061,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             {'data': plain, 'password': password});
         if (data == null || !looksLikeBackup(data)) throw StateError('Backup encryption failed');
         if (!mounted || !_foreground) return;
-        final saved = await _widgetChannel.invokeMethod<bool>('exportBackup',
-            {'name': 'TT-VPN.ttvpn', 'data': data});
-        if (saved == true && mounted) {
-          _showNotice(tt('Зашифрованная копия сохранена.', 'Encrypted backup saved.'));
-        }
+        await _writeDocument('exportBackup', 'TT-VPN.ttvpn', data);
         return;
       }
       final epoch = _foregroundEpoch;
@@ -1218,8 +1214,32 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _saveExport(String data, String name) async {
     if (!_android || !mounted || _storeFailed || !await _confirmExport() || !mounted) return;
-    final saved = await _widgetChannel.invokeMethod<bool>('exportJson', {'name': name, 'data': data});
-    if (saved == true && mounted) setState(() => _message = tt('Файл экспорта сохранён.', 'Export file saved.'));
+    await _writeDocument('exportJson', name, data);
+  }
+
+  Future<void> _writeDocument(String method, String name, Object data) async {
+    try {
+      final saved = await _widgetChannel.invokeMethod<bool>(method, {'name': name, 'data': data});
+      if (!mounted || saved == false) return; // User cancelled the picker.
+      if (saved != true) throw PlatformException(code: 'export_unverified');
+      _showNotice(method == 'exportBackup'
+          ? tt('Зашифрованная копия сохранена и проверена. Сохраните пароль отдельно.',
+              'Encrypted backup saved and verified. Keep your password separately.')
+          : tt('Файл JSON сохранён и проверен. Он не зашифрован.',
+              'JSON file saved and verified. It is not encrypted.'));
+    } on PlatformException catch (error) {
+      // Never display provider details, document paths or file contents.
+      _showNotice(switch (error.code) {
+        'export_mismatch' => tt(
+          'Содержимое файла не совпало. Сохраните его заново в другой папке. Не удаляйте оригинал.',
+          'File contents differ. Save again in another folder. Keep the original.'),
+        'export_unverified' => tt(
+          'Не удалось проверить файл. Не удаляйте оригинал. Попробуйте сохранить в «Загрузки».',
+          'Could not verify the file. Keep the original. Try saving to Downloads.'),
+        _ => tt('Не удалось записать файл. Проверьте свободное место и выберите другую папку.',
+          'Could not write the file. Check free space and choose another folder.'),
+      });
+    }
   }
 
   Future<void> _manualProfile() async {
