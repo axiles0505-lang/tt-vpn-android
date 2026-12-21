@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa"))
 import android_smoke as phone
 from backup_smoke import pick_download
 from removal_smoke import exact_button
+import widget_checks as widgets
 
 DIALOG = "com.android.vpndialogs"
 TEST_LABEL = "TT VPN Test " + phone.APP.removeprefix("com.ttvpn.platform.preview")
@@ -232,6 +233,24 @@ def revoked_status(root):
     return None
 
 
+def widget_cycle(peer, previous):
+    device()
+    widgets.bind()
+    handles = {previous}
+    for index, name in enumerate(widgets.PROVIDERS):
+        widgets.click(widgets.controls(widgets.ON)[index])
+        wait_state("OFF")
+        widgets.click(widgets.controls(widgets.OFF)[index])
+        widgets.controls(widgets.ON)
+        handle = verify_path("WIFI", peer)
+        if handle in handles:
+            raise RuntimeError("Widget restart reused a previous network")
+        handles.add(handle)
+        print("Widget stop, restart and dual-stack traffic verified", name, flush=True)
+    phone.launch_preview()
+    connected()
+
+
 def run(peer):
     if measure("CONTROL") != "LOCAL" or peer.receipts.get(timeout=3) != "local":
         raise RuntimeError("Missing local reverse control")
@@ -268,9 +287,11 @@ def run(peer):
     wait_state("OFF")
     phone.tap("Подключиться")
     connected()
-    if verify_path("WIFI", peer) == handle:
+    restarted = verify_path("WIFI", peer)
+    if restarted == handle:
         raise RuntimeError("Unexpected reuse of stopped network")
     print("Manual stop removed the VPN, restart created a new working network", flush=True)
+    widget_cycle(peer, restarted)
     # Request a change of VPN owner through the system dialog, never via appops.
     phone.adb("shell", "am", "start", "-n", PROBE + "/.Takeover")
     consent(OTHER_LABEL, True)
@@ -278,6 +299,9 @@ def run(peer):
     phone.launch_preview()
     phone.wait_for(revoked_status, "revoked status")
     phone.find_text(LABEL)
+    widgets.show()
+    widgets.controls(widgets.OFF, widgets.ERROR)
+    print("Widget pair reported revocation with VPN off", flush=True)
     sleep(5)
     wait_state("OFF", timeout=0)
     phone.adb("shell", "am", "force-stop", phone.APP)

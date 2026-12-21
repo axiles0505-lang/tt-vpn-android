@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 import exercise as ui
 import fixture as f
+import widget_checks as widgets
 
 
 class Fragments(io.BytesIO):
@@ -175,6 +176,52 @@ class TunnelFixture(unittest.TestCase):
             ui.radio_state()
             self.assertNotIn("SYNTHETIC", str(output.call_args_list))
 
+    def test_widget_access_must_be_single_use_for_the_ephemeral_host(self):
+        root = ET.Element("hierarchy")
+        ET.SubElement(root, "node", package=widgets.SETTINGS, text="Create widget and allow access?")
+        box = ET.SubElement(root, "node", {"package": widgets.SETTINGS, "class": "android.widget.CheckBox",
+                            "checked": "false", "text": "Always allow TT Loopback Probe to create widgets"})
+        btn = ET.SubElement(root, "node", {"package": widgets.SETTINGS, "class": "android.widget.Button",
+                            "resource-id": "android:id/button1", "text": "CREATE",
+                            "clickable": "true", "enabled": "true"})
+        self.assertIs(widgets.create_button(root), btn)
+        for node, attr, wrong in ((box, "checked", "true"), (box, "text", "Different host"),
+                                  (btn, "package", f.PROBE), (btn, "text", "Always"),
+                                  (btn, "enabled", "false")):
+            old = node.get(attr)
+            node.set(attr, wrong)
+            self.assertIsNone(widgets.create_button(root))
+            node.set(attr, old)
+        root.remove(box)
+        self.assertIsNone(widgets.create_button(root))
+
+    def test_both_remote_views_need_distinct_agreeing_actions(self):
+        root = ET.Element("hierarchy")
+        buttons = []
+        for name in widgets.PROVIDERS:
+            self.assertIsNone(widgets.pair(root, [widgets.ON]))
+            slot = ET.SubElement(root, "node", {"package": f.PROBE, "content-desc": name})
+            buttons.append(ET.SubElement(slot, "node", {"package": ui.phone.APP,
+                           "content-desc": widgets.ON, "clickable": "true", "enabled": "true"}))
+        self.assertEqual(widgets.pair(root, [widgets.ON]), buttons)
+        for attr, wrong in (("package", "other"), ("enabled", "false"), ("content-desc", widgets.OFF)):
+            old = buttons[0].get(attr)
+            buttons[0].set(attr, wrong)
+            self.assertIsNone(widgets.pair(root, [widgets.ON, widgets.OFF]))
+            buttons[0].set(attr, old)
+        ET.SubElement(slot, "node", dict(buttons[-1].attrib))
+        self.assertIsNone(widgets.pair(root, [widgets.ON]))
+
+    def test_widget_cycle_requires_two_fresh_networks(self):
+        with patch.object(ui, "device"), patch.object(ui, "widgets") as host, \
+                patch.object(ui, "verify_path", side_effect=["2", "2"]), \
+                patch.object(ui, "wait_state") as state, patch("builtins.print"):
+            host.PROVIDERS = widgets.PROVIDERS
+            with self.assertRaisesRegex(RuntimeError, "reused"):
+                ui.widget_cycle(None, "1")
+            self.assertEqual(state.call_args_list, [call("OFF"), call("OFF")])
+            self.assertEqual(host.click.call_count, 4)
+
     def test_mobile_missing_before_vpn_still_checks_lifecycle_and_fails(self):
         state = "OTHER_1"
         with patch.object(ui, "prepare_networks", return_value=False), \
@@ -182,6 +229,7 @@ class TunnelFixture(unittest.TestCase):
                 patch.object(ui, "import_one"), patch.object(ui, "connected"), \
                 patch.object(ui, "consent"), patch.object(ui, "sleep"), \
                 patch.object(ui, "phone") as phone, patch("builtins.print"), \
+                patch.object(ui, "widget_cycle"), patch.object(ui, "widgets"), \
                 patch.object(ui, "wait_state", return_value=state), \
                 patch.object(ui, "verify_path", side_effect=["1", "1", "2"]) as verify:
             peer = unittest.mock.Mock()
