@@ -27,8 +27,13 @@ def query(family):
 class TunnelFixture(unittest.TestCase):
     def test_only_one_application_two_host_routes_and_loopback(self):
         items = json.loads(f.profile())["items"]
-        self.assertEqual(len(items), 1)
+        self.assertEqual([x["label"] for x in items], [f.LABEL, f.SECOND_LABEL])
         cfg = json.loads(items[0]["config"])
+        second = json.loads(items[1]["config"])
+        self.assertEqual(second["outbounds"][0]["server_port"], f.SECOND_PORT)
+        self.assertNotEqual(f.PORT, f.SECOND_PORT)
+        second["outbounds"][0]["server_port"] = f.PORT
+        self.assertEqual(cfg, second)
         self.assertEqual(cfg["inbounds"][0]["include_package"], [f.PROBE])
         self.assertEqual(cfg["inbounds"][0]["route_address"], ["192.0.2.77/32", "2001:db8::77/128"])
         self.assertEqual(len(cfg["outbounds"]), 1)
@@ -72,6 +77,71 @@ class TunnelFixture(unittest.TestCase):
                 sock.sendall(b"x" * 21)
                 self.assertEqual(sock.recv(1), b"")
                 self.assertEqual(receipts.get(timeout=2), 0)
+
+    def test_pending_request_cannot_be_a_regular_probe_or_receive_an_early_reply(self):
+        frame = query(4).replace(b"TT-PATH-", b"TT-LATE-")
+        with self.assertRaises(ValueError):
+            f.receive(Fragments(frame))
+        with self.assertRaises(ValueError):
+            f.receive(Fragments(query(4)), delayed=True)
+        with f.responder() as first, f.responder() as second:
+            first.hold_next.set()
+            with socket.create_connection(first.server_address, timeout=3) as old:
+                old.sendall(frame)
+                self.assertTrue(first.waiting.wait(2))
+                with socket.create_connection(second.server_address, timeout=3) as new:
+                    new.sendall(query(6))
+                    self.assertEqual(f.read_exact(new, 20), b"\0\0TT-REPLY-\x0612345678")
+                    self.assertEqual(second.receipts.get(timeout=2), 6)
+                self.assertTrue(first.receipts.empty())
+                old.settimeout(0.1)
+                with self.assertRaises(socket.timeout):
+                    old.recv(1)
+                old.settimeout(3)
+                first.release.set()
+                self.assertEqual(f.read_exact(old, 20), b"\0\0TT-REPLY-\x0412345678")
+                self.assertEqual(first.receipts.get(timeout=2), "late send attempted")
+
+    def test_switch_requires_the_alternate_shortcut_and_warning(self):
+        root = ET.Element("hierarchy")
+        for label in ("VPN подключён", "БЫСТРЫЙ ВЫБОР", "СЕРВЕР\n" + f.LABEL + "\nVLESS"):
+            ET.SubElement(root, "node", package=ui.phone.APP, text=label)
+        props = {"package": ui.phone.APP, "clickable": "true", "enabled": "true"}
+        shortcut = ET.SubElement(root, "node", props, text=f.SECOND_LABEL)
+        self.assertIs(ui.selection(root, f.LABEL, "VPN подключён"), shortcut)
+        self.assertIsNone(ui.selection(root, f.SECOND_LABEL, "VPN подключён"))
+        self.assertIsNone(ui.selection(root, f.LABEL, "VPN отключён"))
+        button = ET.SubElement(root, "node", props, text="Переподключиться")
+        ET.SubElement(root, "node", package=ui.phone.APP, text="Сменить сервер?")
+        self.assertIsNone(ui.selection(root, f.LABEL, "VPN подключён"))
+        self.assertIsNone(ui.switch_button(root, "Переподключиться"))
+        ET.SubElement(root, "node", package=ui.phone.APP, text="VPN будет временно отключён.")
+        self.assertIs(ui.switch_button(root, "Переподключиться"), button)
+        self.assertIsNone(ui.switch_button(root, f.SECOND_LABEL))
+
+    def test_switch_rejects_late_success_wrong_network_and_reuse(self):
+        for read, handle, passed in (("OK_WIFI_1", "2", False), ("CLOSED_WIFI_9", "2", False),
+                                     ("CLOSED_WIFI_1", "1", False), ("CLOSED_WIFI_1", "2", True)):
+            with self.subTest(read=read, handle=handle), patch.object(ui, "choose_alternate"), \
+                    patch.object(ui, "phone"), patch.object(ui, "home") as home, \
+                    patch.object(ui, "verify_path", side_effect=["1", handle]) as verify, \
+                    patch("builtins.print"), f.responder() as first, f.responder() as second:
+                def pending(action):
+                    self.assertEqual(action, "PENDING")
+                    self.assertTrue(first.hold_next.is_set())
+                    first.waiting.set()
+                    self.assertTrue(first.release.wait(2))
+                    home.assert_called_with(f.SECOND_LABEL, timeout=16)
+                    first.receipts.put("old stream closed")
+                    return read
+                with patch.object(ui, "measure", side_effect=pending):
+                    if passed:
+                        self.assertEqual(ui.switch_profile(first, second, "1"), "2")
+                        self.assertEqual(verify.call_args_list, [call("WIFI", first, "1"),
+                                                               call("WIFI", second)])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            ui.switch_profile(first, second, "1")
 
     def test_control_cannot_replace_a_routed_response(self):
         with f.responder() as peer:
@@ -226,7 +296,8 @@ class TunnelFixture(unittest.TestCase):
         state = "OTHER_1"
         with patch.object(ui, "prepare_networks", return_value=False), \
                 patch.object(ui, "measure", return_value="LOCAL"), \
-                patch.object(ui, "import_one"), patch.object(ui, "connected"), \
+                patch.object(ui, "import_pair"), patch.object(ui, "connected"), \
+                patch.object(ui, "switch_profile"), patch.object(ui, "home"), \
                 patch.object(ui, "consent"), patch.object(ui, "sleep"), \
                 patch.object(ui, "phone") as phone, patch("builtins.print"), \
                 patch.object(ui, "widget_cycle"), patch.object(ui, "widgets"), \
@@ -236,7 +307,7 @@ class TunnelFixture(unittest.TestCase):
             peer.receipts.get.return_value = "local"
             peer.receipts.empty.return_value = True
             with self.assertRaisesRegex(RuntimeError, "cellular baseline unavailable"):
-                ui.run(peer)
+                ui.run(peer, unittest.mock.Mock())
             self.assertEqual(verify.call_args_list, [call("WIFI", peer), call("WIFI", peer, "1"),
                                                      call("WIFI", peer)])
             phone.adb.assert_any_call("shell", "am", "force-stop", phone.APP)

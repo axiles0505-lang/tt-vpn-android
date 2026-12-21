@@ -4,15 +4,17 @@ from ipaddress import ip_address
 import json
 from queue import Queue
 from socketserver import BaseRequestHandler, TCPServer
-from threading import Thread
+from threading import Event, Thread
 from uuid import UUID
 
 PROBE = "com.ttvpn.tunnelprobe"
 PORT = 38746
+SECOND_PORT = 38747
 # A public test identifier, shared only by this generated profile and its stub.
 IDENTITY = UUID("00000000-0000-4000-8000-000000000001")
 TARGETS = {4: "192.0.2.77", 6: "2001:db8::77"}
 LABEL = "TT Local Path"
+SECOND_LABEL = "TT Alternate Path"
 
 
 def profile():
@@ -27,8 +29,10 @@ def profile():
                        "server_port": PORT, "uuid": str(IDENTITY)}],
         "route": {"auto_detect_interface": True, "final": "fixture"},
     }
-    return json.dumps({"format": "tt-vpn-servers", "version": 1,
-                       "items": [{"label": LABEL, "config": json.dumps(config)}]}).encode()
+    items = [{"label": LABEL, "config": json.dumps(config)}]
+    config["outbounds"][0]["server_port"] = SECOND_PORT
+    items.append({"label": SECOND_LABEL, "config": json.dumps(config)})
+    return json.dumps({"format": "tt-vpn-servers", "version": 1, "items": items}).encode()
 
 
 def read_exact(stream, size):
@@ -41,7 +45,7 @@ def read_exact(stream, size):
     return bytes(data)
 
 
-def receive(stream):
+def receive(stream, *, delayed=False):
     # Version 0, fixed ID, no options, TCP, port 3080. Accept literal addresses only.
     expected = b"\0" + IDENTITY.bytes + b"\0\1" + (3080).to_bytes(2, "big")
     if read_exact(stream, len(expected)) != expected:
@@ -50,7 +54,8 @@ def receive(stream):
     if family is None:
         raise ValueError("Unsupported address")
     target = ip_address(TARGETS[family]).packed
-    if read_exact(stream, len(target)) != target or read_exact(stream, 9) != b"TT-PATH-" + bytes([family]):
+    prefix = b"TT-LATE-" if delayed else b"TT-PATH-"
+    if read_exact(stream, len(target)) != target or read_exact(stream, 9) != prefix + bytes([family]):
         raise ValueError("Unexpected destination or data")
     return family, read_exact(stream, 8)
 
@@ -67,8 +72,22 @@ class Reply(BaseRequestHandler):
                 family = "local"
                 self.request.sendall(b"Y")
             else:
-                family, sequence = receive(self.request)
-                self.request.sendall(b"\0\0TT-REPLY-" + bytes([family]) + sequence)
+                delayed = self.server.hold_next.is_set()
+                family, sequence = receive(self.request, delayed=delayed)
+                reply = b"\0\0TT-REPLY-" + bytes([family]) + sequence
+                if delayed:
+                    self.server.hold_next.clear()
+                    self.server.waiting.set()
+                    if not self.server.release.wait(24):
+                        raise ValueError("Timed out waiting for handoff")
+                    try:
+                        self.request.sendall(reply)
+                    except (ConnectionResetError, BrokenPipeError):
+                        self.server.receipts.put("old stream closed")
+                    else:
+                        self.server.receipts.put("late send attempted")
+                    return
+                self.request.sendall(reply)
             self.server.phase = "sent"
             self.server.receipts.put(family)
             # Keep the reverse stream alive until the reader closes its side.
@@ -84,11 +103,15 @@ def responder(*, control=False):
     with TCPServer(("127.0.0.1", 0), Reply) as server:
         server.phase = "idle"
         server.control = control
+        server.hold_next = Event()
+        server.waiting = Event()
+        server.release = Event()
         server.receipts = Queue()
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             yield server
         finally:
+            server.release.set()
             server.shutdown()
             thread.join()

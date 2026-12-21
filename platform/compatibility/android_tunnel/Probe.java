@@ -11,10 +11,12 @@ import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.SystemClock;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -90,7 +92,8 @@ public final class Probe extends BroadcastReceiver {
         if (vpn == null) return "OFF";
         String status = transport(caps) + "_" + vpn.getNetworkHandle();
         if ("tt.STATE".equals(action)) return status;
-        int family = "tt.V4".equals(action) ? 4 : "tt.V6".equals(action) ? 6 : 0;
+        boolean pending = "tt.PENDING".equals(action);
+        int family = pending || "tt.V4".equals(action) ? 4 : "tt.V6".equals(action) ? 6 : 0;
         if (family == 0) return "INVALID";
         InetAddress dest = InetAddresses.parseNumericAddress(family == 4 ? "192.0.2.77" : "2001:db8::77");
         LinkProperties link = cm.getLinkProperties(vpn);
@@ -111,9 +114,10 @@ public final class Probe extends BroadcastReceiver {
             } catch (SocketTimeoutException e) {
                 return "CONNECT_TIMEOUT";
             }
-            socket.setSoTimeout(6000);
+            socket.setSoTimeout(pending ? 28000 : 6000);
             byte[] request = ByteBuffer.allocate(17)
-                .put(new byte[]{'T','T','-','P','A','T','H','-'})
+                .put(pending ? new byte[]{'T','T','-','L','A','T','E','-'}
+                             : new byte[]{'T','T','-','P','A','T','H','-'})
                 .put((byte)family).putLong(sequence).array();
             socket.getOutputStream().write(request);
             DataInputStream in = new DataInputStream(socket.getInputStream());
@@ -122,7 +126,10 @@ public final class Probe extends BroadcastReceiver {
             if (!Arrays.equals(answer, new byte[]{'T','T','-','R','E','P','L','Y','-'})
                     || in.readUnsignedByte() != family || in.readLong() != sequence) return "MISMATCH";
         } catch (SocketTimeoutException e) {
-            return "READ_TIMEOUT";
+            return pending ? "EXPIRED_" + status : "READ_TIMEOUT";
+        } catch (EOFException | SocketException e) {
+            if (pending) return "CLOSED_" + status;
+            throw e;
         }
         return "OK_" + status;
     }

@@ -1,4 +1,6 @@
 """Real Android VpnService lifecycle, only on the network-isolated CI emulator."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
@@ -7,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-from fixture import LABEL, PORT, PROBE, profile, responder
+from fixture import LABEL, PORT, PROBE, SECOND_LABEL, SECOND_PORT, profile, responder
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa"))
 import android_smoke as phone
@@ -180,7 +182,36 @@ def verify_path(want, peer, handle=None):
     return state.split("_")[1]
 
 
-def import_one():
+def selection(root, selected, status):
+    # Both names can be visible even when the wrong server is active. Only
+    # the unselected profile has a quick-switch action with its exact name.
+    other = SECOND_LABEL if selected == LABEL else LABEL
+    if (phone.matching_node(root, status) is None or
+            phone.matching_node(root, "БЫСТРЫЙ ВЫБОР") is None or
+            phone.matching_node(root, selected) is None or
+            phone.matching_node(root, "Сменить сервер?") is not None or
+            exact_button(root, selected) is not None):
+        return None
+    return exact_button(root, other)
+
+
+def home(selected, status="VPN подключён", timeout=22):
+    seen = set()
+
+    def check(root):
+        for marker in (LABEL, SECOND_LABEL, "БЫСТРЫЙ ВЫБОР", "VPN отключён", "VPN подключён",
+                       "Смена отменена", "Новый выбор не сохранён", "Ошибка подключения"):
+            if phone.matching_node(root, marker) is not None:
+                seen.add(marker)
+        return selection(root, selected, status)
+    try:
+        return phone.wait_for(check, "selected profile and alternate shortcut", timeout=timeout)
+    except RuntimeError:
+        print("Switch markers", sorted(seen), flush=True)
+        raise
+
+
+def import_pair():
     phone.launch_preview()
     phone.wait_for(lambda root: phone.matching_node(root, "Первое подключение"),
                    "empty preview", recover_launcher_anr=True)
@@ -201,13 +232,61 @@ def import_one():
             pick_download(name)
             phone.find_text("Импорт серверов")
             phone.find_text(LABEL)
-            phone.tap_node(phone.wait_for(lambda r: exact_button(r, "Добавить"), "one local profile"))
+            phone.find_text(SECOND_LABEL)
+            phone.tap_node(phone.wait_for(lambda r: exact_button(r, "Добавить"), "two local profiles"))
         finally:
             phone.adb("shell", "rm", "-f", target)
-    phone.find_text("Все серверы · 1")
-    phone.find_text(LABEL)
-    phone.find_text("VPN отключён")
-    print("Imported one fixed profile with a single allowed application", flush=True)
+    home(LABEL, "VPN отключён")
+    print("Imported two fixed profiles with a single allowed application", flush=True)
+
+
+def switch_button(root, action):
+    if (phone.matching_node(root, "Сменить сервер?") is None or
+            phone.matching_node(root, "VPN будет временно отключён") is None or
+            action not in ("Отмена", "Переподключиться")):
+        return None
+    return exact_button(root, action)
+
+
+def choose_alternate(action):
+    phone.tap_node(home(LABEL))
+    return phone.wait_for(lambda r: switch_button(r, action), "server switch warning")
+
+
+def switch_profile(first, second, original):
+    phone.tap_node(choose_alternate("Отмена"))
+    home(LABEL)
+    verify_path("WIFI", first, original)
+    if not second.receipts.empty():
+        raise RuntimeError("Cancel contacted the second peer")
+    print("Switch cancellation kept the first peer and network", flush=True)
+
+    confirm = choose_alternate("Переподключиться")
+    # The old socket is tied to the original Android Network. Keep a real
+    # request outstanding across the app's stop, save and start sequence.
+    first.hold_next.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        read = pool.submit(measure, "PENDING")
+        try:
+            if not first.waiting.wait(8) or read.done():
+                raise RuntimeError("No outstanding request at the original peer")
+            phone.tap_node(confirm)
+            home(SECOND_LABEL, timeout=16)
+        finally:
+            first.release.set()
+        outcome = read.result(timeout=32)
+    receipt = first.receipts.get(timeout=3)
+    if receipt not in ("late send attempted", "old stream closed"):
+        raise RuntimeError("Unexpected delayed response at the first peer")
+    if outcome not in ("CLOSED_WIFI_" + original, "EXPIRED_WIFI_" + original):
+        raise RuntimeError("Unexpected old-network read: " + outcome)
+    handle = verify_path("WIFI", second)
+    if handle == original or not first.receipts.empty():
+        raise RuntimeError("Switch did not isolate the new network")
+    home(SECOND_LABEL)
+    print("Switch confirmed, original read", outcome.split("_")[0], receipt,
+          "and second peer verified over IPv4 and IPv6", flush=True)
+    return handle
 
 
 def connected():
@@ -251,12 +330,12 @@ def widget_cycle(peer, previous):
     connected()
 
 
-def run(peer):
+def run(peer, second):
     if measure("CONTROL") != "LOCAL" or peer.receipts.get(timeout=3) != "local":
         raise RuntimeError("Missing local reverse control")
     print("Android local reverse control passed before import", flush=True)
     mobile = prepare_networks()
-    import_one()
+    import_pair()
     wait_state("OFF")
     phone.tap("Подключиться")
     consent(TEST_LABEL, False)
@@ -291,14 +370,15 @@ def run(peer):
     if restarted == handle:
         raise RuntimeError("Unexpected reuse of stopped network")
     print("Manual stop removed the VPN, restart created a new working network", flush=True)
-    widget_cycle(peer, restarted)
+    switched = switch_profile(peer, second, restarted)
+    widget_cycle(second, switched)
     # Request a change of VPN owner through the system dialog, never via appops.
     phone.adb("shell", "am", "start", "-n", PROBE + "/.Takeover")
     consent(OTHER_LABEL, True)
     wait_state("OFF")
     phone.launch_preview()
     phone.wait_for(revoked_status, "revoked status")
-    phone.find_text(LABEL)
+    phone.find_text(SECOND_LABEL)
     widgets.show()
     widgets.controls(widgets.OFF, widgets.ERROR)
     print("Widget pair reported revocation with VPN off", flush=True)
@@ -306,13 +386,11 @@ def run(peer):
     wait_state("OFF", timeout=0)
     phone.adb("shell", "am", "force-stop", phone.APP)
     phone.launch_preview()
-    phone.find_text("VPN отключён")
-    phone.find_text("Все серверы · 1")
-    phone.find_text(LABEL)
+    home(SECOND_LABEL, "VPN отключён")
     wait_state("OFF", timeout=0)
-    if not peer.receipts.empty():
+    if not peer.receipts.empty() or not second.receipts.empty():
         raise RuntimeError("Unexpected extra traffic at the local peer")
-    print("Android revoked VPN ownership, no restart observed and profile survived cold start", flush=True)
+    print("Android revoked VPN ownership, no restart observed and second selection survived cold start", flush=True)
     if not mobile:
         raise RuntimeError("Emulator cellular baseline unavailable, handoff not tested")
 
@@ -326,14 +404,15 @@ def main(companion, helper):
     if "Success" not in phone.adb("install", "-t", helper):
         raise RuntimeError("Probe installation failed")
     phone.install_preview(companion, "x86_64")
-    with responder(control=True) as peer:
-        reverse = f"tcp:{PORT}"
-        phone.adb("reverse", "--no-rebind", reverse, f"tcp:{peer.server_address[1]}")
+    with responder(control=True) as peer, responder() as second, ExitStack() as cleanup:
+        for port, server in ((PORT, peer), (SECOND_PORT, second)):
+            reverse = f"tcp:{port}"
+            phone.adb("reverse", "--no-rebind", reverse, f"tcp:{server.server_address[1]}")
+            cleanup.callback(phone.adb, "reverse", "--remove", reverse, required=False)
         try:
-            run(peer)
+            run(peer, second)
         finally:
             phone.adb("shell", "am", "force-stop", phone.APP, required=False)
-            phone.adb("reverse", "--remove", reverse, required=False)
 
 
 if __name__ == "__main__":
